@@ -117,9 +117,19 @@ function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveA
   return { team, calls, disposed };
 }
 
+test("dashboard status stays absent when initial workspace preparation fails", async () => {
+  const { team } = mockTeam({ prepare: async () => { throw new Error("workspace unavailable"); } });
+  team.start("Cannot prepare");
+  assert.equal(team.dashboardStatus, "working", "starting is in progress until preparation settles");
+  await until(() => team.snapshot().phase === "idle", "failed preparation did not settle");
+  assert.equal(team.dashboardStatus, undefined);
+  team.close();
+});
+
 test("hands off one shared workspace, pauses after two attempts, and resumes before the next implementer", async () => {
   const { team, calls, disposed } = mockTeam();
   team.start("Split the UI and server responsibility.");
+  assert.equal(team.dashboardStatus, "working");
   await turn();
   assert.equal(calls[0].writable, false);
   assert.equal(calls.length, 1);
@@ -136,10 +146,12 @@ test("hands off one shared workspace, pauses after two attempts, and resumes bef
   await turn();
   const backend = team.snapshot("backend").roles.find(({ id }) => id === "backend");
   assert.equal(backend.status, "paused");
+  assert.equal(team.dashboardStatus, "blocked");
   assert.match(backend.report, /Two attempts.*No change/);
   assert.equal(calls.length, 4, "frontend must not start while the backend is paused");
   assert.throws(() => team.resume("backend", backend.pause + 1, "Use the old route"), /not waiting/);
   team.resume("backend", backend.pause, "Use the old route");
+  assert.equal(team.dashboardStatus, "working", "resuming a paused role clears Blocked");
   assert.throws(() => team.resume("backend", backend.pause, "Duplicate direction"), /not waiting/);
   await turn();
   assert.match(calls[4].text, /User direction: Use the old route/);
@@ -154,6 +166,7 @@ test("hands off one shared workspace, pauses after two attempts, and resumes bef
   calls[6].finish("done", "Tests still need to run");
   await turn();
   assert.equal(team.snapshot().phase, "done");
+  assert.equal(team.dashboardStatus, "review-ready");
   assert.deepEqual(team.snapshot().result, exampleChanges);
   assert.equal(disposed.length, 0, "keep role sessions available for feedback");
   team.close();
@@ -287,6 +300,7 @@ test("team retains the requirement, caps feedback at three reviews, and stops on
   t.after(team.close);
   for (let index = 0; index < 3; index++) {
     team.start(index ? `Feedback ${index}` : "Original requirement", undefined, index > 0);
+    assert.equal(team.dashboardStatus, "working", "initial work and feedback both publish as working");
     for (let stage = 0; stage < 5; stage++) {
       await turn();
       calls[index * 5 + stage].finish("done", "Reviewed work");
@@ -298,7 +312,9 @@ test("team retains the requirement, caps feedback at three reviews, and stops on
     assert.equal(team.snapshot().feedback, index ? `Feedback ${index}` : "");
   }
   assert.throws(() => team.start("Fourth round", undefined, true), /3-round limit/);
+  assert.equal(team.dashboardStatus, "review-ready");
   await team.finish("discard", paths.cwd, () => true);
+  assert.equal(team.dashboardStatus, undefined);
   assert.equal(team.snapshot().phase, "stopped");
   assert.equal(team.snapshot().disposition, "discarded");
   assert.deepEqual(team.snapshot().result, exampleChanges);
@@ -327,6 +343,7 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
   await until(() => team.snapshot().phase === "done", "review did not finish");
   const confirmation = team.snapshot();
   assert.equal(typeof confirmation.applyToken, "string");
+  assert.equal(team.dashboardStatus, "review-ready");
   assert.equal(team.validateApplyToken(confirmation.applyToken), true);
   assert.equal(team.validateApplyToken(`${confirmation.applyToken}stale`), false);
   const originalToken = confirmation.applyToken;
@@ -336,6 +353,7 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
   ]);
   await writeFile(join(workspace.cwd, "app.txt"), "not reviewed\n");
   await assert.rejects(team.finish("apply", repo, () => true), /changed after review/);
+  assert.equal(team.dashboardStatus, "review-ready", "failed apply rollback keeps the pending result visible");
   assert.equal(team.validateApplyToken(originalToken), false, "failed confirmation receives a fresh token");
   await writeFile(join(workspace.cwd, "app.txt"), "team edit\n");
   await writeFile(join(repo, "app.txt"), "user edit\n");
@@ -349,6 +367,7 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
   await assert.rejects(team.finish("apply", repo, () => false), /changed/);
   await team.finish("apply", repo, () => true);
   assert.equal(team.snapshot().disposition, "applied");
+  assert.equal(team.dashboardStatus, undefined, "successful apply clears the summary");
   assert.equal(git("rev-parse", "HEAD").trim(), workspace.head);
   assert.match(git("status", "--porcelain"), / M app\.txt\n\?\? new\.txt/);
   assert.equal(await readFile(join(repo, "new.txt"), "utf8"), "new file\n");

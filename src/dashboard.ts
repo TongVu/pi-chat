@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
-import { listLiveChats } from "./chat-presence.ts";
+import { listLiveChats, listTeamStatuses } from "./chat-presence.ts";
 import { readCodexQuota, type CodexQuota } from "./codex-quota.ts";
 import { canFocusBrowser, focusBrowserChat } from "./focus-browser.ts";
 import { isLocalRequest, isSameOriginJson, setLocalPageHeaders } from "./loopback-http.ts";
@@ -125,12 +125,13 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
       const browserSwitcher = process.platform === "linux" && /(?:Chrome|Edg)\//.test(agent);
       if (req.method === "GET" && ["/api/dashboard", "/api/dashboard?refresh=1"].includes(req.url ?? "")) {
         refreshQuota();
-        const [{ saved, live, owned, projects, archived }, markers] = await Promise.all([
+        const [{ saved, live, owned, projects, archived }, markers, teamStatuses] = await Promise.all([
           discover(req.url.endsWith("?refresh=1")),
           readdir(bookmarkDir).catch((error) => {
             if (error.code === "ENOENT") return [];
             throw error;
           }),
+          listTeamStatuses(presenceDir),
         ]);
         const bookmarks = new Set(markers);
         const ids = new Set([...saved.keys(), ...live.keys(), ...owned.keys()]);
@@ -150,6 +151,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
             bookmarked: bookmarks.size > 0 && bookmarks.has(bookmarkKey(id)),
             canArchive: archiveDir && session && !peer && !owner && (opening.get(id) ?? 0) <= Date.now() ? true : undefined,
             status: peer ? peer.status ?? "connected" : owner ? "disconnected" : "saved",
+            ...(teamStatuses.has(id) ? { teamStatus: teamStatuses.get(id) } : {}),
             terminalWorking: !peer && owner?.working ? true : undefined,
             dashboardHost: id === hostSessionId ? true : undefined,
             stopTarget: !peer && owner?.stopTarget && owner.stopTarget.pid !== process.pid ? owner.stopTarget.key : undefined,

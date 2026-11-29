@@ -8,7 +8,7 @@ import { startChatServer } from "./server.ts";
 import { createChatNoteStore } from "./chat-notes.ts";
 import { saveChatAttachments } from "./chat-attachments.ts";
 import { createSubchat, isBranchableReply, listPiSessions, readPiSession } from "./session-explorer.ts";
-import { createChatPresence } from "./chat-presence.ts";
+import { createChatPresence, createTeamPresence } from "./chat-presence.ts";
 import { AUTO_CHAT_SESSION, NEW_CHAT_TARGET, forkChatInKitty, forkChatInTerminal, kittyDashboardTarget, resumeInKitty, resumeChatInTerminal, shellQuote, startVerifyChat, startNewChatInKitty, startNewChatInTerminal } from "./resume-chat.ts";
 import { registerSessionOwner, requestOwnedChat } from "./session-owner.ts";
 import { focusTerminal } from "./focus-terminal.ts";
@@ -56,6 +56,8 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
   let ownerGeneration = 0;
   let generation = 0;
   let teamBranchGeneration = 0;
+  let teamPresence: ReturnType<typeof createTeamPresence> | undefined;
+  let teamPresenceTimer: ReturnType<typeof setInterval> | undefined;
   const lastUserEntry = (ctx: ExtensionContext) => ctx.sessionManager.getBranch()
     .findLast((entry) => entry.type === "message" && entry.message.role === "user");
   const latestUser = (ctx: ExtensionContext) => lastUserEntry(ctx)?.id;
@@ -210,6 +212,11 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
   const closeTeam = () => {
     sessionTeam?.team.close();
     sessionTeam = undefined;
+    clearInterval(teamPresenceTimer);
+    teamPresenceTimer = undefined;
+    const closingPresence = teamPresence;
+    teamPresence = undefined;
+    void closingPresence?.close();
   };
   pi.on("session_shutdown", async (_event, ctx) => {
     clearInterval(archiveTimer);
@@ -227,6 +234,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
   const stopForBranchChange = () => {
     teamBranchGeneration++;
     if (sessionTeam) sessionTeam.delegation = createTeamDelegation();
+    void teamPresence?.touch(undefined);
     stop();
   };
   pi.on("session_before_fork", stopForBranchChange);
@@ -397,6 +405,17 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
           saveAttachments: (items) => saveChatAttachments(attachmentDir, sessionId, items),
           openWorker: async ({ model, thinkingLevel, ...worker }) => createTeamWorker({ ...worker, agentDir: await getAgentDir(), model, thinkingLevel }),
         }) };
+        const currentTeam = sessionTeam;
+        teamPresence = createTeamPresence(async () => presenceRegistry(await getAgentDir()), () => ({ id: sessionId }));
+        const publishTeamStatus = () => {
+          if (sessionTeam !== currentTeam || currentTeam.origin.branch !== teamBranchGeneration || ctx.sessionManager.getSessionId() !== sessionId) {
+            void teamPresence?.touch(undefined);
+            return;
+          }
+          void teamPresence?.touch(currentTeam.team.dashboardStatus);
+        };
+        publishTeamStatus();
+        teamPresenceTimer = setInterval(publishTeamStatus, 5_000).unref();
       }
       const chatTeam = sessionTeam;
       const delegationBranch = teamBranchGeneration;

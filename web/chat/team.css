@@ -15,8 +15,14 @@
 .team-panel-tabs button[aria-pressed="true"] { background: var(--panel); box-shadow: 0 0 0 1px var(--border); }
 #team-context { padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 #team-context h3 { margin: 4px 0; font-size: 13px; }
-#team-context p { margin: 0 0 10px; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
-#team-context p:last-child { margin-bottom: 0; }
+#team-task-feedback, #team-result-feedback { margin: 0; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.team-markdown { margin: 0 0 10px; font-size: 13px; overflow-wrap: anywhere; }
+.team-markdown-plain { white-space: pre-wrap; }
+.team-markdown > :first-child { margin-top: 0; }
+.team-markdown > :last-child { margin-bottom: 0; }
+.team-markdown :is(ul, ol), #team-planned-changes-list { padding-inline-start: 1.5em; }
+.team-markdown pre, .team-markdown table { display: block; max-width: 100%; overflow: auto; }
+.team-markdown :not(pre) > code { background: #0b3159; color: #fff; border-radius: 4px; padding: .12em .3em; }
 @media (min-width: 761px) {
   .chat-page:has(#team-panel:not([hidden])) { grid-template-columns: minmax(0, 1fr) var(--explorer-width, 0px) clamp(245px, 23vw, 354px); }
   .chat-page.explorer-open:has(#team-panel:not([hidden])) { --explorer-width: 0px; }
@@ -101,7 +107,6 @@ button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb,
 @media (prefers-reduced-motion: reduce) { .team-card .team-pet :is(g, .pet-eye, .pet-key) { animation: none !important; } }
 #team-task-progress { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .team-requirement { margin: 6px 0 12px; font-size: 13px; }
-.team-requirement p { white-space: pre-wrap; overflow-wrap: anywhere; }
 #team-workspace { margin-top: 8px; font-size: 12px; color: var(--muted); }
 #team-workspace summary { cursor: pointer; }
 #team-paths, #team-result-workspace { overflow-wrap: anywhere; }

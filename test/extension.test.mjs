@@ -247,7 +247,8 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
             if (review) await new Promise((resolve) => reviews.push(resolve));
             const decision = text.includes("Define the smallest viable design") && !text.includes("\n\nUser direction:");
             const report = review ? "Review notes: preview not run" : decision ? "Choose the smaller UI" : "Stage handoff";
-            listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: decision ? "blocked" : "done", report }) }] } });
+            listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: decision ? "blocked" : "done", report,
+              plannedChanges: text.includes('also include "plannedChanges"') ? ["Implement the agreed UI."] : undefined }) }] } });
           },
         };
       },
@@ -362,6 +363,7 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
             const blocked = text.includes("Define the smallest viable design") && ++attempts < 3;
             listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
               status: blocked ? "blocked" : "done", report: blocked ? "Which view should be the default?" : "Completed stage",
+              plannedChanges: text.includes('also include "plannedChanges"') ? ["Implement the agreed view."] : undefined,
             }) }] } });
           },
         };
@@ -450,6 +452,7 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
             const blocked = stage === "review" && ++reviews === 1;
             listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
               status: blocked ? "blocked" : "done", report: blocked ? "Fix the implementation" : `Reviewed ${stage}`,
+              plannedChanges: stage === "scope" ? ["Improve the dashboard."] : undefined,
             }) }] } });
           },
         };

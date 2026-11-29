@@ -19,7 +19,7 @@ git("add", "api.js");
 git("-c", "user.name=Preview", "-c", "user.email=preview@example.invalid", "commit", "-m", "chore: seed preview fixture");
 const branch = [];
 const addMessage = (role, content) => branch.push({ id: `preview-${branch.length + 1}`, type: "message", message: { role, content } });
-addMessage("assistant", "**Teams preview · simulated workers.** Open **Teams** in the Main chat composer. Send one requirement and you’ll return here automatically. The roster stays on the right; **Context** shows the brief. No model requests or changes to your repository.");
+addMessage("assistant", "**Teams preview · simulated workers.** Open **Teams** in the Main chat composer. Send one requirement and you’ll return here automatically. The roster stays on the right; **Context** shows the Markdown brief and planned changes after the Product Owner scopes the task. No model requests or changes to your repository.");
 const team = createAgentTeam({
   captureBlocker: () => () => { addMessage("assistant", "The simulated team needs a decision. In the live app, I would ask for it here in Main chat."); return true; },
   captureHandoff: () => () => { addMessage("assistant", "The simulated team finished. **View team result** in the sidebar to inspect the combined changes. Main chat stays open until you choose to inspect them."); return true; },
@@ -52,7 +52,8 @@ const team = createAgentTeam({
           await writeFile(join(cwd, "view.js"), `import { status } from "./api.js";\n\n// Updated after reading the backend in round ${currentRound}.\nexport const renderStatus = () => \`\${status.label} · round \${status.round}\`;\n`);
         }
         const report = `${role}: simulated handoff. Received ${files} text file(s) and ${images.length} image(s) this turn.`;
-        listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report }) }] } });
+        const plannedChanges = role === "Product owner" ? ["Show the **status label** and round number together in the preview."] : undefined;
+        listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report, plannedChanges }) }] } });
       },
     };
   },

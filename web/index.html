@@ -237,7 +237,7 @@
           </button>
         </div>
         <p id="team-result-note" class="team-result-note"></p>
-        <details class="team-requirement"><summary>Original requirement and feedback</summary><p id="team-result-brief"></p><section><h3>Latest feedback</h3><p id="team-result-feedback"></p></section></details>
+        <details class="team-requirement"><summary>Original requirement and feedback</summary><div id="team-result-brief" class="team-markdown"></div><section><h3>Latest feedback</h3><p id="team-result-feedback"></p></section></details>
         <div class="team-workspace-card">
           <div>
             <h2>Workspace</h2>
@@ -344,7 +344,8 @@
       </button>
     </div>
     <section id="team-context" aria-label="Team context" hidden>
-      <h3>Task brief</h3><p id="team-task-brief"></p>
+      <h3>Task brief</h3><div id="team-task-brief" class="team-markdown"></div>
+      <section id="team-planned-changes" hidden><h3>Planned changes</h3><ol id="team-planned-changes-list"></ol></section>
       <section hidden><h3>Latest feedback</h3><p id="team-task-feedback"></p></section>
       <h3>Working agreement</h3><p>You send the initial requirement. Pi coordinates the team and brings questions and results back to Main chat.</p>
       <details id="team-workspace" hidden><summary>Shared workspace</summary><div id="team-paths"></div></details>

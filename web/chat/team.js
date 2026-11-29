@@ -20,6 +20,33 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   let snapshot, pending = false, actionError = "", selection = 0;
   let autoDelegate, savingAutoDelegate = false;
   let transcriptRole, renderedMessages = [];
+  const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
+  let renderedContext;
+
+  function renderTeamMarkdown(target, html, text) {
+    target.classList.toggle("team-markdown-plain", typeof html !== "string");
+    if (typeof html === "string") target.innerHTML = html;
+    else target.textContent = text;
+  }
+
+  function renderContext(requirement, taskBrief, plan, feedback) {
+    const contextKey = JSON.stringify([requirement, taskBrief, plan, feedback]);
+    if (contextKey === renderedContext) return;
+    renderedContext = contextKey;
+    for (const prefix of ["team-task", "team-result"]) {
+      renderTeamMarkdown($(`${prefix}-brief`), taskBrief?.html, taskBrief?.markdown ?? requirement);
+      const latest = $(`${prefix}-feedback`);
+      latest.textContent = feedback ?? "";
+      latest.parentElement.hidden = !feedback;
+    }
+    planList.replaceChildren(...plan.map(({ html, markdown }) => {
+      const item = document.createElement("li");
+      item.className = "team-markdown";
+      renderTeamMarkdown(item, html, markdown);
+      return item;
+    }));
+    planSection.hidden = !plan.length;
+  }
 
   function updateAutoDelegate() {
     if (!autoDelegateToggle) return;
@@ -568,11 +595,8 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       workingRole ? `${workingRole.name} working` : "Preparing";
     const roundLabel = `Round ${round}${maxRounds ? ` of ${maxRounds}` : ""}`;
     $("team-task-progress").textContent = phase === "idle" ? "Not started" : `${progress} · ${roundLabel}`;
-    for (const prefix of ["team-task", "team-result"]) {
-      $(`${prefix}-brief`).textContent = requirement || (round ? "Requirement supplied as attachments." : "No requirement sent yet.");
-      $(`${prefix}-feedback`).textContent = feedback ?? "";
-      $(`${prefix}-feedback`).parentElement.hidden = !feedback;
-    }
+    renderContext(requirement || (round ? "Requirement supplied as attachments." : "No requirement sent yet."),
+      snapshot.taskBrief, Array.isArray(snapshot.plannedChanges) ? snapshot.plannedChanges : [], feedback);
     if (mainChatManaged) {
       feedbackButton.setAttribute("aria-label", "Discuss the result in Main chat");
       setTooltip(feedbackButton, "Discuss the result in Main chat");
@@ -709,7 +733,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   start.addEventListener("submit", (event) => {
     event.preventDefault();
     if (submit.disabled) return;
-    void act({ action: composingFeedback ? "feedback" : "start", brief: brief.value.trim(), ...(attachments.length ? { attachments } : {}) }, submit);
+    void act({ action: composingFeedback ? "feedback" : "start", brief: brief.value, ...(attachments.length ? { attachments } : {}) }, submit);
   });
   feedbackButton.addEventListener("click", () => {
     if (snapshot?.mainChatManaged) { backToMain(); return; }

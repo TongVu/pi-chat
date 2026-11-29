@@ -9,6 +9,7 @@ import { JSDOM } from "jsdom";
 import { assistTeamStaleEdit, createAgentTeam, inspectTeamWorkspace, prepareTeamWorkspace, resolveTeamModel, teamModelChoices, teamRoleDefaults, teamThinkingLevel, teamWritePath } from "../src/agent-team.ts";
 import { teamHandoffType, teamReportType } from "../src/chat-transcript.ts";
 import { startChatServer } from "../src/server.ts";
+import { renderMarkdown } from "../src/markdown.ts";
 import { startChatPage } from "../web/app.js";
 import { mountAgentTeam } from "../web/chat/team.js";
 import { mountTranscript } from "../web/chat/transcript.js";
@@ -105,8 +106,8 @@ function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveA
           resolve = done;
           calls.push({ ...opts, worker, text, options,
             event: (event) => listener(event),
-            finish(status, report) {
-              listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status, report }) }] } });
+            finish(status, report, plannedChanges = status === "done" && text.includes('also include "plannedChanges"') ? ["Implement the agreed change."] : undefined) {
+              listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status, report, plannedChanges }) }] } });
               resolve();
             },
           });
@@ -116,6 +117,36 @@ function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveA
   } });
   return { team, calls, disposed };
 }
+
+test("scoping requires a valid ordered plan and passes it to the next role", async (t) => {
+  const { team, calls } = mockTeam();
+  t.after(team.close);
+  const brief = "Add **compact mode**.\n\n<img src=x onerror=alert(1)>";
+  team.start(brief);
+  await turn();
+  assert.deepEqual(team.snapshot().taskBrief, { markdown: brief, html: renderMarkdown(brief).html });
+  assert.match(team.snapshot().taskBrief.html, /<strong>compact mode<\/strong>/);
+  assert.doesNotMatch(team.snapshot().taskBrief.html, /<img/);
+  assert.deepEqual(team.snapshot().plannedChanges, []);
+  assert.match(calls[0].text, /"plannedChanges"/);
+  calls[0].finish("done", "Premature report", [" "]);
+  await turn();
+  assert.equal(calls[1].worker, calls[0].worker, "invalid plan retries the same role");
+  assert.match(calls[1].text, /"plannedChanges"/);
+  const plan = ["Add a **Compact** toggle.", "Remember the `layout`."];
+  calls[1].finish("done", "Scope ready", plan);
+  await turn();
+  assert.notEqual(calls[2].worker, calls[0].worker);
+  assert.deepEqual(team.snapshot().plannedChanges.map(({ markdown }) => markdown), plan);
+  assert.match(team.snapshot().plannedChanges[1].html, /<code>layout<\/code>/);
+  assert.match(calls[2].text, /1\. Add a \*\*Compact\*\* toggle\.\n2\. Remember the `layout`\./);
+  for (let i = 2; i < 6; i++) { calls[i].finish("done", "Stage complete"); await turn(); }
+  assert.equal(team.snapshot().phase, "done");
+  team.start("Use the compact label", undefined, true);
+  await turn();
+  assert.deepEqual(team.snapshot().plannedChanges, [], "the next round starts without a stale plan");
+  assert.equal(team.snapshot().taskBrief.markdown, brief, "feedback preserves the original brief");
+});
 
 test("dashboard status stays absent when initial workspace preparation fails", async () => {
   const { team } = mockTeam({ prepare: async () => { throw new Error("workspace unavailable"); } });
@@ -638,7 +669,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   $("team-context-tab").click();
   assert.equal($("team-roster-view").hidden, true);
   assert.equal($("team-context").hidden, false);
-  assert.equal($("team-task-brief").textContent, "Build the status screen");
+  assert.equal($("team-task-brief").querySelector("p").textContent, "Build the status screen");
   assert.match($("team-context").textContent, /coordinates the team/);
   $("team-roster-tab").click();
   assert.equal($("team-roster-view").hidden, false);
@@ -687,7 +718,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   $("team-copy-workspace").click();
   await until(() => $("team-workspace-copy-status").textContent.includes("copy manually"));
   assert.equal($("team-result-title").textContent, "Build the status screen");
-  assert.equal($("team-result-brief").textContent, "Build the status screen");
+  assert.equal($("team-result-brief").querySelector("p").textContent, "Build the status screen");
   assert.match($("team-round").textContent, /Reviewed.*Round 1 of 3/);
   assert.match($("team-result-files").textContent, /api\.js[\s\S]+ui\.js/);
   assert.equal($("team-result-file-count").textContent, "3 files");
@@ -974,11 +1005,21 @@ test("Main-chat-managed role transcripts and results route the user back to Main
   assert.equal($("team-panel").hidden, false);
   assert.equal($("team-conversation").hidden, true);
   snapshot = { ...snapshot, phase: "done", revision: 2, roles: [{ id: "po", name: "Product owner", status: "done" }],
-    workspace: { cwd: "/tmp/team" }, result: { files: "", diff: "" } };
+    workspace: { cwd: "/tmp/team" }, result: { files: "", diff: "" },
+    taskBrief: { markdown: "Add **compact mode**", html: "<p>Add <strong>compact mode</strong></p>" },
+    plannedChanges: [{ markdown: "Show the `layout` switch", html: "<p>Show the <code>layout</code> switch</p>" },
+      { markdown: "Remember selection", html: null }] };
   await ui.refresh(true);
+  $("team-context-tab").click();
+  assert.equal($("team-task-brief").querySelector("strong").textContent, "compact mode");
+  assert.equal($("team-planned-changes").hidden, false);
+  assert.deepEqual([...$("team-planned-changes-list").children].map((item) => item.textContent), ["Show the layout switch", "Remember selection"]);
+  assert.equal($("team-planned-changes-list").querySelector("code").textContent, "layout");
+  $("team-roster-tab").click();
   assert.equal($("team-result").hidden, true);
   $("team-open-result").click();
   assert.equal($("team-result").hidden, false);
+  assert.equal($("team-result-brief").querySelector("strong").textContent, "compact mode");
   assert.equal($("team-feedback").getAttribute("aria-label"), "Discuss the result in Main chat");
   $("team-feedback").click();
   assert.equal($("team-panel").hidden, false);

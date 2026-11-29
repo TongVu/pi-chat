@@ -63,6 +63,64 @@ test("dashboard serves shared tooltips at the existing static asset URLs", async
   }
 });
 
+test("Dashboard Git graph selects detached HEAD, connects pages, copies paths and numbers only hunk lines", async (t) => {
+  const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
+  const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");
+  const dom = new JSDOM(html, { url: "http://127.0.0.1:3456/#dashboard-test", runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const { document, navigator, Event } = dom.window;
+  const $ = id => document.getElementById(id);
+  const dialog = $("git-graph-dialog");
+  dialog.showModal = () => { dialog.open = true; };
+  let copied;
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async path => { copied = path; } } });
+  const commit = (id, parents = []) => ({ id, parents, shortHash: id, subject: id, author: "Fixture" });
+  let gitRequests = 0;
+  const { promise: page, resolve: finishPage } = Promise.withResolvers();
+  dom.window.fetch = async (path, options) => {
+    const response = json => ({ ok: true, json: async () => json });
+    if (path === "/api/dashboard") return response({ projects: [saved.cwd], sessions: [] });
+    assert.equal(path, "/api/dashboard/git"); gitRequests++;
+    const { action, after, view, branch, cwd } = JSON.parse(options.body);
+    assert.equal(cwd, saved.cwd);
+    if (action === "repo") return response({ state: "ready", detached: true, head: "merge", snapshot: "s", defaultView: "head", branches: [{ name: "topic", key: "topic" }] });
+    if (action === "history" && after) return response(await page);
+    if (action === "history" && branch === "topic") return response({ view: "topic", commits: [commit("side")] });
+    if (action === "history") { assert.equal(view, "head"); return response({ view: "head", commits: [commit("merge", ["main", "side"])], next: "older", hasMore: true }); }
+    if (action === "files") return response({ comparison: "first-parent", files: [{ path: "dir/file.txt", id: "file", status: "M" }] });
+    assert.equal(action, "diff");
+    return response({ state: "ready", patch: "--- a/dir/file.txt\n+++ b/dir/file.txt\n@@ -3,2 +3,2 @@\n--- old content\n+++ new content\n unchanged\n" });
+  };
+  dom.window.eval(script);
+  (await waitFor(() => document.querySelector(".project-heading"))).click();
+  assert.equal(gitRequests, 0);
+  $("git-graph-open").click();
+  const merge = await waitFor(() => document.querySelector(".git-commit"));
+  assert.match($("git-branch").selectedOptions[0].textContent, /Detached HEAD.*Current/);
+  $("git-more").click();
+  merge.click();
+  (await waitFor(() => document.querySelector(".git-copy-path"))).click();
+  await waitFor(() => $("git-copy-status").textContent);
+  assert.equal(copied, "dir/file.txt");
+  assert.equal(document.querySelector(".git-diff"), null);
+  finishPage({ view: "head", commits: [commit("side", ["base"]), commit("main", ["base"]), commit("base")] });
+  await waitFor(() => document.querySelectorAll(".git-commit").length === 4);
+  assert.equal(document.querySelectorAll(".git-edges").length, 1);
+  assert.match(document.querySelector(".git-edge.merge").getAttribute("d"), /V81$/);
+  assert.equal(document.querySelector(".git-commit").getAttribute("aria-pressed"), "true");
+  document.querySelector(".git-file-name").click();
+  const deleted = await waitFor(() => document.querySelector(".diff-line.deleted"));
+  const numbers = row => [...row.querySelectorAll(".diff-ln")].map(node => node.textContent);
+  assert.deepEqual(numbers(document.querySelector(".diff-line")), ["", ""]);
+  assert.deepEqual(numbers(deleted), ["3", ""]);
+  assert.deepEqual(numbers(document.querySelector(".diff-line.added")), ["", "3"]);
+  $("git-branch").value = "topic";
+  $("git-branch").dispatchEvent(new Event("change"));
+  await waitFor(() => document.querySelector(".git-subject")?.textContent === "side");
+  assert.match($("git-current").textContent, /detached HEAD/);
+  assert.equal(document.querySelector(".git-diff"), null);
+});
+
 test("dashboard still loads sessions when an existing Pi listener serves unbundled assets", async (t) => {
   const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
   const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");

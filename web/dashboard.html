@@ -32,7 +32,7 @@
     <main class="main">
       <header class="top">
         <div>
-          <h1 id="heading">All sessions</h1>
+          <div class="heading-row"><h1 id="heading">All sessions</h1><button id="git-graph-open" class="git-open" type="button" aria-label="Open Git graph" title="Read-only Git graph" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="10" cy="19" r="2"/><path d="M6 7v5a4 4 0 0 0 4 4m0 1V9a2 2 0 0 1 2-2h4"/></svg></button></div>
           <p id="directory" class="directory" hidden>
             <span id="project-path"></span>
             <button id="copy-project-path" type="button" aria-label="Copy project path" title="Copy project path">
@@ -122,6 +122,16 @@
       <path d="m13 13 8-8m-5 0h5v5"/>
     </svg>
   </template>
+  <dialog id="git-graph-dialog" class="git-dialog" aria-labelledby="git-graph-title">
+    <section class="git-panel">
+      <header class="git-panel-head"><div><h2 id="git-graph-title">Git graph</h2><p id="git-context" class="meta"></p></div><button id="git-close" type="button" aria-label="Close Git graph">Close</button></header>
+      <div id="git-state" role="status" class="git-state"></div>
+      <div id="git-controls" hidden><label for="git-branch">Viewing branch</label><select id="git-branch"></select><span id="git-current" class="meta"></span></div>
+      <p id="git-error" role="alert"></p><div class="git-body"><div id="git-history" aria-label="Commit history"></div><section id="git-detail" aria-label="Commit details"><p class="meta">Select a commit to inspect its changed files.</p></section></div>
+      <p id="git-copy-status" class="meta" role="status"></p>
+      <button id="git-more" type="button" hidden>Load more commits</button>
+    </section>
+  </dialog>
   <dialog id="new-chat-dialog" aria-labelledby="new-chat-heading" aria-describedby="directory-fork-description">
     <form id="new-chat-form" method="dialog">
       <h2 id="new-chat-heading">Create new chat</h2>

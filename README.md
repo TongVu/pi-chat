@@ -32,6 +32,16 @@ celebrate when it’s ready, and doze when the chat is disconnected and idle.
 
 ![Dashboard showing six sessions across Trail Atlas and Ember Notes, with status dots beside titles and pixel pets reacting to session status](docs/screenshots/dashboard.png)
 
+### Browse a project’s Git history
+
+Select a project in the Dashboard and click the branch icon beside its name.
+The Git graph marks the checked-out branch or detached HEAD. You can browse
+local branches and remote-tracking branches already on disk without checking
+anything out or fetching. Select a commit to see its changed files, then select
+a file for a line-numbered diff or use **Copy path** to copy its repository-relative
+path. Merge commits compare against their first parent. Uncommitted changes are
+not shown.
+
 ### Find an earlier prompt and branch from a reply
 
 Hover over the message dots to preview the prompts you sent. Click a dot or a

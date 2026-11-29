@@ -11,6 +11,7 @@ import { shellQuote } from "./resume-chat.ts";
 import { archiveSession, listArchivedSessions, restoreArchivedSession } from "./session-archive.ts";
 import { listOwnedSessions, requestOwnedChat, requestOwnerStop } from "./session-owner.ts";
 import { readWebAsset } from "./web-assets.ts";
+import { createDashboardGit } from "./dashboard-git.ts";
 
 const assets = new Map([
   ["/", ["dashboard.html", "text/html; charset=utf-8"]],
@@ -103,6 +104,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
       owned: new Map(owners.map((session) => [session.id, session])),
     };
   }
+  const dashboardGit = createDashboardGit();
   const server = createServer(async (req, res) => {
     setLocalPageHeaders(res);
     const reply = (status: number, body: unknown) => {
@@ -160,6 +162,24 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
           };
         });
         return reply(200, { projects: [...projects].sort(), sessions, archived, supportsBookmarks: true, browserSelect: browserSwitcher || undefined, canFocusTerminal: focusTerminal ? true : undefined, codexQuotaLeft: codexQuota?.left, codexQuotaResetsAt: codexQuota?.resetsAt });
+      }
+      const gitGraph = req.url === "/api/dashboard/git";
+      if (req.method === "POST" && gitGraph) {
+        if (!isSameOriginJson(req.headers, origin)) return reply(403, { error: "Expected a same-origin JSON request." });
+        let raw = "";
+        for await (const chunk of req) {
+          raw += chunk;
+          if (raw.length > 4096) return reply(413, { error: "Request is too large." });
+        }
+        const body = JSON.parse(raw);
+        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff"].includes(body.action)) {
+          return reply(400, { error: "Choose a Dashboard project and Git view." });
+        }
+        const { projects } = await discover(true);
+        if (closed) return;
+        if (!projects.has(body.cwd)) return reply(404, { error: "That project is no longer on the dashboard." });
+        try { return reply(200, await dashboardGit(body.cwd, body)); }
+        catch (error) { return reply(400, { error: error instanceof Error ? error.message : "Could not read Git data." }); }
       }
       const newChat = req.url === "/api/session/new";
       const verify = req.url === "/api/session/verify";

@@ -75,6 +75,9 @@ function mountPanelResizers(window) {
 export async function mountChatPage(window, { token, tooltipFactory, loadNotes = () => import("./notes.js") }) {
   const { document, crypto } = window;
   const $ = (id) => document.getElementById(id);
+  const { navigator } = window;
+  const isMac = /^mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+  const shortcutModifier = isMac ? "Option" : "Ctrl";
   const chatToolsToggle = $("chat-tools-toggle");
   const sessionTitlePill = $("session-title-pill");
   const chatHeading = sessionTitlePill.parentElement;
@@ -167,7 +170,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     chatToolsToggle.setAttribute("aria-expanded", String(!expanded));
     const label = `${expanded ? "Expand" : "Collapse"} notes and annotations`;
     chatToolsToggle.setAttribute("aria-label", label);
-    setTooltip(chatToolsToggle, `${label} (Ctrl+Shift+2)`);
+    setShortcutTooltip(chatToolsToggle, "2");
   });
 
   const chatStates = {
@@ -214,6 +217,10 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   const { set: setTooltip, hide: hideMessagePreview } = tooltipFactory
     ? tooltipFactory({ sideTargets: "#chat-explorer" })
     : { set: (target, text) => { target.title = text; }, hide: () => {} };
+
+  function setShortcutTooltip(button, digit) {
+    setTooltip(button, `${button.getAttribute("aria-label")} (${shortcutModifier}+Shift+${digit})`);
+  }
 
   function updateSubchatOriginVisibility() {
     subchatOrigin.hidden = !originReplyId || explorer.isSaved();
@@ -400,8 +407,14 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
       ["Digit2", chatToolsToggle],
       ["Digit3", $("explorer-toggle")],
     ]);
+    for (const [code, button] of shortcuts) {
+      const digit = code.slice(-1);
+      button.setAttribute("aria-keyshortcuts", `${isMac ? "Alt" : "Control"}+Shift+${digit}`);
+      setShortcutTooltip(button, digit);
+    }
     document.addEventListener("keydown", (event) => {
-      if (event.defaultPrevented || event.isComposing || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
+      const hasModifier = isMac ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey;
+      if (event.defaultPrevented || event.isComposing || !event.shiftKey || event.metaKey || !hasModifier) return;
       const button = shortcuts.get(event.code);
       if (!button || button.hidden || button.disabled || document.querySelector("dialog[open]")) return;
       event.preventDefault();

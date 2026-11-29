@@ -764,22 +764,34 @@ test("the icon-only terminal button requests focus for the live chat and reports
   assert.match(f.$("status").textContent, /Kitty needs a local remote-control socket/);
 });
 
-test("chat shortcuts toggle the panels and switch to Terminal without changing the composer draft", async (t) => {
+test("chat shortcuts use Ctrl on Linux and Option on macOS", async (t) => {
+  for (const isMac of [false, true]) {
+    await t.test(isMac ? "macOS" : "Linux", (t) => checkChatShortcuts(t, isMac));
+  }
+});
+
+async function checkChatShortcuts(t, isMac) {
   const terminal = Promise.withResolvers();
   const requests = [];
   const json = (data) => ({ ok: true, json: async () => data });
-  const f = await fixture(t, { chatFetch: async (path, body) => {
-    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [] });
-    if (path === "/api/sessions") return json({ current: { id: "live", cwd: "/work" }, sessions: [] });
-    if (path === "/api/activity") return json({ sessions: [] });
-    assert.equal(path, "/api/session/focus-terminal");
-    requests.push(body);
-    return terminal.promise;
-  } });
+  const f = await fixture(t, {
+    setupWindow(window) {
+      Object.defineProperty(window.navigator, "platform", { value: isMac ? "MacIntel" : "Linux x86_64" });
+    },
+    async chatFetch(path, body) {
+      if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [] });
+      if (path === "/api/sessions") return json({ current: { id: "live", cwd: "/work" }, sessions: [] });
+      if (path === "/api/activity") return json({ sessions: [] });
+      assert.equal(path, "/api/session/focus-terminal");
+      requests.push(body);
+      return terminal.promise;
+    },
+  });
   const { document } = f.window;
   const press = (digit, options = {}) => {
     const event = new f.window.KeyboardEvent("keydown", {
-      key: "!@#"[digit - 1], code: `Digit${digit}`, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, ...options,
+      key: (isMac ? "⁄€‹" : "!@#")[digit - 1], code: `Digit${digit}`,
+      ctrlKey: !isMac, altKey: isMac, shiftKey: true, bubbles: true, cancelable: true, ...options,
     });
     document.activeElement.dispatchEvent(event);
     return event.defaultPrevented;
@@ -789,10 +801,18 @@ test("chat shortcuts toggle the panels and switch to Terminal without changing t
   const right = f.$("explorer-toggle");
   input.focus();
   input.value = "Keep my draft";
-  assert.equal(press(2, { ctrlKey: false }), false);
+  const modifier = isMac ? "Option" : "Ctrl";
+  for (const [index, button] of [f.$("focus-terminal"), left, right].entries()) {
+    assert.equal(button.getAttribute("aria-keyshortcuts"), `${isMac ? "Alt" : "Control"}+Shift+${index + 1}`);
+    assert.equal(button.dataset.tooltip, `${button.getAttribute("aria-label")} (${modifier}+Shift+${index + 1})`);
+  }
+  assert.equal(press(2, { ctrlKey: isMac, altKey: !isMac }), false);
+  assert.equal(press(2, { ctrlKey: true, altKey: true }), false);
+  assert.equal(press(2, { shiftKey: false }), false);
   assert.equal(left.getAttribute("aria-expanded"), "true");
   assert.equal(press(2), true);
   assert.equal(left.getAttribute("aria-expanded"), "false");
+  assert.equal(left.dataset.tooltip, `Expand notes and annotations (${modifier}+Shift+2)`);
   assert.equal(press(2, { repeat: true }), true);
   assert.equal(left.getAttribute("aria-expanded"), "false");
   assert.equal(press(2), true);
@@ -818,7 +838,7 @@ test("chat shortcuts toggle the panels and switch to Terminal without changing t
   assert.equal(document.activeElement, input);
   terminal.resolve(json({}));
   await tick();
-});
+}
 
 test("composer, sidebar, and dialog controls share the Switch to Terminal tooltip", async (t) => {
   const f = await fixture(t, { chatFetch: async () => ({ ok: true, json: async () => ({

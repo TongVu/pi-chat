@@ -920,8 +920,19 @@ test("team role controls show backend choices, update a role, and lock after sta
   d.getElementById("team-view-toggle").click();
   const poCard = d.querySelector('.team-card[data-role="po"]').parentElement;
   const poGear = poCard.querySelector(".team-agent-gear");
+  const poPopover = poCard.querySelector(".team-agent-settings");
+  const measurePopover = (popover) => Object.defineProperties(popover, {
+    offsetWidth: { get: () => Math.min(300, dom.window.innerWidth - 16) },
+    offsetHeight: { value: 240 },
+  });
+  measurePopover(poPopover);
+  dom.window.innerWidth = 800;
+  dom.window.innerHeight = 600;
+  poGear.getBoundingClientRect = () => ({ right: 690, top: 70, bottom: 100 });
   poGear.click();
   assert.equal(poGear.getAttribute("aria-expanded"), "true");
+  assert.equal(poPopover.style.left, "390px");
+  assert.equal(poPopover.style.top, "106px", "settings open just beneath the gear when they fit");
   const pointerErrors = [];
   dom.window.addEventListener("error", (event) => pointerErrors.push(event.error));
   d.getElementById("team-brief").dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
@@ -936,13 +947,25 @@ test("team role controls show backend choices, update a role, and lock after sta
   await turn();
   assert.deepEqual(posts, [{ action: "settings", role: "po", settings: { model: modelChoices[1].key, effort: "high" } }]);
   assert.deepEqual(settings.architect, { model: modelChoices[0].key, effort: "medium" }, "only the selected role is changed");
-  const backendGear = d.querySelector('.team-card[data-role="backend"]').parentElement.querySelector(".team-agent-gear");
+  const backendCard = d.querySelector('.team-card[data-role="backend"]').parentElement;
+  const backendGear = backendCard.querySelector(".team-agent-gear");
+  const backendPopover = backendCard.querySelector(".team-agent-settings");
+  backendGear.getBoundingClientRect = () => ({ right: 50, top: 520, bottom: 550 });
+  measurePopover(backendPopover);
   backendGear.dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
   assert.equal(poGear.getAttribute("aria-expanded"), "true", "pointerdown must not reposition another gear before click");
   backendGear.click();
   assert.equal(poGear.getAttribute("aria-expanded"), "false");
   assert.equal(backendGear.getAttribute("aria-expanded"), "true");
   assert.equal(d.querySelectorAll(".team-agent-settings:not([hidden])").length, 1);
+  assert.equal(backendPopover.style.top, "274px", "the popover flips above a gear near the bottom");
+  assert.equal(backendPopover.style.left, "8px", "the popover stays inside the left edge");
+  dom.window.innerWidth = 260;
+  dom.window.innerHeight = 320;
+  backendGear.getBoundingClientRect = () => ({ right: 255, top: 120, bottom: 150 });
+  dom.window.dispatchEvent(new dom.window.Event("resize"));
+  assert.equal(backendPopover.style.left, "8px");
+  assert.equal(backendPopover.style.top, "72px", "the popover is clamped inside a short viewport");
   d.activeElement.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   assert.equal(d.activeElement, backendGear);
   phase = "active";

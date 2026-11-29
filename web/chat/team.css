@@ -39,7 +39,7 @@
 #team-roles .team-agent-gear { position: absolute; z-index: 2; top: 5px; right: 5px; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--panel); }
 #team-roles .team-agent-gear:hover:not(:disabled), #team-roles .team-agent-gear[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); }
 #team-roles .team-agent-gear:disabled { opacity: .55; }
-.team-agent-settings { position: fixed; z-index: 10; box-sizing: border-box; width: min(410px, calc(100vw - 16px)); padding: 10px 12px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); box-shadow: 0 4px 12px #0002; text-align: left; }
+.team-agent-settings { position: fixed; z-index: 10; box-sizing: border-box; width: min(300px, calc(100vw - 16px)); padding: 12px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); box-shadow: 0 8px 28px #0003; text-align: left; }
 .team-agent-settings[hidden] { display: none; }
 .team-agent-settings label { display: grid; gap: 5px; color: var(--muted); font-size: 11px; }
 .team-agent-settings [role="combobox"] { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; }
@@ -189,7 +189,6 @@ button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb,
   :is(#team-setup, #team-result):not([hidden]) { padding: 14px 10px; }
   #team-start { padding: 12px; }
   #team-brief { min-height: clamp(160px, 36dvh, 360px); }
-  .team-agent-settings { position: fixed; top: auto; right: 12px; bottom: 12px; left: 12px; width: auto; max-height: min(70dvh, 460px); overflow: auto; }
   .team-agent-model-options { position: static; max-height: 140px; }
   .team-setup-actions { gap: 6px; }
   .team-submit-actions { margin-left: auto; }

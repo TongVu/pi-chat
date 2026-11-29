@@ -199,26 +199,16 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   function positionSettings() {
     if (!activeSettings) return;
     const { popover, gear } = activeSettings;
-    const anchor = gear.getBoundingClientRect(), roster = roles.getBoundingClientRect();
+    const anchor = gear.getBoundingClientRect();
     const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
     const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
-    const gap = 8, width = popover.offsetWidth;
-    let left, top, availableHeight = viewportHeight - 2 * gap;
-    if (roster.left >= width + 2 * gap || viewportWidth - roster.right >= width + 2 * gap) {
-      left = roster.left >= width + 2 * gap ? roster.left - width - gap : roster.right + gap;
-      popover.style.maxHeight = `${availableHeight}px`;
-      top = Math.min(anchor.top, viewportHeight - popover.offsetHeight - gap);
-    } else {
-      const bounds = panel.getBoundingClientRect();
-      const rosterTop = Math.max(roster.top, bounds.top), rosterBottom = Math.min(roster.bottom, bounds.bottom);
-      const above = rosterTop - 2 * gap, below = viewportHeight - rosterBottom - 2 * gap;
-      availableHeight = Math.max(0, above, below);
-      popover.style.maxHeight = `${availableHeight}px`;
-      left = anchor.right - width;
-      top = above >= below ? rosterTop - popover.offsetHeight - gap : rosterBottom + gap;
-    }
-    popover.style.left = `${Math.max(gap, Math.min(left, viewportWidth - width - gap))}px`;
-    popover.style.top = `${Math.max(gap, top)}px`;
+    const margin = 8, gap = 6;
+    popover.style.maxHeight = `${Math.max(0, viewportHeight - 2 * margin)}px`;
+    const { offsetWidth: width, offsetHeight: height } = popover;
+    const below = anchor.bottom + gap, above = anchor.top - gap - height;
+    const top = below + height > viewportHeight - margin && above >= margin ? above : below;
+    popover.style.left = `${Math.max(margin, Math.min(anchor.right - width, viewportWidth - width - margin))}px`;
+    popover.style.top = `${Math.max(margin, Math.min(top, viewportHeight - height - margin))}px`;
   }
   window.addEventListener("resize", positionSettings);
   window.addEventListener("scroll", positionSettings, true);

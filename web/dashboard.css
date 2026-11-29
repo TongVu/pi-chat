@@ -114,6 +114,14 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .git-dialog { width: min(1080px, calc(100% - 28px)); max-width: 1080px; max-height: min(88dvh, 900px); padding: 0; border: 1px solid var(--border); border-radius: 16px; background: var(--page); color: var(--ink); }
 .git-dialog::backdrop { background: #14141370; }
 .git-panel { display: grid; gap: 14px; padding: 20px; }
+.git-views { justify-self: start; }
+.git-view { display: grid; gap: 12px; min-width: 0; }
+.git-worktrees { display: grid; max-height: 56dvh; overflow: auto; padding: 0; margin: 0; list-style: none; border: 1px solid var(--border); border-radius: 12px; background: white; }
+.git-worktree { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 13px 16px; }
+.git-worktree + .git-worktree { border-top: 1px solid var(--border); }
+.git-worktree h3 { font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.git-worktree-purpose { font-size: 13px; }
+.git-worktree-path { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .git-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .git-panel-head h2 { font: 500 26px Newsreader, Georgia, serif; }
 .git-panel-head button, #git-controls select, #git-more { padding: 7px 11px; border: 1px solid var(--border); border-radius: 8px; background: white; }

@@ -56,7 +56,7 @@ const text = (buffer: Buffer) => buffer.toString("utf8");
 const gitPath = (buffer: Buffer) => resolve(text(buffer).replace(/\r?\n$/, ""));
 const token = (bytes = 18) => randomBytes(bytes).toString("hex");
 
-export function createDashboardGit() {
+export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, string> = new Map()) {
   const snapshots = new Map<string, Snapshot>();
   function remember(id: string, snapshot: Snapshot) {
     snapshots.delete(id); snapshots.set(id, snapshot);
@@ -80,6 +80,19 @@ export function createDashboardGit() {
   }
   return async function dashboardGit(cwd: string, body: any): Promise<any> {
     if (!(await stat(cwd).then((s) => s.isDirectory(), () => false))) return { state: "missing" };
+    if (body.action === "worktrees") {
+      const root = await git(cwd, ["rev-parse", "--show-toplevel"]).then(gitPath, () => undefined);
+      if (!root || root !== await realpath(cwd)) return { state: "not-repo" };
+      const raw = text(await git(cwd, ["worktree", "list", "--porcelain", "-z"], 256 * 1024));
+      const worktrees = raw.split("\0\0").flatMap((record, index) => {
+        const [location, ...fields] = record.split("\0");
+        if (!location.startsWith("worktree ")) return [];
+        const path = location.slice("worktree ".length);
+        const branch = fields.find(field => field.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
+        return [{ path, primary: index === 0, branch, description: worktreeDescriptions.get(path) }];
+      });
+      return { state: "ready", worktrees };
+    }
     if (body.action === "repo") {
       try {
         const [rootBuf, gitDirBuf] = await Promise.all([git(cwd, ["rev-parse", "--show-toplevel"]), git(cwd, ["rev-parse", "--absolute-git-dir"])]);

@@ -30,6 +30,7 @@ type Options = {
   archiveDir?: string;
   tabRegistry?: string;
   project?: string;
+  worktreeDescriptions?: ReadonlyMap<string, string>;
   hostSessionId?: string;
   resume?: (session: SavedChat) => Promise<void | false>;
   forkChat?: (session: SavedChat) => Promise<void>;
@@ -60,7 +61,7 @@ export async function listDashboardTabs(registry: string) {
   return tabs;
 }
 
-export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir, archiveDir, tabRegistry, project, hostSessionId, resume, forkChat, createChat, verifyChat, canFocus = canFocusBrowser, focus = focusBrowserChat, focusTerminal, readQuota = readCodexQuota }: Options) {
+export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir, archiveDir, tabRegistry, project, worktreeDescriptions, hostSessionId, resume, forkChat, createChat, verifyChat, canFocus = canFocusBrowser, focus = focusBrowserChat, focusTerminal, readQuota = readCodexQuota }: Options) {
   const token = randomBytes(32).toString("hex");
   const tabId = randomBytes(16).toString("hex");
   const tabPath = `/?dashboard=${tabId}`;
@@ -104,7 +105,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
       owned: new Map(owners.map((session) => [session.id, session])),
     };
   }
-  const dashboardGit = createDashboardGit();
+  const dashboardGit = createDashboardGit(worktreeDescriptions);
   const server = createServer(async (req, res) => {
     setLocalPageHeaders(res);
     const reply = (status: number, body: unknown) => {
@@ -174,7 +175,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
           if (raw.length > 4096) return reply(413, { error: "Request is too large." });
         }
         const body = JSON.parse(raw);
-        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff"].includes(body.action)) {
+        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff", "worktrees"].includes(body.action)) {
           return reply(400, { error: "Choose a Dashboard project and Git view." });
         }
         const { projects } = await discover(true);

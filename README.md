@@ -42,6 +42,10 @@ a file for a line-numbered diff or use **Copy path** to copy its repository-rela
 path. Merge commits compare against their first parent. Uncommitted changes are
 not shown.
 
+Switch to **Worktrees** to see the repository’s registered checkouts and their
+paths. This view is read-only. Worktrees without a supplied purpose are labeled
+**No description**; the Dashboard does not infer or save descriptions yet.
+
 ### Find an earlier prompt and branch from a reply
 
 Hover over the message dots to preview the prompts you sent. Click a dot or a

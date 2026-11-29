@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, writeFile, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -77,6 +77,29 @@ test("Dashboard Git graph reads committed topology and diffs without changing th
   await run(base, "init", "-b", "main"); // Must not fall back to the parent repository.
   await rm(join(repo, ".git"), { recursive: true });
   assert.equal((await call({ action: "history", cwd: repo, snapshot: detached.snapshot, view: detached.defaultView })).status, 400);
+});
+
+test("Dashboard lists linked worktrees and descriptions only for known projects", async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "pi-dashboard-worktrees-")));
+  const project = join(base, "Main Project");
+  const worktree = join(base, "Linked Workspace");
+  t.after(() => rm(base, { recursive: true, force: true }));
+  await run(base, "init", "-b", "main", project);
+  await run(project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "Initial");
+  await run(project, "worktree", "add", "--detach", worktree);
+  const description = "Review Dashboard Git changes.";
+  const dashboard = await startDashboard({ project, worktreeDescriptions: new Map([[worktree, description]]),
+    list: async () => [], presenceDir: join(base, "live"), ownerDir: join(base, "owners"), bookmarkDir: join(base, "bookmarks") });
+  t.after(() => dashboard.close());
+  const url = new URL(dashboard.url);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const list = cwd => fetch(url.origin + "/api/dashboard/git", { method: "POST", headers, body: JSON.stringify({ action: "worktrees", cwd }) });
+  const response = await list(project);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { state: "ready", worktrees: [
+    { path: project, primary: true, branch: "main" }, { path: worktree, primary: false, description },
+  ] });
+  assert.equal((await list(worktree)).status, 404, "an unlisted linked checkout cannot be queried directly");
 });
 
 test("Dashboard Git graph does not fetch a missing blob in a partial clone", async (t) => {

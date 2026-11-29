@@ -922,11 +922,45 @@ async function loadGitDiff(file, epoch, selection) {
     box.append(fragment);
   } catch (e) { if (isGitSelection(epoch, selection)) box.textContent = e.message; }
 }
+let worktreeRequest = 0;
+function showGitSection(worktrees) {
+  $("git-view-graph").setAttribute("aria-pressed", String(!worktrees));
+  $("git-view-worktrees").setAttribute("aria-pressed", String(worktrees));
+  $("git-graph-view").hidden = worktrees;
+  $("git-worktrees-view").hidden = !worktrees;
+}
+async function showWorktrees() {
+  if (!gitDialog.open || !gitCwd || !$("git-worktrees-view").hidden) return;
+  showGitSection(true);
+  const request = ++worktreeRequest;
+  const list = $("git-worktrees-list"), status = $("git-worktrees-status");
+  list.hidden = true; list.replaceChildren(); status.textContent = "Loading worktrees…";
+  try {
+    const result = await gitCall("worktrees");
+    if (request !== worktreeRequest || !gitDialog.open) return;
+    if (result.state !== "ready") {
+      status.textContent = result.state === "missing" ? "Project directory is missing." : "This project is not a Git repository.";
+      return;
+    }
+    const rows = result.worktrees.map(({ path, primary, branch, description }) => {
+      const folders = path.split(/[\\/]/).filter(Boolean);
+      const folder = folders.at(-1);
+      const name = primary ? "Main checkout" : branch || (folder === "workspace" ? folders.at(-2) : folder) || path;
+      const row = el("li", "git-worktree");
+      row.append(gitText("h3", "", name), gitText("p", "git-worktree-purpose" + (description ? "" : " meta"), description || "No description"), gitText("code", "git-worktree-path", path));
+      return row;
+    });
+    list.append(...rows); list.hidden = !rows.length;
+    status.textContent = rows.length ? `${rows.length} registered ${rows.length === 1 ? "worktree" : "worktrees"}` : "No registered worktrees.";
+  } catch (error) {
+    if (request === worktreeRequest && gitDialog.open) status.textContent = error.message;
+  }
+}
 async function openGitGraph() {
   if (view !== "project" || !project) return;
   clearGitView(); gitCwd = project; const epoch = gitEpoch; gitError("");
   $("git-context").textContent = gitCwd; gitState("Loading repository…"); $("git-controls").hidden = true; $("git-more").hidden = true;
-  gitDialog.showModal();
+  ++worktreeRequest; showGitSection(false); gitDialog.showModal();
   try {
     const repo = await gitCall("repo");
     if (epoch !== gitEpoch || !gitDialog.open) return;
@@ -952,7 +986,9 @@ async function openGitGraph() {
 }
 $("git-graph-open").addEventListener("click", () => void openGitGraph());
 $("git-close").addEventListener("click", () => gitDialog.close());
-gitDialog.addEventListener("close", clearGitView);
+gitDialog.addEventListener("close", () => { ++worktreeRequest; clearGitView(); });
+$("git-view-graph").addEventListener("click", () => { ++worktreeRequest; showGitSection(false); });
+$("git-view-worktrees").addEventListener("click", () => void showWorktrees());
 $("git-more").addEventListener("click", () => { const epoch = gitEpoch; if (gitNext) void loadGitHistory(epoch, gitNext); });
 async function poll() {
   await refresh();

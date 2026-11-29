@@ -76,6 +76,7 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   Object.defineProperty(navigator, "clipboard", { value: { writeText: async path => { copied = path; } } });
   const commit = (id, parents = []) => ({ id, parents, shortHash: id, subject: id, author: "Fixture" });
   let gitRequests = 0;
+  let worktreeRequests = 0;
   const { promise: page, resolve: finishPage } = Promise.withResolvers();
   dom.window.fetch = async (path, options) => {
     const response = json => ({ ok: true, json: async () => json });
@@ -83,6 +84,10 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
     assert.equal(path, "/api/dashboard/git"); gitRequests++;
     const { action, after, view, branch, cwd } = JSON.parse(options.body);
     assert.equal(cwd, saved.cwd);
+    if (action === "worktrees") {
+      worktreeRequests++;
+      return response({ state: "ready", worktrees: [{ path: cwd, primary: true, description: "Development checkout." }, { path: "/work/team-1/workspace" }] });
+    }
     if (action === "repo") return response({ state: "ready", detached: true, head: "merge", snapshot: "s", defaultView: "head", branches: [{ name: "topic", key: "topic" }] });
     if (action === "history" && after) return response(await page);
     if (action === "history" && branch === "topic") return response({ view: "topic", commits: [commit("side")] });
@@ -119,6 +124,16 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   await waitFor(() => document.querySelector(".git-subject")?.textContent === "side");
   assert.match($("git-current").textContent, /detached HEAD/);
   assert.equal(document.querySelector(".git-diff"), null);
+  assert.equal(worktreeRequests, 0);
+  $("git-view-worktrees").click();
+  await waitFor(() => !$("git-worktrees-list").hidden);
+  assert.equal($("git-graph-view").hidden, true);
+  const rows = [...document.querySelectorAll(".git-worktree")];
+  assert.deepEqual(rows.map(row => row.querySelector("code").textContent), [saved.cwd, "/work/team-1/workspace"]);
+  assert.deepEqual(rows.map(row => row.querySelector(".git-worktree-purpose").textContent), ["Development checkout.", "No description"]);
+  $("git-view-graph").click();
+  assert.equal($("git-worktrees-view").hidden, true);
+  assert.equal(document.querySelector(".git-subject").textContent, "side");
 });
 
 test("dashboard still loads sessions when an existing Pi listener serves unbundled assets", async (t) => {

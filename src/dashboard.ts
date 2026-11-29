@@ -164,7 +164,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
               : owner ? "reopen" : session?.cwd ? (resume ? "resume" : "manual-resume") : "unavailable",
           };
         });
-        return reply(200, { projects: [...projects].sort(), sessions, archived, supportsBookmarks: true, browserSelect: browserSwitcher || undefined, canFocusTerminal: focusTerminal ? true : undefined, codexQuotaLeft: codexQuota?.left, codexQuotaResetsAt: codexQuota?.resetsAt });
+        return reply(200, { projects: [...projects].sort(), sessions, archived, supportsBookmarks: true, browserSelect: browserSwitcher || undefined, canFocusTerminal: focusTerminal ? true : undefined, codexQuotaLeft: codexQuota?.fiveHour?.left, codexQuotaResetsAt: codexQuota?.fiveHour?.resetsAt, codexWeeklyQuotaLeft: codexQuota?.weekly?.left, codexWeeklyQuotaResetsAt: codexQuota?.weekly?.resetsAt });
       }
       const gitGraph = req.url === "/api/dashboard/git";
       if (req.method === "POST" && gitGraph) {

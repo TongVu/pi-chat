@@ -154,7 +154,7 @@ test("dashboard still loads sessions when an existing Pi listener serves unbundl
   assert.equal(dom.window.document.querySelector('[data-view="bookmarks"]').hidden, true);
   assert.equal(dom.window.document.getElementById("archive-view").hidden, true);
   assert.equal(dom.window.document.getElementById("create-chat").disabled, false);
-  assert.equal(dom.window.document.querySelector("#legend .codex-quota").hidden, true);
+  assert.deepEqual([...dom.window.document.querySelectorAll("#legend .codex-quota")].map((badge) => badge.hidden), [true, true]);
 });
 
 test("dashboard joins only validated Teams summaries without changing Main status", async (t) => {
@@ -376,6 +376,7 @@ test("dashboard copies the selected project's exact directory path", async (t) =
 test("dashboard loads Codex quota without blocking sessions and shows the reset only in its tooltip", async (t) => {
   let reads = 0;
   const resetsAt = Math.floor(Date.now() / 1000) + 2 * 3600;
+  const weeklyResetsAt = resetsAt + 2 * 24 * 3600;
   let now = resetsAt * 1000 - (3600 + 12 * 60 + 30) * 1000;
   let reportQuota;
   const result = new Promise((resolve) => { reportQuota = resolve; });
@@ -386,12 +387,18 @@ test("dashboard loads Codex quota without blocking sessions and shows the reset 
   const initial = await state();
   assert.equal(initial.sessions[0].name, saved.name);
   assert.equal(initial.codexQuotaLeft, undefined);
+  assert.equal(initial.codexWeeklyQuotaLeft, undefined);
   assert.equal((await state()).codexQuotaLeft, undefined);
   assert.equal(reads, 1, "dashboard polls share the in-flight read");
-  reportQuota({ left: 0, resetsAt });
-  const quotaState = await state();
+  reportQuota({ fiveHour: { left: 0, resetsAt }, weekly: { left: 61, resetsAt: weeklyResetsAt } });
+  const quotaState = await waitFor(async () => {
+    const data = await state();
+    return data.codexQuotaLeft !== undefined && data;
+  });
   assert.equal(quotaState.codexQuotaLeft, 0);
   assert.equal(quotaState.codexQuotaResetsAt, resetsAt);
+  assert.equal(quotaState.codexWeeklyQuotaLeft, 61);
+  assert.equal(quotaState.codexWeeklyQuotaResetsAt, weeklyResetsAt);
 
   const asset = async (path) => (await fetch(dashboard.url.origin + path)).text();
   const dom = new JSDOM(await asset("/"), { url: dashboard.url.href, runScripts: "outside-only" });
@@ -400,20 +407,42 @@ test("dashboard loads Codex quota without blocking sessions and shows the reset 
   dom.window.fetch = (path) => dashboard.request(path);
   dom.window.eval(await asset("/dashboard.js"));
   const { document } = dom.window;
-  const badge = document.querySelector("#legend .codex-quota");
+  const [badge, weeklyBadge] = document.querySelectorAll("#legend .codex-quota");
   const tooltip = () => document.querySelector('[role="tooltip"]')?.textContent;
-  await waitFor(() => !badge.hidden);
+  await waitFor(() => !badge.hidden && !weeklyBadge.hidden);
   assert.equal(badge.textContent, "5-hour · 0% left");
   assert.equal(badge.previousElementSibling.textContent, "Saved");
+  assert.equal(weeklyBadge.textContent, "Weekly · 61% left");
+  assert.equal(weeklyBadge.previousElementSibling, badge);
   assert.equal(tooltip(), undefined);
   badge.focus();
   assert.equal(tooltip(), "Codex account usage limit\nResets in 1h 13m");
+  weeklyBadge.focus();
+  assert.equal(tooltip(), "Codex account usage limit\nResets in 2d 1h 13m");
   now = resetsAt * 1000;
   document.getElementById("refresh").click();
   await waitFor(() => badge.dataset.tooltip === "Codex account usage limit");
   assert.equal(badge.textContent, "5-hour · 0% left");
+  assert.equal(weeklyBadge.dataset.tooltip, "Codex account usage limit\nResets in 2d");
   assert.equal(reads, 1, "subsequent polls use the cached quota");
 });
+
+for (const [window, label, index] of [["fiveHour", "5-hour", 0], ["weekly", "Weekly", 1]]) {
+  test(`dashboard shows the ${label} quota independently`, async (t) => {
+    const dashboard = await fixture(t, { readQuota: async () => ({ [window]: { left: 0 } }) });
+    const asset = async (path) => (await fetch(dashboard.url.origin + path)).text();
+    const dom = new JSDOM(await asset("/"), { url: dashboard.url.href, runScripts: "outside-only" });
+    t.after(() => dom.window.close());
+    // Start the non-blocking quota read before loading the dashboard script.
+    await dashboard.request("/api/dashboard");
+    dom.window.fetch = (path) => dashboard.request(path);
+    dom.window.eval(await asset("/dashboard.js"));
+    const badges = dom.window.document.querySelectorAll("#legend .codex-quota");
+    await waitFor(() => !badges[index].hidden);
+    assert.equal(badges[index].textContent, `${label} · 0% left`);
+    assert.equal(badges[1 - index].hidden, true);
+  });
+}
 
 test("dashboard can focus only its own hosting terminal through an authenticated same-origin request", async (t) => {
   let focused = 0;

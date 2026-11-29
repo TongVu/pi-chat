@@ -5,7 +5,25 @@ import { createInterface } from "node:readline";
 
 const bundledCodex = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex";
 
-export type CodexQuota = { left: number; resetsAt?: number };
+type QuotaWindow = { left: number; resetsAt?: number };
+export type CodexQuota = { fiveHour?: QuotaWindow; weekly?: QuotaWindow };
+type RateLimitWindow = { windowDurationMins?: unknown; usedPercent?: unknown; resetsAt?: unknown };
+
+export function parseCodexQuota(quota?: { limitId?: string; primary?: RateLimitWindow; secondary?: RateLimitWindow }): CodexQuota | undefined {
+  if (quota?.limitId && quota.limitId !== "codex") return;
+  const windows = [quota?.primary, quota?.secondary];
+  function readWindow(duration: number): QuotaWindow | undefined {
+    const window = windows.find((entry) => entry?.windowDurationMins === duration);
+    const used = window?.usedPercent;
+    if (typeof used !== "number" || !Number.isFinite(used) || used < 0 || used > 100) return;
+    // Codex reports the reset as a Unix timestamp in seconds.
+    const resetsAt = window?.resetsAt;
+    return { left: Math.round(100 - used), resetsAt: typeof resetsAt === "number" && Number.isSafeInteger(resetsAt) && resetsAt > 0 ? resetsAt : undefined };
+  }
+  const fiveHour = readWindow(300);
+  const weekly = readWindow(7 * 24 * 60);
+  return fiveHour || weekly ? { fiveHour, weekly } : undefined;
+}
 
 export function readCodexQuota(): Promise<CodexQuota | undefined> {
   const command = process.platform === "darwin" && existsSync(bundledCodex) ? bundledCodex : "codex";
@@ -40,13 +58,7 @@ export function readCodexQuota(): Promise<CodexQuota | undefined> {
       } else if (reply?.id === 2) {
         const result = reply.result;
         const quota = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits;
-        if (quota?.limitId && quota.limitId !== "codex") return finish();
-        const window = [quota?.primary, quota?.secondary].find((entry) => entry?.windowDurationMins === 300);
-        const used = window?.usedPercent;
-        if (typeof used !== "number" || !Number.isFinite(used) || used < 0 || used > 100) return finish();
-        // Codex reports the reset as a Unix timestamp in seconds.
-        const resetsAt = window?.resetsAt;
-        finish({ left: Math.round(100 - used), resetsAt: Number.isSafeInteger(resetsAt) && resetsAt > 0 ? resetsAt : undefined });
+        finish(parseCodexQuota(quota));
       }
     });
     send({ id: 1, method: "initialize", params: { clientInfo: { name: "pi_chat", version: "0.1.0" } } });

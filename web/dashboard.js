@@ -11,9 +11,8 @@ const clearStatus = $("clear-status-filter");
 const directory = $("directory");
 const projectPath = $("project-path");
 const projectPathStatus = $("project-path-status");
-const codexQuota = el("span", "codex-quota");
-codexQuota.tabIndex = 0;
-codexQuota.hidden = true;
+const codexQuota = quotaBadge();
+const codexWeeklyQuota = quotaBadge();
 const bookmarkView = document.querySelector('[data-view="bookmarks"]');
 const archiveView = $("archive-view");
 const createChatButton = $("create-chat");
@@ -419,27 +418,38 @@ function notice(message, error = false, command = "") {
   $("command").value = command;
 }
 
+function quotaBadge() {
+  const badge = el("span", "codex-quota");
+  badge.tabIndex = 0;
+  badge.hidden = true;
+  return badge;
+}
+
+function updateQuotaBadge(badge, label, left, resetsAt, now) {
+  const text = Number.isInteger(left) && left >= 0 && left <= 100 ? `${label} · ${left}% left` : "";
+  if (badge.textContent !== text) badge.textContent = text;
+  badge.hidden = !text;
+  let tooltip = "Codex account usage limit";
+  if (Number.isSafeInteger(resetsAt) && resetsAt * 1000 > now) {
+    const remaining = Math.ceil((resetsAt * 1000 - now) / 60_000);
+    const days = Math.floor(remaining / 1440);
+    const hours = Math.floor(remaining / 60) % 24;
+    const minutes = remaining % 60;
+    const duration = [days && `${days}d`, hours && `${hours}h`, minutes && `${minutes}m`].filter(Boolean).join(" ");
+    tooltip += `\nResets in ${duration}`;
+  }
+  setTooltip(badge, tooltip);
+}
+
 async function refresh(force = false) {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     try {
       const result = await api(force ? "/api/dashboard?refresh=1" : "/api/dashboard");
       connected = true;
-      const left = result.codexQuotaLeft;
-      const quotaLabel = Number.isInteger(left) && left >= 0 && left <= 100 ? `5-hour · ${left}% left` : "";
-      if (codexQuota.textContent !== quotaLabel) codexQuota.textContent = quotaLabel;
-      codexQuota.hidden = !quotaLabel;
       const now = Date.now();
-      let quotaTooltip = "Codex account usage limit";
-      const resetsAt = result.codexQuotaResetsAt;
-      if (Number.isSafeInteger(resetsAt) && resetsAt * 1000 > now) {
-        const remaining = Math.ceil((resetsAt * 1000 - now) / 60_000);
-        const hours = Math.floor(remaining / 60);
-        const minutes = remaining % 60;
-        const duration = [hours && `${hours}h`, minutes && `${minutes}m`].filter(Boolean).join(" ");
-        quotaTooltip += `\nResets in ${duration}`;
-      }
-      setTooltip(codexQuota, quotaTooltip);
+      updateQuotaBadge(codexQuota, "5-hour", result.codexQuotaLeft, result.codexQuotaResetsAt, now);
+      updateQuotaBadge(codexWeeklyQuota, "Weekly", result.codexWeeklyQuotaLeft, result.codexWeeklyQuotaResetsAt, now);
       const key = JSON.stringify(result) + Math.floor(now / 60_000);
       if (key !== lastData) {
         lastData = key;
@@ -456,6 +466,7 @@ async function refresh(force = false) {
       if (connected || !lastData) notice("Could not connect to the dashboard. If Pi was closed or reloaded, run /chat dashboard again.", true);
       connected = false;
       codexQuota.hidden = true;
+      codexWeeklyQuota.hidden = true;
       if (!lastData) $("summary").textContent = "Dashboard unavailable";
     }
   })().finally(() => { refreshInFlight = undefined; });
@@ -730,7 +741,7 @@ document.addEventListener("click", (event) => {
     $("dashboard-scroll").scrollTop = 0;
   }
 });
-$("legend").append(...["working", "ready", "disconnected", "error", "saved"].map((state) => pill(state)), codexQuota);
+$("legend").append(...["working", "ready", "disconnected", "error", "saved"].map((state) => pill(state)), codexQuota, codexWeeklyQuota);
 filter.addEventListener("input", render);
 $("layout-pet-stage").addEventListener("click", () => { setLayout("stage"); render(); });
 $("layout-compact").addEventListener("click", () => { setLayout("compact"); render(); });

@@ -177,9 +177,11 @@ A disconnected session still working in Terminal shows the typing robot.
 Saved sessions show a still archive box. In **Compact** view, the robot or
 archive box sits beside the chat preview. The stage respects your system’s
 reduced-motion setting.
-The status legend shows **5-hour · N% left** when the local Codex CLI or the CLI
-bundled with the macOS ChatGPT app reports a five-hour quota. The badge uses the
-account signed into Codex, not Pi's context usage, and refreshes about once a minute.
+The status legend shows **5-hour · N% left** and **Weekly · N% left** when the
+local Codex CLI or the CLI bundled with the macOS ChatGPT app reports those quotas.
+Each badge appears independently and has a reset countdown in its tooltip when
+available. The badges use the account signed into Codex, not Pi's context usage,
+and refresh about once a minute.
 
 - **Switch to Terminal** focuses the Pi terminal hosting the dashboard, not
   the terminal for a selected chat. It supports Terminal.app on macOS and Kitty

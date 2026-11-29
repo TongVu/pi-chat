@@ -825,6 +825,64 @@ literal 1
   assert.equal(d.getElementById("team-result-truncated").hidden, true);
 });
 
+test("the team result keeps file selection and keyboard focus when a fresh snapshot has the same files", async (t) => {
+  const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const { document } = window;
+  const $ = id => document.getElementById(id);
+  const apiPatch = "@@ -1 +1 @@\n-old API\n+new API\n";
+  const makeResult = (uiPatch) => ({
+    files: "modified API and UI", diff: apiPatch + uiPatch, truncated: false,
+    changedFiles: [
+      { key: "api", path: "api.js", status: "M", start: 0, end: apiPatch.length },
+      { key: "ui", path: "ui.js", status: "M", start: apiPatch.length, end: apiPatch.length + uiPatch.length },
+    ],
+  });
+  const snapshot = { phase: "done", revision: 1, round: 1, maxRounds: 3, brief: "Preview files", roles: [],
+    result: makeResult("@@ -1 +1 @@\n-old UI\n+new UI\n") };
+  const ui = mountAgentTeam(window, { onViewChange() {}, api: async () => structuredClone(snapshot) });
+  await ui.refresh();
+  $("team-view-toggle").click();
+  $("team-open-result").click();
+  const list = $("team-result-files"), diff = $("team-result-diff");
+  const press = key => document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  list.firstElementChild.focus();
+  assert.equal(press("End"), false);
+  const selected = list.lastElementChild;
+  assert.equal(document.activeElement, selected);
+  assert.equal(selected.getAttribute("aria-selected"), "true");
+  assert.match(diff.textContent, /new UI/);
+  const lines = diff.firstElementChild;
+
+  snapshot.revision++;
+  snapshot.issue = "Unrelated team status update.";
+  await ui.refresh(true);
+  assert.equal($("team-status").textContent, snapshot.issue, "the Teams sidebar rendered the new snapshot");
+  assert.equal(list.lastElementChild, selected);
+  assert.equal(document.activeElement, selected);
+  assert.equal(diff.firstElementChild, lines);
+  assert.equal(press("Home"), false);
+  assert.equal(document.activeElement, list.firstElementChild);
+  assert.match(diff.textContent, /new API/);
+  assert.equal(press("ArrowDown"), false);
+  assert.equal(document.activeElement, selected);
+
+  snapshot.revision++;
+  snapshot.result = makeResult("@@ -1 +1 @@\n-old UI\n+updated UI patch\n");
+  await ui.refresh(true);
+  assert.equal(document.activeElement, selected, "a patch-only update does not replace the file button");
+  assert.match(diff.textContent, /updated UI patch/);
+  assert.doesNotMatch(diff.textContent, /new API/);
+
+  snapshot.revision++;
+  snapshot.result.changedFiles.pop();
+  await ui.refresh(true);
+  assert.equal(document.activeElement, list.firstElementChild, "when the selected file disappears, focus follows the fallback selection");
+  assert.equal(list.firstElementChild.getAttribute("aria-selected"), "true");
+  assert.match(diff.textContent, /new API/);
+});
+
 test("the composer shows its stop icon while the team is preparing worktrees", async (t) => {
   const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
   t.after(() => dom.window.close());

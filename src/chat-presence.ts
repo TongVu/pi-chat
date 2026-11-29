@@ -6,11 +6,77 @@ import { isChatTab } from "./focus-browser.ts";
 type Identity = { id: string; cwd: string; name?: string };
 type Activity = { status: "working" | "ready" | "error"; tab: string };
 type LiveChat = Identity & Partial<Activity>;
+export type TeamStatus = "working" | "blocked" | "review-ready";
+const isTeamStatus = (value: unknown): value is TeamStatus => value === "working" || value === "blocked" || value === "review-ready";
 
 function isRunning(pid: number) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return true; }
   catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
+export async function listTeamStatuses(dir: string): Promise<Map<string, TeamStatus>> {
+  const statuses = new Map<string, { status: TeamStatus; expiresAt: number }>();
+  try {
+    for (const filename of await readdir(dir)) {
+      if (!/^[a-f0-9-]{36}\.team\.json$/.test(filename)) continue;
+      const path = join(dir, filename);
+      try {
+        const record = JSON.parse(await readFile(path, "utf8"));
+        if (typeof record?.id !== "string" || !record.id || !Number.isFinite(record.expiresAt) || !isTeamStatus(record.status)) continue;
+        if (!isRunning(record.pid) || record.expiresAt <= Date.now()) {
+          await rm(path, { force: true });
+          continue;
+        }
+        if ((statuses.get(record.id)?.expiresAt ?? 0) < record.expiresAt) {
+          statuses.set(record.id, { status: record.status, expiresAt: record.expiresAt });
+        }
+      } catch { /* A Pi process may be refreshing or removing its marker. */ }
+    }
+  } catch { /* An unavailable registry means no summaries. */ }
+  return new Map([...statuses].map(([id, { status }]) => [id, status]));
+}
+
+/** Publishes only an enum summary, independently of whether a browser tab is connected. */
+export function createTeamPresence(directory: () => string | Promise<string>, identity: () => { id: string }) {
+  const filename = `${randomUUID()}.team.json`;
+  let marker: string | undefined;
+  let directoryPromise: Promise<string> | undefined;
+  let write: Promise<void> | undefined;
+  let closed = false;
+  const getDirectory = () => directoryPromise ??= Promise.resolve().then(directory);
+  const remove = async () => {
+    if (marker) await rm(marker, { force: true }).catch(() => {});
+    marker = undefined;
+  };
+  return {
+    async touch(status: TeamStatus | undefined, ttlMs = 20_000) {
+      if (closed) return;
+      if (status !== undefined && !isTeamStatus(status)) throw new Error("Invalid Teams status.");
+      const previous = write ?? Promise.resolve();
+      write = previous.then(async () => {
+        if (!status) { await remove(); return; }
+        const dir = await getDirectory();
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        marker ??= join(dir, filename);
+        const tmp = `${marker}.tmp`;
+        try {
+          await writeFile(tmp, JSON.stringify({ id: identity().id, pid: process.pid, expiresAt: Date.now() + ttlMs, status }), { mode: 0o600 });
+          await rename(tmp, marker);
+        } catch (error) {
+          await rm(tmp, { force: true }).catch(() => {});
+          throw error;
+        }
+      }).catch(() => { /* Presence cannot interrupt the Pi session. */ });
+      return write;
+    },
+    async close() {
+      closed = true;
+      const previous = write ?? Promise.resolve();
+      write = previous.then(remove).catch(() => {});
+      await write;
+    },
+  };
 }
 
 export async function listLiveChats(dir: string): Promise<LiveChat[]> {

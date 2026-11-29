@@ -9,7 +9,7 @@ import { runInNewContext } from "node:vm";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createChatPresence } from "../src/chat-presence.ts";
+import { createChatPresence, createTeamPresence, listTeamStatuses } from "../src/chat-presence.ts";
 import { startDashboard } from "../src/dashboard.ts";
 import { browserFocusArgs, dashboardFocusArgs } from "../src/focus-browser.ts";
 import { startChatServer } from "../src/server.ts";
@@ -140,6 +140,78 @@ test("dashboard still loads sessions when an existing Pi listener serves unbundl
   assert.equal(dom.window.document.getElementById("archive-view").hidden, true);
   assert.equal(dom.window.document.getElementById("create-chat").disabled, false);
   assert.equal(dom.window.document.querySelector("#legend .codex-quota").hidden, true);
+});
+
+test("dashboard joins only validated Teams summaries without changing Main status", async (t) => {
+  const dashboard = await fixture(t);
+  const presence = createTeamPresence(() => dashboard.presenceDir, () => ({ id: saved.id }));
+  t.after(() => presence.close());
+  await presence.touch("working");
+  const row = (await dashboard.sessions()).find(({ id }) => id === saved.id);
+  assert.equal(row.teamStatus, "working");
+  assert.equal(row.status, "saved");
+  assert.equal(row.action, "manual-resume");
+  assert.deepEqual(Object.keys(row).filter((key) => key.toLowerCase().includes("team")), ["teamStatus"]);
+  assert.equal(JSON.stringify(row).includes("/private/transcripts"), false);
+  await presence.touch("blocked");
+  assert.equal((await dashboard.sessions()).find(({ id }) => id === saved.id).teamStatus, "blocked");
+  await presence.touch(undefined);
+  assert.equal((await dashboard.sessions()).find(({ id }) => id === saved.id).teamStatus, undefined);
+});
+
+test("Teams presence rejects expired, dead-process and unknown summaries", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-team-presence-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { randomUUID } = await import("node:crypto");
+  const now = Date.now();
+  await writeFile(join(dir, `${randomUUID()}.team.json`), JSON.stringify({ id: "expired", pid: process.pid, expiresAt: now - 1, status: "working" }));
+  await writeFile(join(dir, `${randomUUID()}.team.json`), JSON.stringify({ id: "invalid", pid: process.pid, expiresAt: now + 60_000, status: "private" }));
+  await writeFile(join(dir, `${randomUUID()}.team.json`), JSON.stringify({ id: "dead", pid: 2_147_000_000, expiresAt: now + 60_000, status: "blocked" }));
+  assert.deepEqual([...await listTeamStatuses(dir)], []);
+});
+
+test("dashboard renders a separate Teams badge without changing Main status or Verify agent", async (t) => {
+  const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
+  const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");
+  const dom = new JSDOM(html, { url: "http://127.0.0.1:3456/#team-status", runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const sessions = [
+    { ...saved, id: "working-team", name: "Ready Main", status: "ready", action: "focus", teamStatus: "working", canVerify: true, modified: +saved.modified },
+    { ...saved, id: "blocked-team", name: "Blocked", status: "working", action: "focus", teamStatus: "blocked", modified: +saved.modified },
+    { ...saved, id: "review-team", name: "Review", status: "saved", action: "resume", teamStatus: "review-ready", modified: +saved.modified },
+    { ...saved, id: "unknown-team", name: "Unknown", status: "saved", action: "resume", teamStatus: "private", modified: +saved.modified },
+    { ...saved, id: "no-team", name: "No team", status: "saved", action: "resume", modified: +saved.modified },
+  ];
+  dom.window.fetch = async () => ({ ok: true, json: async () => ({ sessions }) });
+  dom.window.eval(script);
+  await waitFor(() => dom.window.document.querySelectorAll(".card").length === sessions.length);
+  const { document } = dom.window;
+  const expected = new Map([["working-team", "Teams · Working"], ["blocked-team", "Teams · Blocked"], ["review-team", "Teams · Review ready"]]);
+  for (const session of sessions) {
+    const card = document.querySelector(`.card button.open[data-id="${session.id}"]`).closest(".card");
+    const sidebarButton = document.querySelector(`.session-link[data-id="${session.id}"]`);
+    const sidebarTitle = sidebarButton.querySelector(".session-title");
+    const badgeText = expected.get(session.id);
+    assert.equal(card.querySelectorAll(".team-status").length, badgeText ? 1 : 0);
+    assert.equal(sidebarTitle.querySelectorAll(".team-status").length, badgeText ? 1 : 0);
+    if (badgeText) {
+      const sidebarBadge = sidebarTitle.querySelector(".team-status");
+      assert.equal(card.querySelector(".team-status").textContent, badgeText);
+      assert.equal(sidebarBadge.textContent, badgeText);
+      assert.equal(sidebarButton.getAttribute("aria-describedby"), sidebarBadge.id, "the sidebar button describes its visible Teams badge");
+      assert.equal(document.getElementById(sidebarButton.getAttribute("aria-describedby")), sidebarBadge);
+    } else {
+      assert.equal(sidebarButton.hasAttribute("aria-describedby"), false);
+    }
+    assert.ok(card.querySelector(`.pill .dot.${session.status}`), "Main indicator remains driven by Main status");
+  }
+  const ready = document.querySelector('.card button.open[data-id="working-team"]').closest(".card");
+  assert.equal(ready.querySelector(".pill .dot.ready") !== null, true);
+  assert.equal(ready.querySelector(".team-status").textContent, "Teams · Working");
+  const readySidebarButton = document.querySelector('.session-link[data-id="working-team"]');
+  assert.equal(readySidebarButton.getAttribute("aria-label"), "Go to tab: Ready Main (Ready to chat)", "the existing accessible name remains unchanged");
+  assert.ok(ready.querySelector(".verify-agent"), "Verify agent remains available and unchanged");
+  assert.equal(document.querySelector('.stat[data-status-filter="ready"] b').textContent, "1", "Teams status does not affect Main counts");
 });
 
 test("dashboard pet stages follow session status without changing card actions", async (t) => {

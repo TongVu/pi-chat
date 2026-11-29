@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createAgentTeam } from "../src/agent-team.ts";
 import { teamHandoffType } from "../src/chat-transcript.ts";
+import { listTeamStatuses } from "../src/chat-presence.ts";
 import { registerChatExtension } from "../src/index.ts";
 import { AUTO_CHAT_SESSION, NEW_CHAT_TARGET } from "../src/resume-chat.ts";
 
@@ -53,6 +54,33 @@ function fixture(t, { dashboard = false, launchPage = async () => {}, sendUserMe
 function openedUrl(notices) {
   return new URL(notices.findLast((message) => message.includes("http://127.0.0.1:")).split(": ").at(-1));
 }
+
+test("a new round after same-session branch navigation republishes Teams status", async (t) => {
+  const agentDir = await mkdtemp(join(tmpdir(), "pi-chat-team-status-"));
+  t.after(() => rm(agentDir, { recursive: true, force: true }));
+  let status;
+  let created;
+  const f = fixture(t, {
+    getAgentDir: async () => agentDir,
+    createTeam: ({ captureBlocker }) => created = {
+      get dashboardStatus() { return status; },
+      start() { captureBlocker(); status = "working"; },
+      close() { status = undefined; },
+    },
+  });
+  await f.run();
+  const markerDir = join(agentDir, "pi-annotate-live");
+  f.handlers.get("session_before_tree")();
+  created.start();
+  for (let attempt = 0; attempt < 240; attempt++) {
+    if ((await listTeamStatuses(markerDir)).get("session-1") === "working") break;
+    await delay(25);
+  }
+  assert.equal((await listTeamStatuses(markerDir)).get("session-1"), "working");
+  f.handlers.get("session_before_tree")();
+  for (let attempt = 0; attempt < 100 && (await listTeamStatuses(markerDir)).has("session-1"); attempt++) await delay(10);
+  assert.equal((await listTeamStatuses(markerDir)).has("session-1"), false, "branch invalidation clears the old round summary");
+});
 
 test("/chat is the sole registered browser command and opens a live session", async (t) => {
   const f = fixture(t);

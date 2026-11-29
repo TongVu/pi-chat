@@ -45,6 +45,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 }
 .project-heading { font-weight: 600; }
 .session-link { color: #3d3d3a; font-size: 13px; padding-block: 7px; padding-inline-start: 14px; }
+.session-title { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-width: 0; }
 .project-heading:hover, .session-link:hover:not(:disabled), .nav-item:hover { background: #eceae2; }
 .sidebar-session { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; border-radius: 8px; }
 .sidebar-session:has(.session-link:hover:not(:disabled), .session-age:hover) { background: #eceae2; }
@@ -195,8 +196,10 @@ button.stat[aria-pressed="true"] { border-color: var(--accent); background: #f9e
 .card-content { display: grid; grid-template-rows: minmax(58px, auto) 105px; gap: 8px; margin-top: auto; min-width: 0; }
 .card-copy { min-width: 0; overflow-wrap: anywhere; }
 .card:has(.open:hover, .open:focus-visible) { border-color: var(--accent); }
-.card-heading { display: flex; align-items: flex-start; gap: 8px; line-height: 20px; }
+.card-heading { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; line-height: 20px; min-width: 0; }
 .card-heading > .pill { flex: none; height: 20px; }
+.card-heading h3 { min-width: 0; flex: 0 1 auto; }
+.team-status { display: inline-block; max-width: 100%; border: 1px solid #d8e5dc; border-radius: 999px; padding: 1px 7px; color: #35614a; background: #f3f8f4; font-size: 11px; font-weight: 600; line-height: 17px; overflow-wrap: anywhere; }
 .card:has(.bookmark) > .card-heading { padding-right: 32px; }
 .dashboard-host-badge { align-self: flex-start; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 600; }
 .bookmark { position: absolute; z-index: 1; top: 6px; right: 6px; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }

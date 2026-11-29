@@ -55,6 +55,12 @@ const actions = {
 };
 const priority = ["ready", "error", "working", "connected", "disconnected", "saved"];
 const needsAttention = (session) => ["ready", "error"].includes(session.status);
+const teamStatusLabels = {
+  working: "Teams · Working",
+  blocked: "Teams · Blocked",
+  "review-ready": "Teams · Review ready",
+};
+let nextTeamBadgeId = 0;
 let sessions = [];
 let browserSelect = false;
 let projects = [];
@@ -111,6 +117,11 @@ function projectName(cwd) {
   return cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd || "Unknown project";
 }
 
+function teamBadge(status) {
+  const label = teamStatusLabels[status];
+  return label ? el("span", "team-status", label) : null;
+}
+
 function actionButton(session, inSidebar = false) {
   const action = actions[session.action];
   const label = stopping.has(session.id) ? "Stopping…" : pending.has(session.id) ? "Opening…" : action;
@@ -123,7 +134,18 @@ function actionButton(session, inSidebar = false) {
   const { status, terminalWorking } = session;
   node.setAttribute("aria-label", `${label}: ${session.name} (${statuses[status]}${terminalWorking ? " · Working in Terminal" : ""})`);
   setTooltip(node, status === "disconnected" ? `${session.name} · ${disconnectedHint(terminalWorking)}` : session.name);
-  if (inSidebar) node.append(dot(status, terminalWorking), el("span", "truncate", session.name));
+  if (inSidebar) {
+    node.append(dot(status, terminalWorking));
+    const title = el("span", "session-title");
+    title.append(el("span", "truncate", session.name));
+    const badge = teamBadge(session.teamStatus);
+    if (badge) {
+      badge.id = `dashboard-team-status-${++nextTeamBadgeId}`;
+      node.setAttribute("aria-describedby", badge.id);
+      title.append(badge);
+    }
+    node.append(title);
+  }
   return node;
 }
 
@@ -255,6 +277,8 @@ function cards(cwd, items, namesById) {
     const card = el("article", "card");
     const heading = el("header", "card-heading");
     heading.append(pill(session.status, "", Boolean(session.terminalWorking)), el("h3", "", session.name));
+    const badge = teamBadge(session.teamStatus);
+    if (badge) heading.append(badge);
     card.append(heading);
     if (session.dashboardHost) card.append(el("span", "dashboard-host-badge", "Dashboard host"));
     const parent = namesById.get(session.parentId);

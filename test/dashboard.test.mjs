@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
-import { runInNewContext } from "node:vm";
+import { constants as vmConstants, runInNewContext, Script } from "node:vm";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -63,15 +64,37 @@ test("dashboard serves shared tooltips at the existing static asset URLs", async
   }
 });
 
+test("dashboard serves the native Git module only at its allowlisted GET path", async (t) => {
+  const dashboard = await fixture(t);
+  const path = "/dashboard-git.js";
+  const asset = await fetch(dashboard.url.origin + path);
+  assert.equal(asset.status, 200);
+  assert.equal(asset.headers.get("content-type"), "text/javascript; charset=utf-8");
+  assert.equal(asset.headers.get("x-content-type-options"), "nosniff");
+  assert.match(asset.headers.get("content-security-policy"), /script-src 'self';/);
+  assert.deepEqual(Buffer.from(await asset.arrayBuffer()), await readFile(new URL("../web/dashboard-git.js", import.meta.url)));
+
+  const crossSite = await fetch(dashboard.url.origin + path, { headers: { "Sec-Fetch-Site": "cross-site" } });
+  assert.equal(crossSite.status, 403);
+  const wrongOrigin = await fetch(dashboard.url.origin + path, { headers: { Origin: "https://other.example" } });
+  assert.equal(wrongOrigin.status, 403);
+  assert.equal((await dashboard.request(path, {})).status, 404, "a POST cannot serve the module even with a token");
+  assert.equal((await dashboard.request(`/web${path}`)).status, 404, "the on-disk directory is not a public asset prefix");
+});
+
 test("Dashboard Git graph selects detached HEAD, connects pages, copies paths and numbers only hunk lines", async (t) => {
   const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
-  const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");
+  const dashboardScript = new URL("../web/dashboard.js", import.meta.url);
+  const script = await readFile(dashboardScript, "utf8");
   const dom = new JSDOM(html, { url: "http://127.0.0.1:3456/#dashboard-test", runScripts: "outside-only" });
   t.after(() => dom.window.close());
   const { document, navigator, Event } = dom.window;
   const $ = id => document.getElementById(id);
   const dialog = $("git-graph-dialog");
   dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  const otherProject = "/work/other-project";
+  const selectProject = cwd => document.querySelector(`.project-heading[data-project="${cwd}"]`).click();
   let copied; let clipboardFailure = false; let clipboardDeferred;
   Object.defineProperty(navigator, "clipboard", { value: { writeText: path => {
     copied = path;
@@ -84,7 +107,9 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   const { promise: page, resolve: finishPage } = Promise.withResolvers();
   dom.window.fetch = async (path, options) => {
     const response = json => ({ ok: true, json: async () => json });
-    if (path === "/api/dashboard") return response({ projects: [saved.cwd], sessions: [] });
+    if (path === "/api/dashboard" || path === "/api/dashboard?refresh=1") {
+      return response({ projects: [saved.cwd, otherProject], sessions: [], canFocusTerminal: path.endsWith("refresh=1") });
+    }
     assert.equal(path, "/api/dashboard/git"); gitRequests++;
     const { action, after, view, branch, cwd } = JSON.parse(options.body);
     assert.equal(cwd, saved.cwd);
@@ -101,11 +126,16 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
     assert.equal(action, "diff");
     return response({ state: "ready", patch: "--- a/dir/file.txt\n+++ b/dir/file.txt\n@@ -3,2 +3,2 @@\n--- old content\n+++ new content\n unchanged\n" });
   };
-  dom.window.eval(script);
-  (await waitFor(() => document.querySelector(".project-heading"))).click();
+  new Script(`${tooltipScript}\n${script}`, {
+    filename: fileURLToPath(dashboardScript), importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+  }).runInContext(dom.getInternalVMContext());
+  await waitFor(() => document.querySelector(".project-heading"));
+  assert.equal($("git-graph-open").hidden, true);
+  selectProject(saved.cwd);
+  assert.equal($("git-graph-open").hidden, false);
   assert.equal(gitRequests, 0);
   $("git-graph-open").click();
-  const merge = await waitFor(() => document.querySelector(".git-commit"));
+  await waitFor(() => document.querySelector(".git-commit"));
   assert.match($("git-branch-trigger").textContent, /Detached HEAD/);
   assert.match($("git-current").textContent, /Main project checkout: detached HEAD/);
   assert.equal($("git-chat-worktree").textContent, "No active chat context; project only.");
@@ -158,13 +188,15 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   await Promise.resolve();
   assert.equal($("git-copy-status").textContent, "", "completion of a stale clipboard request does not announce old-branch feedback");
   $("git-more").click();
-  merge.click();
+  document.querySelector(".git-commit").click();
   (await waitFor(() => document.querySelector(".git-copy-path"))).click();
   await waitFor(() => $("git-copy-status").textContent);
   assert.equal(copied, "dir/file.txt");
   assert.equal(document.querySelector(".git-diff"), null);
+  document.querySelector(".git-commit").focus();
   finishPage({ view: "head", commits: [commit("side", ["base"]), commit("main", ["base"]), commit("base")] });
   await waitFor(() => document.querySelectorAll(".git-commit").length === 4);
+  assert.equal(document.activeElement, document.querySelector(".git-commit"));
   assert.equal(document.querySelectorAll(".git-edges").length, 1);
   assert.match(document.querySelector(".git-edge.merge").getAttribute("d"), /V81$/);
   assert.equal(document.querySelector(".git-commit").getAttribute("aria-pressed"), "true");
@@ -190,6 +222,26 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   $("git-view-graph").click();
   assert.equal($("git-worktrees-view").hidden, true);
   assert.equal(document.querySelector(".git-subject").textContent, "side");
+
+  $("refresh").click();
+  await waitFor(() => $("message").textContent === "Dashboard refreshed.");
+  assert.equal(dialog.open, true, "a same-project refresh leaves Git open");
+  assert.equal(document.querySelector(".git-subject").textContent, "side");
+  selectProject(otherProject);
+  assert.equal(dialog.open, false, "switching projects closes Git");
+  selectProject(saved.cwd);
+  const requestsBeforeTransition = gitRequests;
+  $("git-graph-open").click();
+  selectProject(otherProject);
+  selectProject(saved.cwd);
+  await delay(0);
+  assert.equal(gitRequests, requestsBeforeTransition, "returning to the same project does not revive an old open intent");
+  assert.equal(dialog.open, false);
+  $("git-graph-open").click();
+  await waitFor(() => dialog.open);
+  document.querySelector('[data-view="all"]').click();
+  assert.equal(dialog.open, false, "leaving project view closes Git");
+  assert.equal($("git-graph-open").hidden, true);
 });
 
 test("dashboard still loads sessions when an existing Pi listener serves unbundled assets", async (t) => {
@@ -202,7 +254,11 @@ test("dashboard still loads sessions when an existing Pi listener serves unbundl
     assert.equal(headers.Authorization, "Bearer older-listener");
     return { ok: true, json: async () => ({ sessions: [{ ...saved, modified: +saved.modified, status: "saved", action: "resume" }] }) };
   };
-  dom.window.eval(script); // The old server reads this file from disk without the tooltip prefix.
+  // Model the old listener's unprefixed script and missing sibling Git module.
+  new Script(script, {
+    filename: fileURLToPath(new URL("./older-listener/dashboard.js", import.meta.url)),
+    importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+  }).runInContext(dom.getInternalVMContext());
   const card = await waitFor(() => dom.window.document.querySelector(".card"));
   assert.equal(card.querySelector("h3").textContent, saved.name);
   assert.equal(card.querySelector("button").title, saved.name);
@@ -211,6 +267,11 @@ test("dashboard still loads sessions when an existing Pi listener serves unbundl
   assert.equal(dom.window.document.getElementById("archive-view").hidden, true);
   assert.equal(dom.window.document.getElementById("create-chat").disabled, false);
   assert.deepEqual([...dom.window.document.querySelectorAll("#legend .codex-quota")].map((badge) => badge.hidden), [true, true]);
+  dom.window.document.querySelector(".project-heading").click();
+  dom.window.document.getElementById("git-graph-open").click();
+  await waitFor(() => dom.window.document.getElementById("message").textContent.includes("Reload Pi and reopen the dashboard"));
+  assert.equal(dom.window.document.getElementById("git-graph-dialog").open, false);
+  assert.equal(dom.window.document.querySelector(".card h3").textContent, saved.name);
 });
 
 test("dashboard joins only validated Teams summaries without changing Main status", async (t) => {

@@ -17,6 +17,7 @@ const assets = new Map([
   ["/", ["dashboard.html", "text/html; charset=utf-8"]],
   ["/dashboard.css", ["dashboard.css", "text/css; charset=utf-8", "tooltips.css"]],
   ["/dashboard.js", ["dashboard.js", "text/javascript; charset=utf-8", "tooltips.js"]],
+  ["/dashboard-git.js", ["dashboard-git.js", "text/javascript; charset=utf-8"]],
   ["/favicon.ico", ["favicon.ico", "image/x-icon"]],
   ["/logo.png", ["logo.png", "image/png"]],
 ]);

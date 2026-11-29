@@ -1,0 +1,323 @@
+// The dashboard supplies the project and the opaque chat scope; the server verifies the scope.
+export function mountDashboardGit(window, { api, chatScope }) {
+  const { document, navigator } = window;
+  const $ = id => document.getElementById(id);
+  const dialog = $("git-graph-dialog"), history = $("git-history"), detail = $("git-detail");
+  const more = $("git-more"), controls = $("git-controls");
+  const branchTrigger = $("git-branch-trigger"), branchOptions = $("git-branch-options"), branchSearch = $("git-branch-search");
+  const branchCopy = $("git-branch-copy-current"), worktreesView = $("git-worktrees-view");
+
+  let cwd = "", snapshot = "", repo, branches = [], selectedBranch;
+  let view = "", next = null, commits = [], selectedCommit;
+  // Branch history and repository generations, with separate lifetimes for details,
+  // the Worktrees tab, and the most recent clipboard operation.
+  let epoch = 0, selection = 0, worktreeRequest = 0, copyRequest = 0;
+  const isCurrent = generation => generation === epoch && dialog.open;
+  const isSelection = (generation, selected) => isCurrent(generation) && selected === selection;
+  const call = (action, params = {}) => api("/api/dashboard/git", { cwd, action, ...(chatScope ? { chatScope } : {}), ...params });
+  const state = message => { $("git-state").textContent = message; };
+  const error = (message = "") => { $("git-error").textContent = message; };
+  const copyStatus = (message = "") => { $("git-copy-status").textContent = message; };
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function button(label, className) { const b = el("button", className, label); b.type = "button"; return b; }
+  function clearCopy() { ++copyRequest; copyStatus(); }
+  async function copy(value) {
+    const generation = epoch, selected = selection, request = ++copyRequest;
+    copyStatus();
+    let message;
+    try { await navigator.clipboard.writeText(value); message = `Copied ${value}.`; }
+    catch { message = `Couldn’t copy ${value}.`; }
+    if (request === copyRequest && isSelection(generation, selected)) copyStatus(message);
+  }
+
+  function resetHistory() {
+    ++epoch; ++selection; view = ""; next = null; commits = []; selectedCommit = undefined;
+    more.hidden = true; more.disabled = false; error(); clearCopy();
+    history.replaceChildren();
+    detail.replaceChildren(el("p", "meta", "Select a commit to inspect its changed files."));
+  }
+  function closeBranchPicker(restoreFocus = false) {
+    branchOptions.hidden = true;
+    branchTrigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus && worktreesView.hidden) branchTrigger.focus();
+  }
+  function clearDialog() {
+    cwd = ""; snapshot = ""; repo = undefined; branches = []; selectedBranch = undefined;
+    ++worktreeRequest; resetHistory();
+    closeBranchPicker(); controls.hidden = true;
+    $("git-branch-results").replaceChildren();
+  }
+  function close() {
+    clearDialog();
+    if (dialog.open) dialog.close();
+  }
+
+  function filteredBranches() {
+    const query = branchSearch.value.trim().toLocaleLowerCase();
+    return branches.filter(record => record.name.toLocaleLowerCase().includes(query));
+  }
+  function renderBranches() {
+    const matching = filteredBranches(), results = $("git-branch-results");
+    const groups = [{ kind: "local", label: "Local" }, { kind: "remote", label: "Remote-tracking" }];
+    const sections = [];
+    for (const group of groups) {
+      const matches = matching.filter(record => record.kind === group.kind);
+      if (!matches.length) continue;
+      const section = el("section", "git-branch-group");
+      section.setAttribute("aria-label", group.label);
+      section.append(el("h3", "git-branch-group-title", group.label));
+      const list = el("ul", "git-branch-list");
+      for (const record of matches) {
+        const row = el("li", "git-branch-result");
+        const choice = button(record.name, "git-branch-choice");
+        choice.setAttribute("aria-label", record.name);
+        choice.addEventListener("click", () => selectBranch(record));
+        row.append(choice); list.append(row);
+      }
+      section.append(list); sections.push(section);
+    }
+    results.replaceChildren(...sections);
+    $("git-branch-empty").hidden = matching.length > 0;
+  }
+  function selectBranch(record) {
+    if (!dialog.open || !record || !branches.includes(record)) return;
+    closeBranchPicker(true);
+    if (selectedBranch?.key === record.key) return;
+    selectedBranch = record; resetHistory();
+    branchTrigger.textContent = `Viewing: ${record.name}`;
+    branchCopy.hidden = !record.copyable;
+    if (record.key === (repo.defaultBranch || "HEAD")) view = repo.defaultView || "";
+    if (repo.state === "unborn" && record.key === "HEAD") state("The current branch has no commits yet.");
+    else void loadHistory(epoch);
+  }
+
+  async function loadHistory(generation, continuation = null) {
+    state("Loading commit history…"); error(); more.disabled = true;
+    try {
+      const result = await call("history", { snapshot, ...(view ? { view } : { branch: selectedBranch.key }), ...(continuation ? { after: continuation } : {}) });
+      if (!isCurrent(generation)) return;
+      view = result.view; next = result.next;
+      commits.push(...result.commits);
+      renderHistory(result.hasMore, generation);
+      more.hidden = !next;
+      state(commits.length ? `${commits.length} commits loaded${next ? "; more history available" : result.historyLimit && result.hasMore ? "; history display limit reached" : ""}.` : "No commits in this branch.");
+    } catch (e) { if (isCurrent(generation)) { state(""); error(e.message); } }
+    finally { if (isCurrent(generation)) more.disabled = false; }
+  }
+  function renderHistory(hasMore, generation) {
+    const commitIds = new Set(commits.map(c => c.id));
+    const lanes = [], commitLanes = new Map(), edges = [];
+    const vacant = () => { const lane = lanes.indexOf(null); return lane < 0 ? lanes.length : lane; };
+    commits.forEach((c, row) => {
+      let lane = lanes.findIndex(track => track?.id === c.id);
+      if (lane < 0) { lane = vacant(); lanes[lane] = null; }
+      commitLanes.set(c.id, lane); lanes[lane] = null;
+      // Active lines cross unrelated rows on their own tracks. A first parent
+      // inherits the commit's lane when possible; merge parents start new tracks.
+      const continuing = lanes.slice();
+      c.parents.forEach((parent, parentIndex) => {
+        if (!commitIds.has(parent) && !hasMore) return;
+        let target = lanes.findIndex(track => track?.id === parent);
+        if (target < 0) {
+          target = parentIndex === 0 ? lane : vacant();
+          // Reserve the node's lane for the first parent, not a merge edge.
+          if (parentIndex && target === lane) target = lanes.findIndex((track, index) => !track && index !== lane);
+          if (target < 0) target = lanes.length;
+          lanes[target] = { id: parent, merge: parentIndex > 0 };
+        }
+        edges.push({ from: lane, to: target, row, merge: parentIndex > 0 });
+      });
+      continuing.forEach((track, index) => { if (track) edges.push({ from: index, to: index, row, merge: track.merge }); });
+    });
+    const graphWidth = Math.max(42, lanes.length * 22 + 20);
+    const graph = el("div", "git-commit-list"); graph.style.setProperty("--graph-width", `${graphWidth}px`);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "git-edges"); svg.setAttribute("viewBox", `0 0 ${graphWidth} ${Math.max(1, commits.length) * 54}`); svg.style.height = `${Math.max(1, commits.length) * 54}px`; svg.style.width = `${graphWidth}px`; svg.setAttribute("aria-hidden", "true");
+    edges.forEach(({ from, to, row, merge }) => {
+      const line = document.createElementNS(svg.namespaceURI, "path");
+      const x1 = 12 + from * 22, x2 = 12 + to * 22, y = row * 54 + 27;
+      const end = Math.min(y + 54, commits.length * 54 - 2);
+      line.setAttribute("d", from === to ? `M${x1} ${y} V${end}` : `M${x1} ${y} C${x1} ${y + 12},${x2} ${y + 10},${x2} ${y + 21} V${end}`);
+      line.setAttribute("class", merge ? "git-edge merge" : "git-edge"); svg.append(line);
+    });
+    graph.append(svg);
+    commits.forEach(c => {
+      const row = el("div", "git-commit-row"); row.style.setProperty("--lane", String(commitLanes.get(c.id) ?? 0));
+      const dot = el("span", "git-node"); dot.setAttribute("aria-hidden", "true");
+      const choose = button("", "git-commit");
+      choose.append(dot, el("span", "git-subject", c.subject || "(no subject)"), el("code", "", c.shortHash), el("span", "meta git-author", c.author));
+      choose.setAttribute("aria-label", `${c.subject || "No subject"}, ${c.shortHash}, ${c.author}`);
+      choose.setAttribute("aria-pressed", String(selectedCommit === c.id));
+      choose.addEventListener("click", () => {
+        if (!choose.isConnected || !isCurrent(generation)) return;
+        history.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+        selectedCommit = c.id; choose.setAttribute("aria-pressed", "true");
+        clearCopy(); void loadFiles(c, generation, ++selection);
+      });
+      row.append(choose); graph.append(row);
+    });
+    const scrollTop = history.scrollTop;
+    const restoreFocus = history.contains(document.activeElement) ? [...history.querySelectorAll(".git-commit")].indexOf(document.activeElement) : -1;
+    history.replaceChildren(graph); history.scrollTop = scrollTop;
+    if (restoreFocus >= 0) graph.querySelectorAll(".git-commit")[restoreFocus]?.focus({ preventScroll: true });
+  }
+
+  async function loadFiles(commit, generation, selected) {
+    detail.replaceChildren(el("p", "git-state", "Loading committed files…"));
+    try {
+      const result = await call("files", { snapshot, view, commit: commit.id });
+      if (!isSelection(generation, selected)) return;
+      detail.replaceChildren(el("h3", "git-detail-title", commit.subject || commit.shortHash));
+      detail.append(el("p", "meta", `${result.comparison === "first-parent" ? "Compared with first parent (merge commit)." : result.comparison === "root" ? "Initial commit (compared with empty tree)." : "Compared with parent."}`));
+      const files = el("ul", "git-files");
+      for (const file of result.files) {
+        const li = el("li", "git-file"), choose = button(file.path, "git-file-name"), copyPath = button("Copy path", "git-copy-path");
+        choose.setAttribute("aria-label", `Show diff for ${file.path}`);
+        choose.setAttribute("aria-pressed", "false");
+        choose.title = file.path;
+        choose.addEventListener("click", () => {
+          if (!files.isConnected || !isCurrent(generation)) return;
+          files.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+          choose.setAttribute("aria-pressed", "true");
+          clearCopy(); void loadDiff(file, generation, ++selection);
+        });
+        copyPath.setAttribute("aria-label", `Copy path ${file.path}`);
+        copyPath.addEventListener("click", () => {
+          if (files.isConnected && isCurrent(generation)) void copy(file.path);
+        });
+        li.append(choose, el("span", "meta", file.status), copyPath); files.append(li);
+      }
+      detail.append(files);
+      if (result.limited) detail.append(el("p", "meta", "File list limit reached; additional changed paths are not shown."));
+      if (!result.files.length) detail.append(el("p", "meta", "No changed files."));
+    } catch (e) { if (isSelection(generation, selected)) detail.replaceChildren(el("p", "git-error-inline", e.message)); }
+  }
+  async function loadDiff(file, generation, selected) {
+    detail.querySelector(".git-diff-panel")?.remove();
+    const panel = el("section", "git-diff-panel");
+    const box = el("pre", "git-diff", "Loading diff…");
+    box.tabIndex = 0; box.setAttribute("aria-label", `Diff for ${file.path}`);
+    panel.append(el("h4", "git-diff-heading", file.path), box); detail.append(panel);
+    try {
+      const result = await call("diff", { snapshot, file: file.id });
+      if (!isSelection(generation, selected)) return;
+      if (result.state !== "ready") { box.textContent = result.state === "binary" ? "Binary file; diff is not displayed." : result.state === "metadata-only" ? "This change has metadata but no safe text diff is available." : "Diff is too large to display."; return; }
+      box.replaceChildren();
+      let oldNo = 0, newNo = 0, oldLeft = 0, newLeft = 0;
+      const fragment = document.createDocumentFragment();
+      for (const line of result.patch.replace(/\n$/, "").split("\n")) {
+        const match = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+        if (match) {
+          oldNo = Number(match[1]); oldLeft = Number(match[2] ?? 1);
+          newNo = Number(match[3]); newLeft = Number(match[4] ?? 1);
+          fragment.append(el("span", "diff-hunk", line)); continue;
+        }
+        const marker = line[0];
+        const oldRow = oldLeft > 0 && (marker === " " || marker === "-");
+        const newRow = newLeft > 0 && (marker === " " || marker === "+");
+        const type = oldRow && marker === "-" ? "deleted" : newRow && marker === "+" ? "added" : "";
+        const row = el("span", `diff-line ${type}`);
+        row.append(el("span", "diff-ln", oldRow ? String(oldNo++) : ""), el("span", "diff-ln", newRow ? String(newNo++) : ""), document.createTextNode(line));
+        if (oldRow) oldLeft--; if (newRow) newLeft--;
+        fragment.append(row);
+      }
+      box.append(fragment);
+    } catch (e) { if (isSelection(generation, selected)) box.textContent = e.message; }
+  }
+
+  function showSection(worktrees) {
+    $("git-view-graph").setAttribute("aria-pressed", String(!worktrees));
+    $("git-view-worktrees").setAttribute("aria-pressed", String(worktrees));
+    $("git-graph-view").hidden = worktrees;
+    worktreesView.hidden = !worktrees;
+  }
+  async function showWorktrees() {
+    if (!dialog.open || !cwd || !worktreesView.hidden) return;
+    clearCopy(); showSection(true);
+    const request = ++worktreeRequest;
+    const current = () => request === worktreeRequest && dialog.open && !worktreesView.hidden;
+    const list = $("git-worktrees-list"), status = $("git-worktrees-status");
+    list.hidden = true; list.replaceChildren(); status.textContent = "Loading worktrees…";
+    try {
+      const result = await call("worktrees");
+      if (!current()) return;
+      if (result.state !== "ready") {
+        status.textContent = result.state === "missing" ? "Project directory is missing." : "This project is not a Git repository.";
+        return;
+      }
+      const rows = result.worktrees.map(({ path, primary, branch, description }) => {
+        const folders = path.split(/[\\/]/).filter(Boolean);
+        const folder = folders.at(-1);
+        const name = primary ? "Main checkout" : branch || (folder === "workspace" ? folders.at(-2) : folder) || path;
+        const row = el("li", "git-worktree");
+        row.append(el("h3", "", name), el("p", "git-worktree-purpose" + (description ? "" : " meta"), description || "No description"), el("code", "git-worktree-path", path));
+        return row;
+      });
+      list.append(...rows); list.hidden = !rows.length;
+      status.textContent = rows.length ? `${rows.length} registered ${rows.length === 1 ? "worktree" : "worktrees"}` : "No registered worktrees.";
+    } catch (e) { if (current()) status.textContent = e.message; }
+  }
+
+  async function open(project) {
+    if (!project || (dialog.open && cwd === project)) return;
+    close(); cwd = project;
+    const generation = epoch;
+    $("git-context").textContent = cwd; state("Loading repository…");
+    showSection(false); dialog.showModal();
+    try {
+      const result = await call("repo");
+      if (!isCurrent(generation)) return;
+      repo = result; snapshot = repo.snapshot || "";
+      if (repo.state !== "ready" && repo.state !== "unborn") { state(repo.state === "missing" ? "Project directory is missing." : "This project is not a Git repository."); return; }
+      if (repo.detached || repo.state === "unborn") {
+        const headLabel = repo.detached ? `Detached HEAD (${repo.head})` : `${repo.current ?? "HEAD"}`;
+        branches.push({ name: headLabel, key: "HEAD", kind: "local", copyable: repo.state === "unborn" && !!repo.current });
+      }
+      for (const branch of repo.branches) branches.push({ name: branch.name, key: branch.key, kind: branch.kind, copyable: true });
+      $("git-current").textContent = `Main project checkout: ${repo.checkout?.branch ? `${repo.checkout.branch} · ${repo.checkout.path}` : repo.checkout?.detached ? `detached HEAD (${repo.checkout.head}) · ${repo.checkout.path}` : repo.checkout?.path || "state unavailable"}`;
+      const chat = repo.chatWorktree;
+      $("git-chat-worktree").textContent = chat?.path ? `Active chat worktree: ${chat.path} · ${chat.detached ? `detached HEAD (${chat.head || "unknown"})` : chat.branch || "branch unknown"}` : chat?.state === "unavailable" || chatScope ? "Active chat worktree: unavailable (no recorded worktree)" : "No active chat context; project only.";
+      controls.hidden = false;
+      const initial = repo.defaultBranch || "HEAD";
+      selectBranch(branches.find(record => record.key === initial) || branches.find(record => record.key === "HEAD") || branches[0]);
+    } catch (e) { if (isCurrent(generation)) { state(""); error(e.message); } }
+  }
+
+  branchSearch.addEventListener("input", renderBranches);
+  branchSearch.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    const matches = filteredBranches();
+    if (matches.length === 1) { event.preventDefault(); selectBranch(matches[0]); }
+  });
+  branchTrigger.addEventListener("click", () => {
+    if (!dialog.open || controls.hidden) return;
+    if (!branchOptions.hidden) { closeBranchPicker(); return; }
+    branchOptions.hidden = false; branchTrigger.setAttribute("aria-expanded", "true");
+    branchSearch.value = ""; renderBranches(); branchSearch.focus();
+  });
+  branchOptions.addEventListener("keydown", event => {
+    if (event.key === "Escape") { event.preventDefault(); closeBranchPicker(true); }
+  });
+  branchCopy.addEventListener("click", () => {
+    if (dialog.open && selectedBranch?.copyable) void copy(selectedBranch.name);
+  });
+  $("git-close").addEventListener("click", close);
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    if (worktreesView.hidden && !branchOptions.hidden) closeBranchPicker(true);
+    else close();
+  });
+  // A native close event can arrive after a newer showModal(). Do not reset that opening.
+  dialog.addEventListener("close", () => { if (!dialog.open && cwd) clearDialog(); });
+  $("git-view-graph").addEventListener("click", () => { ++worktreeRequest; showSection(false); });
+  $("git-view-worktrees").addEventListener("click", () => void showWorktrees());
+  more.addEventListener("click", () => { if (dialog.open && next && !more.disabled) void loadHistory(epoch, next); });
+
+  return { open, projectChanged: project => { if (cwd && cwd !== project) close(); } };
+}

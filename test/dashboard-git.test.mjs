@@ -126,7 +126,8 @@ test("scoped nested chat project resolves consistently for repo, history, diff, 
   const canonicalRepo = await realpath(repo);
   const dashboard = await startDashboard({ project: nested, list: async () => [], presenceDir: join(base, "live"), ownerDir: join(base, "owners"), bookmarkDir: join(base, "bookmarks") });
   t.after(async () => { await dashboard.close(); await rm(base, { recursive: true, force: true }); });
-  const scoped = new URL(dashboard.scopedUrl(nested, () => true));
+  let scopeIsCurrent = true;
+  const scoped = new URL(dashboard.scopedUrl(nested, () => scopeIsCurrent));
   const headers = { Authorization: `Bearer ${scoped.hash.slice(1)}`, Origin: scoped.origin, "Content-Type": "application/json" };
   const request = async (action, more = {}, cwd = nested, withScope = true) => {
     const response = await fetch(scoped.origin + "/api/dashboard/git", { method: "POST", headers,
@@ -149,6 +150,11 @@ test("scoped nested chat project resolves consistently for repo, history, diff, 
   assert.equal(worktrees.body.state, "ready");
   assert.equal(worktrees.body.worktrees[0].path, canonicalRepo);
   assert.equal((await request("repo", {}, canonicalRepo)).status, 404, "the repo root is not implicitly allowlisted");
+  scopeIsCurrent = false;
+  const stale = await request("history", { snapshot: repoView.body.snapshot, view: repoView.body.defaultView });
+  assert.equal(stale.status, 410, "a previously valid chat scope cannot continue reading history");
+  assert.match(stale.body.error, /Reopen the dashboard from the active chat/);
+  assert.equal((await request("worktrees")).status, 410, "a stale scope cannot fall back to project-only worktree access");
   assert.equal((await request("repo", {}, nested, false)).body.state, "not-repo", "unscoped project access does not gain nested-path normalization");
 });
 

@@ -528,7 +528,13 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
     dashboard = new URL(await readFile(openLog, "utf8"));
     assert.notEqual(dashboard.origin, url.origin);
     await session.prompt("/chat dashboard");
-    assert.equal(link, dashboard.href, "the command and explorer button share one dashboard server");
+    const commandDashboard = new URL(link);
+    assert.equal(commandDashboard.origin, dashboard.origin, "the command and explorer button share one server");
+    assert.equal(commandDashboard.pathname, dashboard.pathname);
+    assert.equal(commandDashboard.searchParams.get("dashboard"), dashboard.searchParams.get("dashboard"), "both URLs identify the same dashboard tab");
+    assert.equal(commandDashboard.hash, dashboard.hash, "both URLs carry the same dashboard capability");
+    assert.equal(commandDashboard.searchParams.has("chatScope"), false, "the generic command URL is project-only");
+    assert.ok(dashboard.searchParams.get("chatScope"), "the explorer launch carries its chat scope");
     const dashboardState = () => fetch(`${dashboard.origin}/api/dashboard`, {
       headers: { Authorization: `Bearer ${dashboard.hash.slice(1)}` }, signal: AbortSignal.timeout(3000),
     });

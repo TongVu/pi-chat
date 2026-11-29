@@ -70,6 +70,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
   let listing: Promise<[SavedChat[], Awaited<ReturnType<typeof listArchivedSessions>> | null | undefined]> | undefined;
   let listAgain = 0;
   const opening = new Map<string, number>();
+  const chatScopes = new Map<string, { cwd: string; current: () => boolean; expires: number }>();
   const archiving = new Set<string>();
   const verifying = new Set<string>();
   const forking = new Set<string>();
@@ -116,7 +117,8 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
       if (!isLocalRequest(req.headers, origin)) {
         return reply(403, { error: "Only this local dashboard may connect." });
       }
-      const asset = req.method === "GET" && assets.get(req.url === tabPath ? "/" : req.url ?? "");
+      const requestUrl = new URL(req.url ?? "/", origin);
+      const asset = req.method === "GET" && assets.get(requestUrl.pathname === "/" && requestUrl.searchParams.get("dashboard") === tabId ? "/" : requestUrl.pathname);
       if (asset) {
         const [file, type, prefix] = asset;
         const data = await readWebAsset(file, prefix);
@@ -181,7 +183,13 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
         const { projects } = await discover(true);
         if (closed) return;
         if (!projects.has(body.cwd)) return reply(404, { error: "That project is no longer on the dashboard." });
-        try { return reply(200, await dashboardGit(body.cwd, body)); }
+        const scopeKey = typeof body.chatScope === "string" ? body.chatScope : undefined;
+        const scope = scopeKey ? chatScopes.get(scopeKey) : undefined;
+        if (scopeKey && (!scope || scope.expires < Date.now() || !scope.current())) {
+          if (scope) chatScopes.delete(scopeKey);
+          return reply(410, { error: "This chat context is no longer current. Reopen the dashboard from the active chat." });
+        }
+        try { return reply(200, await dashboardGit(body.cwd, body, scope ? { cwd: scope.cwd } : undefined)); }
         catch (error) { return reply(400, { error: error instanceof Error ? error.message : "Could not read Git data." }); }
       }
       const newChat = req.url === "/api/session/new";
@@ -408,9 +416,17 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
   }
   return {
     url: `${origin}${tabPath}#${token}`,
+    scopedUrl(cwd: string, current: () => boolean) {
+      for (const [key, scope] of chatScopes) if (scope.expires < Date.now() || !scope.current()) chatScopes.delete(key);
+      while (chatScopes.size >= 32) chatScopes.delete(chatScopes.keys().next().value!);
+      const key = randomBytes(24).toString("hex");
+      chatScopes.set(key, { cwd, current, expires: Date.now() + 30 * 60_000 });
+      return `${origin}${tabPath}&chatScope=${key}#${token}`;
+    },
     async close() {
       if (closed) return;
       closed = true;
+      chatScopes.clear();
       server.close();
       server.closeAllConnections();
       if (marker) await rm(marker, { force: true }).catch(() => {});

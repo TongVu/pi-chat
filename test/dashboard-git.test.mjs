@@ -17,6 +17,7 @@ async function run(cwd, ...args) {
 test("Dashboard Git graph reads committed topology and diffs without changing the worktree or checkout", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "pi-dashboard-git-")); const repo = join(base, "Project 42 With Spaces"); const outside = join(base, "outside");
   await mkdir(repo); await mkdir(outside);
+  const canonicalRepo = await realpath(repo);
   const dashboard = await startDashboard({ list: async () => [{ id: "s", cwd: repo, path: "", name: "Repo" }, { id: "n", cwd: outside, path: "", name: "Non-repository" }], presenceDir: join(base, "live"), ownerDir: join(base, "owners"), bookmarkDir: join(base, "bookmarks") });
   t.after(async () => { dashboard.close(); await rm(base, { recursive: true, force: true }); });
   await run(repo, "init", "-b", "main"); await run(repo, "config", "user.name", "Fixture Author"); await run(repo, "config", "user.email", "fixture@example.test");
@@ -25,6 +26,10 @@ test("Dashboard Git graph reads committed topology and diffs without changing th
   await run(repo, "branch", "topic"); await writeFile(join(repo, "root.txt"), "main change\n"); await run(repo, "commit", "-am", "Main change");
   await run(repo, "checkout", "topic"); await writeFile(join(repo, "topic file.txt"), "topic\n"); await run(repo, "add", "topic file.txt"); await run(repo, "commit", "-m", "Topic change");
   await run(repo, "checkout", "main"); await run(repo, "merge", "--no-ff", "topic", "-m", "Merge topic");
+  const linked = join(base, "Chat Linked Worktree");
+  await run(repo, "worktree", "add", linked, "topic");
+  const canonicalLinked = await realpath(linked);
+  await mkdir(join(linked, "nested"));
   await run(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
   const beforeHead = await readFile(join(repo, ".git", "HEAD"), "utf8");
   const url = new URL(dashboard.url); const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
@@ -32,6 +37,37 @@ test("Dashboard Git graph reads committed topology and diffs without changing th
   const repoResult = await call({ action: "repo", cwd: repo }); assert.equal(repoResult.status, 200); assert.equal(repoResult.body.state, "ready");
   assert.ok(repoResult.body.branches.some(b => b.kind === "remote" && b.name === "origin/main"));
   assert.equal(repoResult.body.branches.find(b => b.name === "main").current, true);
+  const scopedUrl = new URL(dashboard.scopedUrl(repo, () => true));
+  const scopedCall = async body => {
+    const response = await fetch(scopedUrl.origin + "/api/dashboard/git", { method: "POST", headers,
+      body: JSON.stringify({ ...body, chatScope: scopedUrl.searchParams.get("chatScope") }) });
+    return { status: response.status, body: await response.json() };
+  };
+  const scopedRepo = await scopedCall({ action: "repo", cwd: repo });
+  assert.equal(scopedRepo.body.checkout.path, canonicalRepo);
+  assert.deepEqual(scopedRepo.body.chatWorktree, { path: canonicalRepo, branch: "main", detached: false });
+  assert.equal(scopedRepo.body.defaultBranch, scopedRepo.body.branches.find(b => b.name === "main").key);
+  const linkedScope = new URL(dashboard.scopedUrl(join(linked, "nested"), () => true));
+  const linkedResponse = await fetch(linkedScope.origin + "/api/dashboard/git", { method: "POST", headers,
+    body: JSON.stringify({ action: "repo", cwd: repo, chatScope: linkedScope.searchParams.get("chatScope") }) });
+  const linkedRepo = await linkedResponse.json();
+  assert.deepEqual(linkedRepo.chatWorktree, { path: canonicalLinked, branch: "topic", detached: false });
+  assert.equal(linkedRepo.checkout.path, canonicalRepo, "the primary checkout stays distinct from a linked chat worktree");
+  assert.equal(linkedRepo.defaultBranch, linkedRepo.branches.find(b => b.name === "topic").key);
+  const linkedHead = await run(linked, "rev-parse", "HEAD");
+  await run(linked, "checkout", "--detach", linkedHead);
+  const detachedScope = new URL(dashboard.scopedUrl(linked, () => true));
+  const detachedResponse = await fetch(detachedScope.origin + "/api/dashboard/git", { method: "POST", headers,
+    body: JSON.stringify({ action: "repo", cwd: repo, chatScope: detachedScope.searchParams.get("chatScope") }) });
+  const detachedChat = await detachedResponse.json();
+  assert.equal(detachedChat.chatWorktree.detached, true);
+  assert.equal(detachedChat.chatWorktree.head, linkedHead.slice(0, 12));
+  assert.equal(detachedChat.defaultView !== null, true, "selected-project history supplies the default view when the chat checkout is detached");
+  assert.equal(detachedChat.defaultBranch, detachedChat.branches.find(b => b.name === "main").key, "detached chat context preserves the selected project's branch fallback");
+  const detachedChatHistory = await fetch(detachedScope.origin + "/api/dashboard/git", { method: "POST", headers,
+    body: JSON.stringify({ action: "history", cwd: repo, snapshot: detachedChat.snapshot, view: detachedChat.defaultView,
+      chatScope: detachedScope.searchParams.get("chatScope") }) });
+  assert.equal((await detachedChatHistory.json()).commits[0].subject, "Merge topic", "detached chat context does not redirect the selected project history");
   const history = await call({ action: "history", cwd: repo, snapshot: repoResult.body.snapshot, branch: repoResult.body.defaultBranch });
   assert.equal(history.body.commits[0].subject, "Merge topic"); assert.equal(history.body.commits[0].parents.length, 2);
   const mergeCommit = history.body.commits[0];
@@ -77,6 +113,43 @@ test("Dashboard Git graph reads committed topology and diffs without changing th
   await run(base, "init", "-b", "main"); // Must not fall back to the parent repository.
   await rm(join(repo, ".git"), { recursive: true });
   assert.equal((await call({ action: "history", cwd: repo, snapshot: detached.snapshot, view: detached.defaultView })).status, 400);
+});
+
+test("scoped nested chat project resolves consistently for repo, history, diff, and worktrees", async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "pi-dashboard-git-nested-")));
+  const repo = join(base, "Repository"); const nested = join(repo, "subdir", "chat");
+  await mkdir(nested, { recursive: true });
+  await run(repo, "init", "-b", "main");
+  await run(repo, "config", "user.name", "Fixture"); await run(repo, "config", "user.email", "fixture@example.test");
+  await writeFile(join(repo, "file.txt"), "nested project fixture\n");
+  await run(repo, "add", "file.txt"); await run(repo, "commit", "-m", "Nested project commit");
+  const canonicalRepo = await realpath(repo);
+  const dashboard = await startDashboard({ project: nested, list: async () => [], presenceDir: join(base, "live"), ownerDir: join(base, "owners"), bookmarkDir: join(base, "bookmarks") });
+  t.after(async () => { await dashboard.close(); await rm(base, { recursive: true, force: true }); });
+  const scoped = new URL(dashboard.scopedUrl(nested, () => true));
+  const headers = { Authorization: `Bearer ${scoped.hash.slice(1)}`, Origin: scoped.origin, "Content-Type": "application/json" };
+  const request = async (action, more = {}, cwd = nested, withScope = true) => {
+    const response = await fetch(scoped.origin + "/api/dashboard/git", { method: "POST", headers,
+      body: JSON.stringify({ action, cwd, ...(withScope ? { chatScope: scoped.searchParams.get("chatScope") } : {}), ...more }) });
+    return { status: response.status, body: await response.json() };
+  };
+  const dashboardData = await (await fetch(scoped.origin + "/api/dashboard", { headers })).json();
+  assert.deepEqual(dashboardData.projects, [nested], "the nested chat cwd is the only allowlisted project");
+  const repoView = await request("repo");
+  assert.equal(repoView.body.state, "ready");
+  assert.equal(repoView.body.checkout.path, canonicalRepo);
+  assert.equal(repoView.body.chatWorktree.path, canonicalRepo);
+  assert.equal(repoView.body.chatWorktree.branch, "main");
+  const history = await request("history", { snapshot: repoView.body.snapshot, view: repoView.body.defaultView });
+  assert.equal(history.body.commits[0].subject, "Nested project commit");
+  const files = await request("files", { snapshot: repoView.body.snapshot, view: history.body.view, commit: history.body.commits[0].id });
+  const diff = await request("diff", { snapshot: repoView.body.snapshot, file: files.body.files[0].id });
+  assert.equal(diff.body.state, "ready"); assert.match(diff.body.patch, /nested project fixture/);
+  const worktrees = await request("worktrees");
+  assert.equal(worktrees.body.state, "ready");
+  assert.equal(worktrees.body.worktrees[0].path, canonicalRepo);
+  assert.equal((await request("repo", {}, canonicalRepo)).status, 404, "the repo root is not implicitly allowlisted");
+  assert.equal((await request("repo", {}, nested, false)).body.state, "not-repo", "unscoped project access does not gain nested-path normalization");
 });
 
 test("Dashboard lists linked worktrees and descriptions only for known projects", async (t) => {

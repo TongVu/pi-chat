@@ -556,7 +556,7 @@ test("stop targets the active browser message, not queued, terminal, or later pr
   assert.equal(aborts, 1);
 });
 
-test("the chat button opens a dashboard only when no existing tab can be focused", async (t) => {
+test("the chat button launches a fresh scoped dashboard instead of focusing an unrelated tab", async (t) => {
   const agentDir = await mkdtemp(join(tmpdir(), "pi-chat-dashboard-tabs-"));
   t.after(() => rm(agentDir, { recursive: true, force: true }));
   const agent = "Chrome/156.0 Safari/537.36";
@@ -597,19 +597,18 @@ test("the chat button opens a dashboard only when no existing tab can be focused
   const [firstTab] = openTabs;
   const second = await connect();
   await second.open();
-  assert.deepEqual(probes, [[firstTab]], "the other Pi discovers the locator without its bearer token");
-  assert.equal(launches, 1, "focusing does not launch another tab");
+  assert.deepEqual(probes, [], "scoped chat launches do not focus a tab owned by another Pi");
+  assert.equal(launches, 2, "the second Pi opens its own scoped dashboard tab");
   assert.equal(first.statuses.get("pi-chat-dashboard"), "Dashboard host");
-  assert.equal(second.statuses.has("pi-chat-dashboard"), false, "focusing another Pi's dashboard does not make this Pi a host");
+  assert.equal(second.statuses.get("pi-chat-dashboard"), "Dashboard host", "a Pi that launches its own scoped dashboard is also a host");
   openTabs.clear();
   await second.open();
-  assert.equal(openTabs.size, 1, "a closed tab is replaced");
+  assert.equal(openTabs.size, 1, "a new scoped launch replaces only the test's open-tab fixture");
   const [secondTab] = openTabs;
   assert.notEqual(secondTab, firstTab);
   await first.close();
   await second.open();
-  assert.deepEqual(probes.at(-1), [secondTab], "a shutdown dashboard is no longer a candidate");
-  assert.equal(launches, 2);
+  assert.equal(launches, 4, "each active-chat launch gets a fresh scope URL");
 });
 
 test("an empty dashboard launcher is marked in the terminal without adding a chat card", async (t) => {

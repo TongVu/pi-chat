@@ -72,8 +72,12 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   const $ = id => document.getElementById(id);
   const dialog = $("git-graph-dialog");
   dialog.showModal = () => { dialog.open = true; };
-  let copied;
-  Object.defineProperty(navigator, "clipboard", { value: { writeText: async path => { copied = path; } } });
+  let copied; let clipboardFailure = false; let clipboardDeferred;
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: path => {
+    copied = path;
+    if (clipboardFailure) return Promise.reject(new Error("clipboard unavailable"));
+    return clipboardDeferred ?? Promise.resolve();
+  } } });
   const commit = (id, parents = []) => ({ id, parents, shortHash: id, subject: id, author: "Fixture" });
   let gitRequests = 0;
   let worktreeRequests = 0;
@@ -88,9 +92,10 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
       worktreeRequests++;
       return response({ state: "ready", worktrees: [{ path: cwd, primary: true, description: "Development checkout." }, { path: "/work/team-1/workspace" }] });
     }
-    if (action === "repo") return response({ state: "ready", detached: true, head: "merge", snapshot: "s", defaultView: "head", branches: [{ name: "topic", key: "topic" }] });
+    if (action === "repo") return response({ state: "ready", detached: true, head: "merge", snapshot: "s", defaultView: "head", checkout: { path: saved.cwd, detached: true, head: "merge" }, chatWorktree: null, branches: [{ name: "topic", key: "topic", kind: "local" }, { name: "feature/TICKET-42-ui", key: "local-ticket", kind: "local" }, { name: "origin/feature/TICKET-42-ui", key: "remote-ticket", kind: "remote" }] });
     if (action === "history" && after) return response(await page);
     if (action === "history" && branch === "topic") return response({ view: "topic", commits: [commit("side")] });
+    if (action === "history" && branch === "remote-ticket") return response({ view: "remote", commits: [commit("remote") ] });
     if (action === "history") { assert.equal(view, "head"); return response({ view: "head", commits: [commit("merge", ["main", "side"])], next: "older", hasMore: true }); }
     if (action === "files") return response({ comparison: "first-parent", files: [{ path: "dir/file.txt", id: "file", status: "M" }] });
     assert.equal(action, "diff");
@@ -101,7 +106,57 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   assert.equal(gitRequests, 0);
   $("git-graph-open").click();
   const merge = await waitFor(() => document.querySelector(".git-commit"));
-  assert.match($("git-branch").selectedOptions[0].textContent, /Detached HEAD.*Current/);
+  assert.match($("git-branch-trigger").textContent, /Detached HEAD/);
+  assert.match($("git-current").textContent, /Main project checkout: detached HEAD/);
+  assert.equal($("git-chat-worktree").textContent, "No active chat context; project only.");
+  $("git-branch-trigger").click();
+  const branchSearch = $("git-branch-search");
+  const searchFor = value => { branchSearch.value = value; branchSearch.dispatchEvent(new dom.window.Event("input", { bubbles: true })); };
+  const pressEnter = options => branchSearch.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...options }));
+  const requestsBeforeSearch = gitRequests;
+  searchFor("no-such-ref"); pressEnter();
+  assert.equal($("git-branch-empty").hidden, false);
+  assert.equal(gitRequests, requestsBeforeSearch, "zero-match Enter does not change history");
+  searchFor("ticket-42-ui"); pressEnter();
+  assert.equal(document.querySelectorAll(".git-branch-choice").length, 2);
+  assert.equal(gitRequests, requestsBeforeSearch, "multiple-match Enter does not change history");
+  searchFor("origin/feature/TICKET-42-ui");
+  assert.equal(document.querySelectorAll(".git-branch-choice").length, 1);
+  assert.equal(gitRequests, requestsBeforeSearch, "typing alone never changes history");
+  pressEnter({ isComposing: true });
+  assert.equal(gitRequests, requestsBeforeSearch, "IME Enter does not select a result");
+  pressEnter();
+  await waitFor(() => document.querySelector(".git-subject")?.textContent === "remote");
+  assert.equal($("git-branch-options").hidden, true);
+  assert.equal(document.activeElement, $("git-branch-trigger"), "keyboard selection returns focus to the trigger");
+  assert.equal($("git-branch-trigger").textContent, "Viewing: origin/feature/TICKET-42-ui");
+  const requestsBeforeCopy = gitRequests;
+  $("git-branch-copy-current").click();
+  await waitFor(() => $("git-copy-status").textContent === "Copied origin/feature/TICKET-42-ui.");
+  assert.equal(copied, "origin/feature/TICKET-42-ui", "copy retains the full displayed remote-tracking name");
+  assert.equal(gitRequests, requestsBeforeCopy, "copy never requests history");
+  clipboardFailure = true; $("git-branch-copy-current").click();
+  await waitFor(() => $("git-copy-status").textContent === "Couldn’t copy origin/feature/TICKET-42-ui.");
+  assert.equal(gitRequests, requestsBeforeCopy, "failed copy still does not request history");
+  clipboardFailure = false;
+  $("git-branch-trigger").click(); searchFor("topic");
+  const requestsBeforeEscape = gitRequests;
+  branchSearch.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal($("git-branch-options").hidden, true);
+  assert.equal(document.activeElement, $("git-branch-trigger"));
+  assert.equal(gitRequests, requestsBeforeEscape, "Escape does not change history");
+  const pendingCopy = Promise.withResolvers(); clipboardDeferred = pendingCopy.promise;
+  $("git-branch-copy-current").click();
+  assert.equal(copied, "origin/feature/TICKET-42-ui");
+  $("git-branch-trigger").click(); searchFor("Detached HEAD");
+  document.querySelector(".git-branch-choice").click();
+  await waitFor(() => document.querySelector(".git-subject")?.textContent === "merge");
+  assert.equal(document.activeElement, $("git-branch-trigger"), "click selection returns focus to the trigger");
+  assert.equal($("git-branch-copy-current").hidden, true, "synthetic detached HEAD labels are not copied as branch names");
+  assert.equal($("git-copy-status").textContent, "", "changing selection clears feedback for a pending copy");
+  pendingCopy.resolve(); clipboardDeferred = undefined;
+  await Promise.resolve();
+  assert.equal($("git-copy-status").textContent, "", "completion of a stale clipboard request does not announce old-branch feedback");
   $("git-more").click();
   merge.click();
   (await waitFor(() => document.querySelector(".git-copy-path"))).click();
@@ -119,8 +174,9 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   assert.deepEqual(numbers(document.querySelector(".diff-line")), ["", ""]);
   assert.deepEqual(numbers(deleted), ["3", ""]);
   assert.deepEqual(numbers(document.querySelector(".diff-line.added")), ["", "3"]);
-  $("git-branch").value = "topic";
-  $("git-branch").dispatchEvent(new Event("change"));
+  $("git-branch-trigger").click();
+  branchSearch.value = "topic"; branchSearch.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  document.querySelector('.git-branch-choice[aria-label="topic"]').click();
   await waitFor(() => document.querySelector(".git-subject")?.textContent === "side");
   assert.match($("git-current").textContent, /detached HEAD/);
   assert.equal(document.querySelector(".git-diff"), null);
@@ -344,7 +400,7 @@ test("dashboard restores its browser-local card layout preference", async (t) =>
 });
 
 test("dashboard copies the selected project's exact directory path", async (t) => {
-  const cwd = "/work/Project with spaces";
+  const cwd = `/work/${"LongUnbrokenProjectDirectory".repeat(5)}`;
   const dashboard = await fixture(t, { list: async () => [{ ...saved, cwd }, { ...saved, id: "other" }] });
   const asset = async (path) => (await fetch(dashboard.url.origin + path)).text();
   const dom = new JSDOM(await asset("/"), { url: dashboard.url.href, runScripts: "outside-only" });
@@ -364,7 +420,8 @@ test("dashboard copies the selected project's exact directory path", async (t) =
   assert.equal(directory.hidden, true, "only project views show the copy control");
   document.querySelector(`button[data-project="${cwd}"]`).click();
   assert.equal(directory.hidden, false);
-  assert.equal(path.textContent, cwd);
+  assert.equal(path.textContent, cwd, "long project paths stay fully present and selectable");
+  assert.equal(document.getElementById("heading").textContent, cwd.split("/").at(-1));
   copy.focus();
   assert.equal(document.activeElement, copy);
   copy.click();

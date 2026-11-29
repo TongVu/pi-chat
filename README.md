@@ -44,7 +44,22 @@ not shown.
 
 Switch to **Worktrees** to see the repository’s registered checkouts and their
 paths. This view is read-only. Worktrees without a supplied purpose are labeled
-**No description**; the Dashboard does not infer or save descriptions yet.
+**No description**; the Dashboard does not infer or save descriptions yet. The
+active chat worktree (when its launch supplied verified runtime context) is
+shown separately from the main checkout. Branch selection changes only the
+history being viewed; it never checks out a branch.
+
+To run an integrated loopback preview against a disposable Git repository, run
+`npm run preview:git`, then open either printed URL in Safari. The first is
+project-only; the second carries a scoped linked-chat worktree. Switch between
+the short project and long-named worktree at a fixed viewport width to check that
+the toolbar stays right-aligned beside the header. Then narrow through 860px and
+700px and verify wrapping and control reachability. Search `TICKET-42` in Project
+Git to see local and remote-tracking refs with distinct tips; click a result or
+press Enter for a unique match to view it. Copy the active branch from the icon
+beside **Viewing**; copying does not change history. Long paths and diff lines
+are included for overflow checks. Ctrl-C stops the dashboard and removes the
+fixture. Run `npm test` for the representative API and UI regression checks.
 
 ### Find an earlier prompt and branch from a reply
 

@@ -242,12 +242,9 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
 
   const openDashboard = async (ctx: ExtensionContext, userAgent?: string) => {
     const currentGeneration = generation;
+    const sessionId = ctx.sessionManager.getSessionId();
     const agentDir = await getAgentDir();
     const registry = dashboardRegistry(agentDir);
-    if (userAgent) {
-      const tabs = await listDashboardTabs(registry);
-      if (tabs.length && await focusDashboard(tabs, userAgent).catch(() => false)) return;
-    }
     if (generation !== currentGeneration) throw new Error("The Pi session changed. Run /chat dashboard again.");
     const sessionDir = ctx.sessionManager.getSessionDir();
     const project = ctx.sessionManager.getCwd();
@@ -280,7 +277,9 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
     if (dashboard !== pending) throw new Error("The Pi session changed. Run /chat dashboard again.");
     ctx.ui.setStatus("pi-chat-dashboard", "Dashboard host");
     if (userAgent === undefined) ctx.ui.notify(`Local chat dashboard: ${opened.url}`, "info");
-    try { await launchPage(opened.url, userAgent); }
+    const launchUrl = userAgent ? opened.scopedUrl(project, () => generation === currentGeneration &&
+      ctx.sessionManager.getSessionId() === sessionId && ctx.sessionManager.getCwd() === project) : opened.url;
+    try { await launchPage(launchUrl, userAgent); }
     catch { throw new Error("Could not launch a browser. Run /chat dashboard in Pi to get the local link."); }
   };
 

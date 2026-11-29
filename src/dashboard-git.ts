@@ -78,7 +78,20 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
     snapshots.delete(String(id)); snapshots.set(String(id), s);
     return s;
   }
-  return async function dashboardGit(cwd: string, body: any): Promise<any> {
+  return async function dashboardGit(cwd: string, body: any, chat?: { cwd: string }): Promise<any> {
+    if (chat && cwd === chat.cwd) {
+      try {
+        const requestedRoot = gitPath(await git(chat.cwd, ["rev-parse", "--show-toplevel"]));
+        const canonicalRoot = await realpath(requestedRoot);
+        const worktrees = text(await git(chat.cwd, ["worktree", "list", "--porcelain", "-z"], 256 * 1024)).split("\0\0")
+          .map((record) => record.split("\0")[0]?.slice("worktree ".length));
+        if (!worktrees.includes(canonicalRoot)) throw new Error("Not a registered worktree");
+        cwd = canonicalRoot;
+      } catch {
+        if (body.action === "repo" || body.action === "worktrees") return { state: "not-repo" };
+        throw new Error("The scoped chat directory is no longer a Git worktree.");
+      }
+    }
     if (!(await stat(cwd).then((s) => s.isDirectory(), () => false))) return { state: "missing" };
     if (body.action === "worktrees") {
       const root = await git(cwd, ["rev-parse", "--show-toplevel"]).then(gitPath, () => undefined);
@@ -98,6 +111,8 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
         const [rootBuf, gitDirBuf] = await Promise.all([git(cwd, ["rev-parse", "--show-toplevel"]), git(cwd, ["rev-parse", "--absolute-git-dir"])]);
         const root = gitPath(rootBuf); const gitDir = gitPath(gitDirBuf);
         if (root !== await realpath(cwd)) return { state: "not-repo" };
+        const commonDirOutput = text(await git(cwd, ["rev-parse", "--git-common-dir"])).trim();
+        const commonDir = await realpath(resolve(cwd, commonDirOutput));
         const gitInfo = await stat(gitDir);
         const head = text(await git(cwd, ["symbolic-ref", "-q", "HEAD"]).catch(() => Buffer.from(""))).trim();
         const headId = text(await git(cwd, ["rev-parse", "--verify", "HEAD"]).catch(() => Buffer.from(""))).trim();
@@ -112,15 +127,44 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
         const snapshotId = token(24);
         const snapshot: Snapshot = { cwd, root, gitDir, gitDev: gitInfo.dev, gitIno: gitInfo.ino, expires: Date.now() + SNAPSHOT_TTL,
           branches: new Map(branches.map((b) => [b.key, b])), views: new Map(), commits: new Map(), files: new Map(), cursors: new Map() };
+        const worktreeRecords = text(await git(cwd, ["worktree", "list", "--porcelain", "-z"], 256 * 1024)).split("\0\0")
+          .map((record) => record.split("\0")).filter((fields) => fields[0]?.startsWith("worktree "));
+        const primaryFields = worktreeRecords[0] ?? [];
+        const primaryPath = primaryFields[0]?.slice("worktree ".length) ?? root;
+        const primaryBranchRef = primaryFields.find((field) => field.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
+        const primaryDetached = primaryFields.includes("detached");
+        const primaryHead = primaryDetached ? text(await git(primaryPath, ["rev-parse", "--verify", "HEAD"]).catch(() => Buffer.from(""))).trim() : undefined;
+        let chatWorktree: { path: string; branch?: string; detached?: boolean; head?: string } | null = null;
+        let chatUnavailable = false;
+        if (chat) {
+          try {
+            const chatRoot = gitPath(await git(chat.cwd, ["rev-parse", "--show-toplevel"]));
+            const chatCommonOutput = text(await git(chat.cwd, ["rev-parse", "--git-common-dir"])).trim();
+            const chatCommonDir = await realpath(resolve(chat.cwd, chatCommonOutput));
+            if (chatCommonDir !== commonDir) throw new Error("Different repository");
+            const chatPath = await realpath(chatRoot);
+            const fields = worktreeRecords.find((record) => record[0] === `worktree ${chatPath}`);
+            if (!fields) throw new Error("Not a registered worktree");
+            const branchRef = fields.find((field) => field.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
+            const detachedWorktree = fields.includes("detached");
+            const chatHead = detachedWorktree ? text(await git(chat.cwd, ["rev-parse", "--verify", "HEAD"])).trim() : undefined;
+            chatWorktree = { path: chatPath, branch: branchRef, detached: detachedWorktree, head: chatHead?.slice(0, 12) };
+          } catch { chatUnavailable = true; }
+        }
         const current = branches.find((b) => b.ref === head);
         const detached = !head && !!headId;
-        const defaultView = token(); const defaultTip = current?.tip ?? (detached ? headId : "");
+        const chatBranch = chatWorktree?.branch ? branches.find((b) => b.ref === `refs/heads/${chatWorktree!.branch}`) : undefined;
+        const defaultView = token(); const defaultTip = chatBranch?.tip ?? current?.tip ?? (detached ? headId : "");
         if (defaultTip) { snapshot.defaultView = defaultView; snapshot.views.set(defaultView, defaultTip); }
         remember(snapshotId, snapshot);
         return { state: defaultTip ? "ready" : "unborn", snapshot: snapshotId,
           branches: branches.map(({ key, name, kind }) => ({ key, name, kind, current: !!current && key === current.key })),
           current: current?.name ?? (head.startsWith("refs/heads/") ? head.slice(11) : null), detached, head: detached ? headId.slice(0, 12) : undefined,
-          defaultView: defaultTip ? defaultView : null, defaultBranch: current?.key ?? null };
+          checkout: { path: primaryPath, branch: primaryBranchRef ?? null, detached: primaryDetached,
+            head: primaryHead ? primaryHead.slice(0, 12) : undefined },
+          chatWorktree: chat ? (chatWorktree ? { ...chatWorktree } : { state: chatUnavailable ? "unavailable" : "unavailable" }) : null,
+          defaultView: defaultTip ? defaultView : null,
+          defaultBranch: chatBranch?.key ?? current?.key ?? null };
       } catch { return { state: "not-repo" }; }
     }
     const snapshot = await fresh(body.snapshot, cwd);

@@ -1,4 +1,5 @@
 const token = location.hash.slice(1);
+const chatScope = new URLSearchParams(location.search).get("chatScope") || "";
 history.replaceState(null, "", location.pathname + location.search);
 const $ = (id) => document.getElementById(id);
 // An older running Pi server may serve this file without the shared prefix.
@@ -794,7 +795,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) void
 let gitEpoch = 0, gitSelection = 0, gitCwd = "", gitSnapshot = "", gitView = "", gitBranch = "", gitNext = null;
 let gitCommits = [], gitSelectedCommit = null;
 const gitDialog = $("git-graph-dialog"), gitHistory = $("git-history"), gitDetail = $("git-detail");
-async function gitCall(action, more = {}) { return api("/api/dashboard/git", { cwd: gitCwd, action, ...more }); }
+async function gitCall(action, more = {}) { return api("/api/dashboard/git", { cwd: gitCwd, action, ...(chatScope ? { chatScope } : {}), ...more }); }
 function gitState(message) { $("git-state").textContent = message; }
 function gitError(message = "") { $("git-error").textContent = message; }
 function gitText(tag, cls, value) { return el(tag, cls, value ?? ""); }
@@ -807,6 +808,34 @@ function resetGitHistory() {
 }
 function clearGitView() { gitCwd = ""; gitSnapshot = ""; resetGitHistory(); }
 function gitCopyStatus(message) { $("git-copy-status").textContent = message; }
+function filteredGitBranches(records) {
+  const query = $("git-branch-search").value.trim().toLocaleLowerCase();
+  return records.filter(record => record.name.toLocaleLowerCase().includes(query));
+}
+function renderGitBranches(records, onSelect) {
+  const matching = filteredGitBranches(records), results = $("git-branch-results");
+  const groups = [{ kind: "local", label: "Local" }, { kind: "remote", label: "Remote-tracking" }];
+  const sections = [];
+  for (const group of groups) {
+    const matches = matching.filter(record => record.kind === group.kind);
+    if (!matches.length) continue;
+    const section = el("section", "git-branch-group");
+    section.setAttribute("aria-label", group.label);
+    section.append(gitText("h3", "git-branch-group-title", group.label));
+    const list = el("ul", "git-branch-list");
+    for (const record of matches) {
+      const row = el("li", "git-branch-result");
+      const choice = gitButton(record.name, "git-branch-choice");
+      choice.setAttribute("aria-label", record.name);
+      choice.addEventListener("click", () => onSelect(record));
+      row.append(choice); list.append(row);
+    }
+    section.append(list); sections.push(section);
+  }
+  results.replaceChildren(...sections);
+  $("git-branch-empty").hidden = matching.length > 0;
+  return matching;
+}
 function isGitSelection(epoch, selection) { return epoch === gitEpoch && selection === gitSelection && gitDialog.open; }
 async function loadGitHistory(epoch, continuation = null) {
   gitState("Loading commit history…"); gitError(""); $("git-more").disabled = true;
@@ -980,22 +1009,63 @@ async function openGitGraph() {
     if (epoch !== gitEpoch || !gitDialog.open) return;
     gitSnapshot = repo.snapshot || "";
     if (repo.state !== "ready" && repo.state !== "unborn") { gitState(repo.state === "missing" ? "Project directory is missing." : "This project is not a Git repository."); return; }
-    const select = $("git-branch"); select.replaceChildren();
+    const records = [];
     if (repo.detached || repo.state === "unborn") {
-      const head = gitText("option", "", repo.detached ? `Detached HEAD (${repo.head}) — Current` : `${repo.current ?? "HEAD"} — Current (no commits)`);
-      head.value = "HEAD"; select.append(head);
+      const headLabel = repo.detached ? `Detached HEAD (${repo.head})` : `${repo.current ?? "HEAD"}`;
+      records.push({ name: headLabel, key: "HEAD", kind: "local", copyable: repo.state === "unborn" && !!repo.current });
     }
-    for (const branch of repo.branches) { const opt = el("option", "", `${branch.name}${branch.current ? " — Current" : ""}`); opt.value = branch.key; select.append(opt); }
-    $("git-current").textContent = repo.detached ? `Current: detached HEAD (${repo.head})` : `Current: ${repo.current || "unknown"}`;
+    for (const branch of repo.branches) records.push({ name: branch.name, key: branch.key, kind: branch.kind, copyable: true });
+    $("git-current").textContent = `Main project checkout: ${repo.checkout?.branch ? `${repo.checkout.branch} · ${repo.checkout.path}` : repo.checkout?.detached ? `detached HEAD (${repo.checkout.head}) · ${repo.checkout.path}` : repo.checkout?.path || "state unavailable"}`;
+    const chat = repo.chatWorktree;
+    $("git-chat-worktree").textContent = chat?.path ? `Active chat worktree: ${chat.path} · ${chat.detached ? `detached HEAD (${chat.head || "unknown"})` : chat.branch || "branch unknown"}` : chat?.state === "unavailable" ? "Active chat worktree: unavailable (no recorded worktree)" : chatScope ? "Active chat worktree: unavailable (no recorded worktree)" : "No active chat context; project only.";
     $("git-controls").hidden = false;
     const initial = repo.defaultBranch || "HEAD";
-    const chooseBranch = () => {
-      resetGitHistory(); gitBranch = select.value;
-      if (gitBranch === initial) gitView = repo.defaultView || "";
-      if (repo.state === "unborn" && gitBranch === "HEAD") gitState("The current branch has no commits yet.");
+    const initialRecord = records.find(record => record.key === initial) || records.find(record => record.key === "HEAD") || records[0];
+    let selectedBranch = null;
+    const closeBranchPicker = () => {
+      $("git-branch-options").hidden = true;
+      $("git-branch-trigger").setAttribute("aria-expanded", "false");
+      $("git-branch-trigger").focus();
+    };
+    const selectBranch = record => {
+      if (!record) return;
+      closeBranchPicker();
+      if (selectedBranch?.key === record.key) return;
+      selectedBranch = record; resetGitHistory(); gitBranch = record.key;
+      $("git-branch-trigger").textContent = `Viewing: ${record.name}`;
+      $("git-branch-copy-current").hidden = !record.copyable;
+      if (record.key === initial) gitView = repo.defaultView || "";
+      if (repo.state === "unborn" && record.key === "HEAD") gitState("The current branch has no commits yet.");
       else void loadGitHistory(gitEpoch);
     };
-    select.value = initial; select.onchange = chooseBranch; chooseBranch();
+    const search = $("git-branch-search");
+    search.oninput = () => renderGitBranches(records, selectBranch);
+    search.onkeydown = event => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+      const matches = filteredGitBranches(records);
+      if (matches.length === 1) { event.preventDefault(); selectBranch(matches[0]); }
+    };
+    $("git-branch-trigger").onclick = () => {
+      const panel = $("git-branch-options"), opening = panel.hidden;
+      panel.hidden = !opening; $("git-branch-trigger").setAttribute("aria-expanded", String(opening));
+      if (opening) { $("git-branch-search").value = ""; renderGitBranches(records, selectBranch); $("git-branch-search").focus(); }
+    };
+    $("git-branch-options").onkeydown = event => {
+      if (event.key === "Escape") { event.preventDefault(); closeBranchPicker(); }
+    };
+    $("git-branch-copy-current").onclick = async () => {
+      if (!selectedBranch?.copyable) return;
+      const copiedName = selectedBranch.name;
+      const selectionEpoch = gitEpoch;
+      const stillCurrent = () => selectionEpoch === gitEpoch && gitDialog.open;
+      try {
+        await navigator.clipboard.writeText(copiedName);
+        if (stillCurrent()) gitCopyStatus(`Copied ${copiedName}.`);
+      } catch {
+        if (stillCurrent()) gitCopyStatus(`Couldn’t copy ${copiedName}.`);
+      }
+    };
+    selectBranch(initialRecord);
   } catch (e) { if (epoch === gitEpoch) { gitState(""); gitError(e.message); } }
 }
 $("git-graph-open").addEventListener("click", () => void openGitGraph());

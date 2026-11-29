@@ -22,6 +22,7 @@ const assets = {
   "/chat/notes.js": ["chat/notes.js", "text/javascript; charset=utf-8"],
   "/chat/team.js": ["chat/team.js", "text/javascript; charset=utf-8"],
   "/chat/team-pets.js": ["chat/team-pets.js", "text/javascript; charset=utf-8"],
+  "/chat/team-role-settings.js": ["chat/team-role-settings.js", "text/javascript; charset=utf-8"],
   "/chat/team.css": ["chat/team.css", "text/css; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8", "tooltips.css"],
   "/favicon.ico": ["favicon.ico", "image/x-icon"],

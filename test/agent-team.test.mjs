@@ -937,7 +937,7 @@ test("Main chat shows a handoff receipt, not the raw handoff, and still renders 
   assert.equal(receipt.querySelector("[data-response-id], .reply-branch"), null);
 });
 
-test("team role controls show backend choices, update a role, and lock after start", async (t) => {
+test("team role controls support keyboard selection and dismissal, update one role, and lock after start", async (t) => {
   const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
   t.after(() => dom.window.close());
   const d = dom.window.document;
@@ -979,9 +979,19 @@ test("team role controls show backend choices, update a role, and lock after sta
   poGear.click();
   assert.match(poCard.querySelector(".team-agent-settings-status").textContent, /Sol · medium effort/);
   const modelInput = poCard.querySelector('[role="combobox"]');
-  modelInput.value = "Luna";
+  const press = (key, target = modelInput) => target.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  assert.equal(d.activeElement, modelInput);
+  modelInput.value = "OpEnAi/";
   modelInput.dispatchEvent(new dom.window.Event("input"));
-  poCard.querySelector('.team-agent-model-options [role="option"]').click();
+  const choices = [...poPopover.querySelectorAll('[role="option"]')];
+  assert.deepEqual(choices.map((choice) => choice.textContent), ["Sol", "Luna"]);
+  assert.equal(press("ArrowDown"), false);
+  assert.equal(choices[0].getAttribute("aria-selected"), "true");
+  assert.equal(press("ArrowDown"), false);
+  assert.equal(choices[0].getAttribute("aria-selected"), "false");
+  assert.equal(choices[1].getAttribute("aria-selected"), "true");
+  assert.equal(modelInput.getAttribute("aria-activedescendant"), choices[1].id);
+  assert.equal(press("Enter"), false);
   await turn();
   assert.deepEqual(posts, [{ action: "settings", role: "po", settings: { model: modelChoices[1].key, effort: "high" } }]);
   assert.deepEqual(settings.architect, { model: modelChoices[0].key, effort: "medium" }, "only the selected role is changed");
@@ -1004,7 +1014,9 @@ test("team role controls show backend choices, update a role, and lock after sta
   dom.window.dispatchEvent(new dom.window.Event("resize"));
   assert.equal(backendPopover.style.left, "8px");
   assert.equal(backendPopover.style.top, "72px", "the popover is clamped inside a short viewport");
-  d.activeElement.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal(press("Escape", d.activeElement), false);
+  assert.equal(backendPopover.hidden, true);
+  assert.equal(backendGear.getAttribute("aria-expanded"), "false");
   assert.equal(d.activeElement, backendGear);
   phase = "active";
   await ui.refresh(true);
@@ -1013,6 +1025,8 @@ test("team role controls show backend choices, update a role, and lock after sta
   assert.equal(modelInput.readOnly, true);
   assert.equal(poCard.querySelector('[role="listbox"]').hidden, true);
   assert.match(poCard.querySelector(".team-agent-settings-status").textContent, /Luna.*locked/);
+  assert.equal(press("Enter"), true);
+  assert.equal(posts.length, 1, "a read-only picker cannot submit another setting");
 });
 
 test("Teams recovers from a temporary request failure even if the revision did not change", async (t) => {

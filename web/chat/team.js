@@ -1,4 +1,5 @@
 import { teamPet } from "./team-pets.js";
+import { mountTeamRoleSettings } from "./team-role-settings.js";
 
 const labels = { queued: "Queued", working: "Working", paused: "Needs you", done: "Done", stopped: "Stopped" };
 
@@ -22,6 +23,18 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   let transcriptRole, renderedMessages = [];
   const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
   let renderedContext;
+  const roleSettings = mountTeamRoleSettings(window, {
+    save(role, settings, button) {
+      if (pending || disconnected || snapshot?.phase !== "idle") return;
+      return act({ action: "settings", role, settings }, button);
+    },
+  });
+
+  function renderRoleSettings() {
+    if (!snapshot) return;
+    const { roles, settings, modelChoices, phase } = snapshot;
+    roleSettings.render({ roles, settings, modelChoices, phase, pending, disconnected, actionError });
+  }
 
   function renderTeamMarkdown(target, html, text) {
     target.classList.toggle("team-markdown-plain", typeof html !== "string");
@@ -96,7 +109,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   }
 
   function selectTab(context) {
-    closeSettings();
+    roleSettings.close();
     rosterTab.setAttribute("aria-pressed", String(!context));
     contextTab.setAttribute("aria-pressed", String(context));
     $("team-roster-view").hidden = context;
@@ -177,7 +190,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     setTooltip(viewToggle, label);
     if (!open) {
       if (snapshot?.phase === "done") composingFeedback = false;
-      closeSettings();
+      roleSettings.close();
       setView(undefined);
     }
     render();
@@ -186,39 +199,6 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   viewToggle.addEventListener("click", () => {
     togglePanel(!opened);
     if (opened) void refresh();
-  });
-  let activeSettings;
-  function closeSettings(restoreFocus = false) {
-    if (!activeSettings) return;
-    const { popover, gear } = activeSettings;
-    activeSettings = undefined;
-    popover.hidden = true;
-    gear.setAttribute("aria-expanded", "false");
-    if (restoreFocus) gear.focus({ preventScroll: true });
-  }
-  function positionSettings() {
-    if (!activeSettings) return;
-    const { popover, gear } = activeSettings;
-    const anchor = gear.getBoundingClientRect();
-    const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-    const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
-    const margin = 8, gap = 6;
-    popover.style.maxHeight = `${Math.max(0, viewportHeight - 2 * margin)}px`;
-    const { offsetWidth: width, offsetHeight: height } = popover;
-    const below = anchor.bottom + gap, above = anchor.top - gap - height;
-    const top = below + height > viewportHeight - margin && above >= margin ? above : below;
-    popover.style.left = `${Math.max(margin, Math.min(anchor.right - width, viewportWidth - width - margin))}px`;
-    popover.style.top = `${Math.max(margin, Math.min(top, viewportHeight - height - margin))}px`;
-  }
-  window.addEventListener("resize", positionSettings);
-  window.addEventListener("scroll", positionSettings, true);
-  document.addEventListener("pointerdown", (event) => {
-    if (activeSettings && !activeSettings.popover.contains(event.target) && !event.target.closest?.(".team-agent-gear")) closeSettings();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.defaultPrevented || !activeSettings) return;
-    event.preventDefault();
-    closeSettings(true);
   });
 
   function card(id, name) {
@@ -240,102 +220,8 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       transcript.focus({ preventScroll: true });
     });
     wrapper.append(button);
-    if (id === "lead") {
-      wrapper.append(stop);
-    } else {
-      const gear = document.createElement("button");
-      gear.type = "button";
-      gear.className = "secondary team-agent-gear";
-      gear.setAttribute("aria-label", `Configure ${name} model and effort`);
-      gear.setAttribute("aria-expanded", "false");
-      gear.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.6a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.6-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.6a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.6 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z"/></svg>';
-      const popover = document.createElement("div");
-      popover.className = "team-agent-settings";
-      popover.hidden = true;
-      popover.id = `team-${id}-settings`;
-      popover.setAttribute("role", "group");
-      popover.setAttribute("aria-label", `${name} model settings`);
-      gear.setAttribute("aria-controls", popover.id);
-      const modelLabel = document.createElement("label");
-      modelLabel.textContent = "Model";
-      const modelInput = document.createElement("input");
-      modelInput.type = "text";
-      modelInput.setAttribute("role", "combobox");
-      modelInput.setAttribute("aria-autocomplete", "list");
-      modelInput.setAttribute("aria-expanded", "false");
-      modelInput.setAttribute("aria-label", `${name} model`);
-      modelInput.autocomplete = "off";
-      const options = document.createElement("ul");
-      options.className = "team-agent-model-options";
-      options.id = `team-${id}-model-options`;
-      options.setAttribute("role", "listbox");
-      options.hidden = true;
-      modelInput.setAttribute("aria-controls", options.id);
-      modelLabel.append(modelInput);
-      const effortLabel = document.createElement("span");
-      effortLabel.className = "team-agent-effort-label";
-      effortLabel.textContent = "Thinking effort";
-      const efforts = document.createElement("div");
-      efforts.className = "team-agent-efforts";
-      efforts.setAttribute("role", "group");
-      efforts.setAttribute("aria-label", `${name} thinking effort`);
-      const status = document.createElement("p");
-      status.className = "team-agent-settings-status";
-      status.setAttribute("role", "status");
-      const error = document.createElement("p");
-      error.className = "team-agent-settings-error";
-      error.setAttribute("role", "alert");
-      popover.append(modelLabel, options, effortLabel, efforts, status, error);
-      gear.addEventListener("click", (event) => {
-        event.stopPropagation();
-        const open = activeSettings?.gear !== gear;
-        closeSettings();
-        if (!open) return;
-        activeSettings = { gear, popover };
-        popover.hidden = false;
-        gear.setAttribute("aria-expanded", "true");
-        positionSettings();
-        modelInput.focus({ preventScroll: true });
-      });
-      modelInput.addEventListener("input", () => populateRoleOptions(id, popover));
-      modelInput.addEventListener("focus", () => { modelInput.select(); populateRoleOptions(id, popover); });
-      modelInput.addEventListener("keydown", (event) => {
-        if (modelInput.readOnly) return;
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          const items = [...options.querySelectorAll('[role="option"]')];
-          if (!items.length) return;
-          const active = items.findIndex((item) => item.getAttribute("aria-selected") === "true");
-          const nextIndex = active < 0 ? (event.key === "ArrowDown" ? 0 : items.length - 1)
-            : (active + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-          const next = items[nextIndex];
-          items.forEach((item) => item.setAttribute("aria-selected", String(item === next)));
-          modelInput.setAttribute("aria-activedescendant", next.id);
-        }
-        if (event.key === "Enter") {
-          event.preventDefault();
-          (options.querySelector('[aria-selected="true"]') ?? options.querySelector('[role="option"]'))?.click();
-        }
-      });
-      options.addEventListener("click", (event) => {
-        const option = event.target.closest('[role="option"]');
-        if (!option) return;
-        const choice = snapshot?.modelChoices?.find(({ key }) => key === option.dataset.key);
-        modelInput.value = choice?.label ?? "";
-        modelInput.dataset.key = option.dataset.key;
-        options.hidden = true;
-        modelInput.setAttribute("aria-expanded", "false");
-        const currentEffort = popover.dataset.effort;
-        const effort = choice?.efforts.includes(currentEffort) ? currentEffort : choice?.efforts[0];
-        void saveRoleSettings(id, popover, { model: option.dataset.key, effort });
-      });
-      efforts.addEventListener("click", (event) => {
-        const control = event.target.closest("button");
-        if (!control || control.disabled || control.getAttribute("aria-pressed") === "true") return;
-        void saveRoleSettings(id, popover, { model: popover.dataset.model, effort: control.value });
-      });
-      wrapper.append(gear, popover);
-    }
+    if (id === "lead") wrapper.append(stop);
+    else roleSettings.attach(wrapper, id, name);
     cards.set(id, button);
     button.dataset.role = id;
     roles.append(wrapper);
@@ -428,82 +314,6 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     event.preventDefault();
     void addFiles(selected);
   });
-
-  function populateRoleOptions(roleId, popover) {
-    const modelInput = popover.querySelector('[role="combobox"]');
-    const list = popover.querySelector('[role="listbox"]');
-    if (!snapshot?.modelChoices || modelInput.readOnly) return;
-    const allSelected = modelInput.selectionStart === 0 && modelInput.selectionEnd === modelInput.value.length;
-    const query = allSelected ? "" : modelInput.value.trim().toLowerCase();
-    const choices = snapshot.modelChoices.filter(({ key, label }) => label.toLowerCase().includes(query) || key.toLowerCase().includes(query));
-    list.replaceChildren(...choices.map(({ key, label }, index) => {
-      const option = document.createElement("li");
-      option.id = `team-${roleId}-model-option-${index}`;
-      option.dataset.key = key;
-      option.setAttribute("role", "option");
-      option.setAttribute("aria-selected", "false");
-      option.textContent = label;
-      return option;
-    }));
-    list.hidden = !choices.length;
-    modelInput.setAttribute("aria-expanded", String(!!choices.length));
-    positionSettings();
-  }
-
-  function renderRoleSettings() {
-    if (!snapshot?.settings || !Array.isArray(snapshot.modelChoices)) return;
-    const editable = snapshot.phase === "idle" && !pending && !disconnected;
-    for (const role of snapshot.roles ?? []) {
-      const button = cards.get(role.id);
-      if (!button) continue;
-      const wrapper = button.parentElement;
-      const gear = wrapper.querySelector(".team-agent-gear");
-      const popover = wrapper.querySelector(".team-agent-settings");
-      if (!gear || !popover) continue;
-      const config = role.model ? { model: role.model, effort: role.effort } : snapshot.settings[role.id];
-      const choice = snapshot.modelChoices.find(({ key }) => key === config?.model);
-      const modelInput = popover.querySelector('[role="combobox"]');
-      if (!editable || document.activeElement !== modelInput || modelInput.dataset.key !== config?.model) modelInput.value = choice?.label ?? config?.model ?? "Unavailable model";
-      modelInput.dataset.key = config?.model ?? "";
-      popover.dataset.model = config?.model ?? "";
-      popover.dataset.effort = config?.effort ?? "";
-      const efforts = popover.querySelector(".team-agent-efforts");
-      if (efforts.childElementCount !== (choice?.efforts.length ?? 0) ||
-          (choice?.efforts ?? []).some((level, index) => level !== efforts.children[index]?.value)) {
-        efforts.replaceChildren(...(choice?.efforts ?? []).map((effort) => {
-          const control = document.createElement("button");
-          control.type = "button";
-          control.value = effort;
-          control.textContent = effort === "xhigh" ? "Extra high" : effort[0].toUpperCase() + effort.slice(1);
-          return control;
-        }));
-      }
-      for (const control of efforts.children) {
-        control.setAttribute("aria-pressed", String(control.value === config?.effort));
-        control.disabled = !editable || efforts.childElementCount < 2;
-      }
-      gear.disabled = disconnected;
-      modelInput.readOnly = !editable;
-      if (!editable) {
-        popover.querySelector('[role="listbox"]').hidden = true;
-        modelInput.setAttribute("aria-expanded", "false");
-      }
-      const action = snapshot.phase === "idle" ? "Configure" : "View";
-      gear.setAttribute("aria-label", `${action} ${role.name} model and effort`);
-      gear.title = disconnected ? "Disconnected; role settings unavailable" : `${action} ${role.name}`;
-      popover.querySelector(".team-agent-settings-status").textContent = disconnected ? "Disconnected." :
-        `${choice?.label ?? "Model unavailable"} · ${config?.effort ?? "No effort"} effort${snapshot.phase === "idle" ? "" : " — locked after team start."}`;
-      popover.querySelector(".team-agent-settings-error").textContent = activeSettings?.gear === gear && actionError || role.settingsFallback || "";
-    }
-    if (disconnected) closeSettings();
-    positionSettings();
-  }
-
-  async function saveRoleSettings(roleId, popover, settings) {
-    if (!settings.model || !settings.effort || pending || disconnected || snapshot?.phase !== "idle") return;
-    const button = popover.parentElement.querySelector(".team-agent-gear");
-    await act({ action: "settings", role: roleId, settings }, button);
-  }
 
   function renderFileDiff(result) {
     const list = $("team-result-files"), pane = $("team-result-diff"), heading = $("team-diff-heading");

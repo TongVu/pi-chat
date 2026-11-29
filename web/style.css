@@ -81,6 +81,7 @@ h2 { font-size: 17px; margin: 0 0 16px; }
 #chat-note-dialog #chat-note-input, #chat-note-dialog .chat-note-preview { flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; max-height: none; }
 #empty { color: var(--muted); line-height: 1.6; }
 #annotate-selection { position: fixed; z-index: 10; padding: 6px 10px; box-shadow: 0 4px 12px #0003; font-size: 13px; }
+#annotate-selection kbd { margin-inline-start: 4px; padding: 1px 4px; border: 1px solid currentColor; border-radius: 4px; font-size: .85em; }
 ol { padding-left: 20px; margin: 0; }
 #annotations > li { position: relative; padding: 32px 0 20px 6px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
 blockquote { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--accent); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }

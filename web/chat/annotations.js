@@ -173,6 +173,14 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   responseElement.addEventListener("mouseup", (event) => {
     if (event.button === 0) showSelectionAction();
   });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+        event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || selectionAction.hidden ||
+        window.getSelection()?.isCollapsed !== false || document.querySelector("dialog[open]")) return;
+    if (event.target.closest?.("button, a[href], input, textarea, select, summary, [contenteditable]:not([contenteditable='false'])")) return;
+    event.preventDefault();
+    selectionAction.click();
+  });
   document.addEventListener("keyup", (event) => {
     if (event.key === "Shift") showSelectionAction();
     else if (event.key === "Escape") hideSelectionAction();

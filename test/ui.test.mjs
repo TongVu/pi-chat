@@ -466,7 +466,7 @@ test("chat dots jump to user turns; failed questions are kept, accepted question
   assert.equal(posts[2].annotations[0].responseId, "a2");
 });
 
-test("selecting a reply offers an annotation without blocking copy or opening the dialog", async (t) => {
+test("selecting a reply offers an annotation by click or Enter without blocking copy", async (t) => {
   const f = await fixture(t, { chatFetch: async () => ({ ok: true, json: async () => ({
     mode: "chat", protocol: 2, cursor: "a1", busy: false,
     messages: [{ id: "u1", role: "user", ...renderMarkdown("Your prompt") }, { id: "a1", role: "assistant", ...renderMarkdown("Read **this passage**.") }],
@@ -475,10 +475,18 @@ test("selecting a reply offers an annotation without blocking copy or opening th
   const reply = transcript.querySelector('[data-response-id="a1"]');
   const action = f.$("annotate-selection");
   const dialog = f.$("comment-dialog");
+  const { document } = f.window;
   const selection = f.window.getSelection();
+  const pressEnter = (target = document.body, modifiers = {}) => {
+    const event = new f.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifiers });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
   assert.equal(action.hidden, true);
+  assert.equal(pressEnter(), false, "Enter without a selection is not intercepted");
   f.select(0, 4, transcript.querySelector(".user-turn"));
   assert.equal(action.hidden, true, "user messages are not annotatable");
+  assert.equal(pressEnter(), false);
   f.select(5, 17, reply);
   assert.equal(action.hidden, false);
   assert.equal(action.style.left, "100px");
@@ -509,7 +517,29 @@ test("selecting a reply offers an annotation without blocking copy or opening th
   assert.equal(action.hidden, true);
   assert.equal(dialog.open, true);
   assert.equal(f.$("selected-quote").textContent, "this passage");
-  assert.equal(f.window.document.activeElement, f.$("comment"));
+  assert.equal(document.activeElement, f.$("comment"));
+
+  dialog.close();
+  document.activeElement.blur();
+  f.select(5, 17, reply);
+  assert.equal(action.getAttribute("aria-keyshortcuts"), "Enter");
+  assert.equal(action.querySelector("kbd").textContent, "Enter");
+  assert.equal(pressEnter(document.body, { shiftKey: true }), false);
+  assert.equal(pressEnter(document.body, { isComposing: true }), false);
+  assert.equal(pressEnter(document.body, { repeat: true }), false);
+  const textarea = document.body.appendChild(document.createElement("textarea"));
+  textarea.focus();
+  f.select(5, 17, reply);
+  assert.equal(action.hidden, false);
+  assert.equal(pressEnter(textarea), false, "Enter keeps its normal behavior in text fields");
+  textarea.remove();
+  assert.equal(dialog.open, false);
+  f.select(5, 17, reply);
+  assert.equal(pressEnter(), true);
+  assert.equal(action.hidden, true);
+  assert.equal(dialog.open, true);
+  assert.equal(f.$("selected-quote").textContent, "this passage");
+  assert.equal(document.activeElement, f.$("comment"));
 });
 
 test("copy response uses original Markdown, copy code omits fences, and annotations use rendered text", async (t) => {

@@ -193,12 +193,12 @@ test("dashboard renders a separate Teams badge without changing Main status or V
   const sessions = [
     { ...saved, id: "working-team", name: "Ready Main", status: "ready", action: "focus", teamStatus: "working", canVerify: true, modified: +saved.modified },
     { ...saved, id: "blocked-team", name: "Blocked", status: "working", action: "focus", teamStatus: "blocked", modified: +saved.modified },
-    { ...saved, id: "review-team", name: "Review", status: "saved", action: "resume", teamStatus: "review-ready", modified: +saved.modified },
+    { ...saved, id: "review-team", name: "Review the worktree workflow and annotation shortcut without widening the dashboard card", status: "saved", action: "resume", teamStatus: "review-ready", modified: +saved.modified },
     { ...saved, id: "unknown-team", name: "Unknown", status: "saved", action: "resume", teamStatus: "private", modified: +saved.modified },
     { ...saved, id: "no-team", name: "No team", status: "saved", action: "resume", modified: +saved.modified },
   ];
   dom.window.fetch = async () => ({ ok: true, json: async () => ({ sessions }) });
-  dom.window.eval(script);
+  dom.window.eval(`${tooltipScript}\n${script}`);
   await waitFor(() => dom.window.document.querySelectorAll(".card").length === sessions.length);
   const { document } = dom.window;
   const expected = new Map([["working-team", "Teams · Working"], ["blocked-team", "Teams · Blocked"], ["review-team", "Teams · Review ready"]]);
@@ -211,7 +211,9 @@ test("dashboard renders a separate Teams badge without changing Main status or V
     assert.equal(sidebarTitle.querySelectorAll(".team-status").length, badgeText ? 1 : 0);
     if (badgeText) {
       const sidebarBadge = sidebarTitle.querySelector(".team-status");
-      assert.equal(card.querySelector(".team-status").textContent, badgeText);
+      const badge = card.querySelector(".team-status");
+      assert.equal(badge.textContent, badgeText);
+      assert.equal(badge.nextElementSibling, card.querySelector("h3"), "the Teams badge stays in the status row before the title");
       assert.equal(sidebarBadge.textContent, badgeText);
       assert.equal(sidebarButton.getAttribute("aria-describedby"), sidebarBadge.id, "the sidebar button describes its visible Teams badge");
       assert.equal(document.getElementById(sidebarButton.getAttribute("aria-describedby")), sidebarBadge);
@@ -220,6 +222,10 @@ test("dashboard renders a separate Teams badge without changing Main status or V
     }
     assert.ok(card.querySelector(`.pill .dot.${session.status}`), "Main indicator remains driven by Main status");
   }
+  const review = document.querySelector('.card button.open[data-id="review-team"]').closest(".card");
+  const reviewTitle = review.querySelector("h3");
+  reviewTitle.dispatchEvent(new dom.window.MouseEvent("mouseenter"));
+  assert.equal(document.querySelector('[role="tooltip"]').textContent, sessions[2].name, "clipped titles remain readable in full");
   const ready = document.querySelector('.card button.open[data-id="working-team"]').closest(".card");
   assert.equal(ready.querySelector(".pill .dot.ready") !== null, true);
   assert.equal(ready.querySelector(".team-status").textContent, "Teams · Working");
@@ -271,7 +277,10 @@ test("dashboard pet stages follow session status without changing card actions",
     const indicator = card.querySelector(".pill");
     assert.ok(indicator.querySelector(`.dot.${status}`));
     assert.equal(indicator.textContent, "", "the status indicator has no visible label");
-    assert.equal(indicator.nextElementSibling, card.querySelector("h3"), "the dot and title share the heading");
+    const title = card.querySelector("h3");
+    assert.equal(indicator.nextElementSibling, title, "the dot and title share the heading");
+    assert.equal(getComputedStyle(title).whiteSpace, "nowrap");
+    assert.equal(getComputedStyle(title).textOverflow, "ellipsis");
     assert.equal(card.querySelector(".dashboard-host-badge")?.textContent, reaction === "ready" ? "Dashboard host" : undefined);
   }
   assert.match(cardFor("ready").querySelector(".open").getAttribute("aria-label"), /\(Ready to chat\)$/);

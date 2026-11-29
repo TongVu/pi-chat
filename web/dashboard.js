@@ -275,9 +275,12 @@ function cards(cwd, items, namesById) {
   for (const session of items) {
     const card = el("article", "card");
     const heading = el("header", "card-heading");
-    heading.append(pill(session.status, "", Boolean(session.terminalWorking)), el("h3", "", session.name));
+    heading.append(pill(session.status, "", Boolean(session.terminalWorking)));
     const badge = teamBadge(session.teamStatus);
     if (badge) heading.append(badge);
+    const title = el("h3", "", session.name);
+    setTooltip(title, session.name);
+    heading.append(title);
     card.append(heading);
     if (session.dashboardHost) card.append(el("span", "dashboard-host-badge", "Dashboard host"));
     const parent = namesById.get(session.parentId);

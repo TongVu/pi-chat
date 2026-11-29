@@ -240,7 +240,9 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       transcript.focus({ preventScroll: true });
     });
     wrapper.append(button);
-    if (id !== "lead") {
+    if (id === "lead") {
+      wrapper.append(stop);
+    } else {
       const gear = document.createElement("button");
       gear.type = "button";
       gear.className = "secondary team-agent-gear";

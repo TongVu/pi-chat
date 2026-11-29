@@ -615,6 +615,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal($("team-panel").parentElement, window.document.body, "the team sidebar is outside the notes and the conversation");
   assert.equal(composer.readOnly, true);
   assertPreStartRoster(window.document);
+  assert.equal($("team-stop").hidden, true);
   const setupActions = window.document.querySelector(".team-setup-actions");
   assert.ok(setupActions, "the setup footer exists");
   assert.equal($("team-attachments").parentElement, setupActions);
@@ -666,6 +667,14 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal(composer.value, "Unsent main draft");
   assert.equal(composer.readOnly, false);
   assert.equal(window.document.activeElement, composer);
+  const stop = $("team-stop");
+  const mainCard = window.document.querySelector('.team-card[data-role="lead"]');
+  assert.equal(mainCard.nextElementSibling, stop, "Stop team is a separate button in the Main conversation row");
+  assert.equal(stop.hidden, false);
+  assert.equal(stop.getAttribute("aria-label"), "Stop team");
+  assert.equal(stop.title, "Stop team");
+  assert.ok(stop.querySelector('svg[aria-hidden="true"]'));
+  assert.equal(stop.textContent.trim(), "");
   $("team-context-tab").click();
   assert.equal($("team-roster-view").hidden, true);
   assert.equal($("team-context").hidden, false);
@@ -696,6 +705,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   await turn();
   await runPoll();
   await until(() => !$("team-open-result").hidden, "Combined result did not become available");
+  assert.equal(stop.hidden, true, "Stop team is no longer shown when review is complete");
   assert.equal($("team-result").hidden, true, "completion must not interrupt Main chat");
   assert.equal(composer.readOnly, false);
   for (const [id, icon, label] of [["team-open-result", "⁉️", "View team result"], ["team-apply-result", "✅", "Apply team result"]]) {
@@ -844,6 +854,34 @@ test("the composer shows its stop icon while the team is preparing worktrees", a
   assert.equal(team.snapshot().phase, "stopped");
   assert.equal(calls.length, 0);
   assert.match($("team-status").textContent, /Team stopped/);
+});
+
+test("the Main conversation stop icon stops an active team without navigating Main", async (t) => {
+  const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const $ = (id) => window.document.getElementById(id);
+  const { team, calls } = mockTeam();
+  t.after(team.close);
+  const actions = [];
+  let mainFocus = 0;
+  const ui = mountAgentTeam(window, { onViewChange() {}, focusMain() { mainFocus++; }, async api(_path, body) {
+    if (body) actions.push(body.action);
+    if (body?.action === "stop") team.close();
+    return team.snapshot();
+  } });
+  team.start("Build the status screen");
+  await until(() => calls.length === 1);
+  await ui.refresh();
+  $("team-view-toggle").click();
+  window.document.querySelector('.team-card[data-role="po"]').click();
+  assert.equal($("team-conversation").hidden, false);
+  const before = mainFocus;
+  $("team-stop").click();
+  await until(() => $("team-stop").hidden);
+  assert.deepEqual(actions, ["stop"]);
+  assert.equal(team.snapshot().phase, "stopped");
+  assert.equal(mainFocus, before, "stopping is independent from the Main conversation button");
 });
 
 test("invalid team attachments fail before preparation and large text uses a private local path", async (t) => {

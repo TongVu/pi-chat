@@ -85,12 +85,14 @@
 #team-setup-status:empty, #team-status:empty { display: none; }
 button.team-icon:not([hidden]) { display: grid; place-items: center; flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; }
 button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb, var(--panel), var(--border) 45%); }
-#team-stop { margin-top: 8px; }
 #team-roles:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 #team-roles .team-agent-wrap:not(.team-lead-wrap) { min-height: 144px; }
 #team-roles .team-card:not([hidden]) { display: grid; justify-items: center; align-content: start; gap: 4px; min-width: 0; padding: 12px 8px; text-align: center; background: var(--panel); font-size: 12px; line-height: 1.25; overflow-wrap: anywhere; }
 #team-roles .team-lead-wrap { grid-column: 1 / -1; }
-#team-roles .team-lead-wrap .team-card { display: flex; justify-content: flex-start; align-items: center; gap: 8px; }
+#team-roles .team-lead-wrap .team-card { display: flex; justify-content: flex-start; align-items: center; gap: 8px; text-align: start; }
+.team-lead-wrap:has(#team-stop:not([hidden])) .team-card:not([hidden]) { padding-inline-end: 54px; }
+#team-stop { position: absolute; inset-inline-end: 6px; top: 50%; translate: 0 -50%; color: var(--team-stop, #ffb4a6); background: var(--panel); border-color: currentColor; }
+#team-stop:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 #team-roles .team-card:disabled { opacity: 1; }
 #team-roles .team-card:not(:disabled):hover, #team-roles .team-card[aria-current="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--panel), var(--accent) 10%); }
 .team-card-state { color: var(--muted); font-size: 11px; }
@@ -181,8 +183,6 @@ button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb,
 .team-composer-hint { color: var(--muted); font-size: 11px; }
 #team-resume { display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border-radius: 50%; }
 #team-resume:disabled { opacity: .55; }
-#team-stop:not([hidden]) { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; margin-top: 12px; padding: 6px 12px; border-radius: 999px; color: var(--muted); font-size: 12px; }
-#team-stop:not([hidden]):hover { color: var(--text); border-color: var(--team-warning, #e0ad70); }
 @media (max-width: 600px) {
   #team-direction { padding-inline: 10px; }
   .team-composer-hint { font-size: 10px; }
@@ -196,6 +196,6 @@ button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb,
   .team-setup-hint { font-size: 11px; }
 }
 @media (prefers-color-scheme: light) {
-  .chat-page { --team-warning: #8a4b17; }
+  .chat-page { --team-warning: #8a4b17; --team-stop: #a12d20; }
   #team-setup-status.error { --attachment-error: #a12d20; }
 }

@@ -1,10 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, realpath, rm, writeFile, readFile, readdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdtemp, mkdir, realpath, rename, rm, stat, symlink, writeFile, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { startDashboard } from "../src/dashboard.ts";
+
+const darwinReader = new URL("../src/native/dashboard-git-read-darwin", import.meta.url);
+const hasDarwinReader = process.platform === "darwin" && await access(darwinReader, constants.X_OK).then(() => true, () => false);
+const canReadLive = process.platform === "linux" || hasDarwinReader;
 
 async function run(cwd, ...args) {
   return new Promise((resolve, reject) => {
@@ -167,16 +173,20 @@ test("scoped nested chat project resolves consistently for repo, history, diff, 
   const localFile = local.body.files.find(file => file.path === "file.txt");
   assert.ok(localFile);
   const localDiff = await request("worktree-diff", { worktree: canonicalRepo, view: local.body.view, file: localFile.id });
-  assert.equal(localDiff.body.state, process.platform === "linux" ? "ready" : "metadata-only");
+  assert.equal(localDiff.body.state, canReadLive ? "ready" : "metadata-only");
+  const localSelection = { worktree: canonicalRepo, view: local.body.view, file: localFile.id };
+  assert.deepEqual((await request("worktree-contents", localSelection)).body, canReadLive ? { state: "ready", text: "nested project local change\n" } : { state: "metadata-only" });
   assert.equal((await request("worktree-status", { worktree: canonicalRepo }, nested, false)).status, 400, "nested cwd without scope must not reach the parent repository registry");
-  assert.equal((await request("worktree-diff", { worktree: canonicalRepo, view: local.body.view, file: localFile.id }, nested, false)).status, 400, "a valid scoped selection cannot be reused without its scope");
+  assert.equal((await request("worktree-diff", localSelection, nested, false)).status, 400, "a valid scoped selection cannot be reused without its scope");
+  assert.equal((await request("worktree-contents", localSelection, nested, false)).status, 400);
   scopeIsCurrent = false;
   const stale = await request("history", { snapshot: repoView.body.snapshot, view: repoView.body.defaultView });
   assert.equal(stale.status, 410, "a previously valid chat scope cannot continue reading history");
   assert.match(stale.body.error, /Reopen the dashboard from the active chat/);
   assert.equal((await request("worktrees")).status, 410, "a stale scope cannot fall back to project-only worktree access");
   assert.equal((await request("worktree-status", { worktree: canonicalRepo })).status, 410, "stale nested scope cannot request local status");
-  assert.equal((await request("worktree-diff", { worktree: canonicalRepo, view: local.body.view, file: localFile.id })).status, 410, "stale nested scope cannot request a previously authorized local patch");
+  assert.equal((await request("worktree-diff", localSelection)).status, 410, "stale nested scope cannot request a previously authorized local patch");
+  assert.equal((await request("worktree-contents", localSelection)).status, 410);
   assert.equal((await request("repo", {}, nested, false)).body.state, "not-repo", "unscoped project access does not gain nested-path normalization");
 });
 
@@ -237,21 +247,32 @@ test("registered worktree local changes are selected by category and scoped to t
   await run(linked, "config", "filter.sentinel.process", `sh -c 'echo process >> ${sentinel}; exit 1'`);
   assert.equal((await call("worktree-status", { worktree: linked })).status, 400, "a configured process filter fails closed before status can execute it");
   const listedBoth = status.body.files.find(file => file.path === "both.txt" && file.kind === "staged");
-  assert.equal((await call("worktree-diff", { worktree: linked, view: status.body.view, file: listedBoth.id })).status, 400, "patch revalidation also refuses configured process filters");
+  const listedSelection = { worktree: linked, view: status.body.view, file: listedBoth.id };
+  assert.equal((await call("worktree-diff", listedSelection)).status, 400, "patch revalidation also refuses configured process filters");
+  assert.equal((await call("worktree-contents", listedSelection)).status, 400, "contents revalidation refuses configured process filters");
   await assert.rejects(readFile(sentinel), { code: "ENOENT" }, "neither status path may run repository-configured process filters");
   await run(linked, "config", "--unset", "filter.sentinel.process");
   assert.deepEqual(status.body.files.filter(file => file.path === "both.txt").map(file => file.kind).sort(), ["staged", "unstaged"]);
   assert.equal(status.body.files.find(file => file.path === "new.txt").kind, "untracked");
-  const livePatchState = process.platform === "linux" ? "ready" : "metadata-only";
+  const livePatchState = canReadLive ? "ready" : "metadata-only";
   for (const [path, kind, expected] of [["both.txt", "staged", "staged"], ["both.txt", "unstaged", "working"], ["new.txt", "untracked", "new file"]]) {
     const file = status.body.files.find(item => item.path === path && item.kind === kind);
-    const diff = await call("worktree-diff", { worktree: linked, view: status.body.view, file: file.id });
+    assert.equal(file.canRequestContents, true);
+    const args = { worktree: linked, view: status.body.view, file: file.id };
+    const diff = await call("worktree-diff", args);
+    assert.equal(diff.status, 200);
     assert.equal(diff.body.state, kind === "staged" ? "ready" : livePatchState);
-    if (diff.body.state === "ready") assert.match(diff.body.patch, new RegExp(expected));
+    if (diff.body.state === "ready") assert.match(diff.body.patch, new RegExp(`^\\+${expected}$`, "m"));
+    const contents = await call("worktree-contents", { ...args, path: "../Other", kind: kind === "staged" ? "unstaged" : "staged" });
+    assert.equal(contents.status, 200);
+    assert.deepEqual(contents.body, kind === "staged" || canReadLive ? { state: "ready", text: `${expected}\n` } : { state: "metadata-only" });
+    assert.equal((await call("worktree-contents", { ...args, file: path })).status, 400, "a literal filename cannot substitute for the file token");
   }
   const nulFile = status.body.files.find(file => file.path === "nul-containing.txt");
-  const nulPatch = await call("worktree-diff", { worktree: linked, view: status.body.view, file: nulFile.id });
-  assert.equal(nulPatch.body.state, process.platform === "linux" ? "binary" : "metadata-only", "NUL-containing valid UTF-8 is still binary data (or metadata-only on unsupported platforms)");
+  for (const action of ["worktree-diff", "worktree-contents"]) {
+    const nulResult = await call(action, { worktree: linked, view: status.body.view, file: nulFile.id });
+    assert.deepEqual(nulResult.body, { state: canReadLive ? "binary" : "metadata-only" });
+  }
   await assert.rejects(readFile(sentinel), { code: "ENOENT" }, "patch validation status must also suppress repository-configured clean filters");
   await run(linked, "config", "--remove-section", "filter.sentinel");
   await rm(join(linked, "transition.txt")); await mkdir(join(linked, "transition.txt"));
@@ -264,13 +285,20 @@ test("registered worktree local changes are selected by category and scoped to t
     assert.equal(transitionPatch.body.state, "ready");
     assert.match(transitionPatch.body.patch, new RegExp(path.endsWith("child.txt") ? "new transition child" : "old transition file"));
     assert.doesNotMatch(transitionPatch.body.patch, new RegExp(path.endsWith("child.txt") ? "old transition file" : "new transition child"), "one staged selection must not include its transition sibling");
+    const contents = await call("worktree-contents", { worktree: linked, view: transitionView.body.view, file: file.id });
+    assert.deepEqual(contents.body, path.endsWith("child.txt") ? { state: "ready", text: "new transition child\n" } : { state: "metadata-only" });
   }
   await run(linked, "reset", "--hard", "HEAD"); await rm(join(linked, "new.txt")); await rm(join(linked, "nul-containing.txt"));
   await rm(join(linked, "both.txt"));
   const deletionView = await call("worktree-status", { worktree: linked });
   const deletion = deletionView.body.files.find(file => file.path === "both.txt" && file.kind === "unstaged");
-  const deletionPatch = await call("worktree-diff", { worktree: linked, view: deletionView.body.view, file: deletion.id });
+  const deletionSelection = { worktree: linked, view: deletionView.body.view, file: deletion.id };
+  const deletionPatch = await call("worktree-diff", deletionSelection);
   assert.equal(deletionPatch.body.state, "ready"); assert.match(deletionPatch.body.patch, /^-base$/m);
+  assert.equal(deletion.canRequestContents, false);
+  assert.deepEqual((await call("worktree-contents", deletionSelection)).body, { state: "metadata-only" });
+  const oldUnstaged = status.body.files.find(item => item.path === "both.txt" && item.kind === "unstaged");
+  assert.deepEqual((await call("worktree-contents", { worktree: linked, view: status.body.view, file: oldUnstaged.id })).body, { state: "metadata-only" }, "a fresh deletion cannot reuse an older modified selection");
   await writeFile(join(linked, "no-final-newline.txt"), "tail");
   const newlineView = await call("worktree-status", { worktree: linked });
   const noNewline = newlineView.body.files.find(file => file.path === "no-final-newline.txt");
@@ -281,6 +309,146 @@ test("registered worktree local changes are selected by category and scoped to t
   const clean = await call("worktree-status", { worktree: linked });
   assert.deepEqual(clean.body.files, []);
   assert.equal((await call("worktree-diff", { worktree: linked, view: status.body.view, file: status.body.files[0].id })).status, 400, "removed changes cannot be read using a stale selection");
+});
+
+test("worktree contents are exact, bounded and tied to the selected worktree inode", async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "pi-dashboard-contents-")));
+  const project = join(base, "Project"); const linkedParent = join(base, "Worktrees");
+  const linked = join(linkedParent, "Detached Linked");
+  await mkdir(project); await mkdir(linkedParent);
+  await run(project, "init", "-b", "main");
+  const literalPath = process.platform === "win32" ? "odd [path].txt" : "0:odd [path]\\name.txt";
+  await writeFile(join(project, literalPath), "exact base\n");
+  await run(project, "add", "--", `:(literal)${literalPath}`);
+  await run(project, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "Initial fixture");
+  await run(project, "worktree", "add", "--detach", linked);
+  const outside = join(base, "outside.txt"); await writeFile(outside, "must never be shown\n");
+  const literalText = "<b>indexed literal</b>\t\r\nlast line without newline";
+  const limitText = "#\n".repeat(4_000);
+  await writeFile(join(linked, literalPath), literalText);
+  await writeFile(join(linked, "empty.txt"), "");
+  await writeFile(join(linked, "edge-lines.txt"), limitText);
+  await writeFile(join(linked, "too-many-lines.txt"), "#\n".repeat(4_001));
+  await writeFile(join(linked, "edge-bytes.txt"), "z".repeat(256 * 1024));
+  await writeFile(join(linked, "too-many-bytes.txt"), "z".repeat(256 * 1024 + 1));
+  await writeFile(join(linked, "invalid.txt"), Buffer.from([0xc3, 0x28]));
+  if (process.platform !== "win32") await symlink(outside, join(linked, "indexed-link.txt"));
+  await run(linked, "add", "--all");
+  await writeFile(join(linked, literalPath), "working on the literal path\n");
+  if (process.platform !== "win32") await symlink(outside, join(linked, "working-link.txt"));
+  const dashboard = await startDashboard({ project, list: async () => [], presenceDir: join(base, "live"), ownerDir: join(base, "owners"), bookmarkDir: join(base, "bookmarks") });
+  t.after(async () => { await dashboard.close(); await rm(base, { recursive: true, force: true }); });
+  const url = new URL(dashboard.url); const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const call = async (action, args = {}) => {
+    const response = await fetch(url.origin + "/api/dashboard/git", { method: "POST", headers, body: JSON.stringify({ action, cwd: project, worktree: linked, ...args }) });
+    return { status: response.status, body: await response.json() };
+  };
+  const selection = async () => {
+    const { status, body } = await call("worktree-status");
+    assert.equal(status, 200, JSON.stringify(body));
+    return (path, kind = "staged") => {
+      const file = body.files.find(file => file.path === path && file.kind === kind);
+      assert.ok(file, `${kind}: ${path}`);
+      return { view: body.view, file: file.id };
+    };
+  };
+  const select = await selection();
+  const contents = async (...args) => {
+    const { status, body } = await call("worktree-contents", select(...args));
+    assert.equal(status, 200, JSON.stringify(body));
+    return body;
+  };
+  assert.deepEqual(await contents(literalPath), { state: "ready", text: literalText });
+  assert.deepEqual(await contents(literalPath, "unstaged"), canReadLive ? { state: "ready", text: "working on the literal path\n" } : { state: "metadata-only" });
+  if (canReadLive) {
+    const { body } = await call("worktree-diff", select(literalPath, "unstaged"));
+    assert.equal(body.state, "ready");
+    assert.match(body.patch, /^-<b>indexed literal<\/b>/m);
+    assert.match(body.patch, /^\+working on the literal path$/m);
+  }
+  assert.deepEqual(await contents("empty.txt"), { state: "ready", text: "" });
+  assert.deepEqual(await contents("edge-lines.txt"), { state: "ready", text: limitText });
+  assert.deepEqual((await call("worktree-diff", select("edge-lines.txt"))).body, { state: "too-large" }, "patch overhead must not hide eligible complete text");
+  const edgeBytes = await contents("edge-bytes.txt");
+  assert.equal(edgeBytes.state, "ready"); assert.equal(edgeBytes.text.length, 256 * 1024);
+  assert.deepEqual(await contents("invalid.txt"), { state: "binary" });
+  for (const name of ["too-many-lines.txt", "too-many-bytes.txt"]) assert.deepEqual(await contents(name), { state: "too-large" });
+  if (process.platform !== "win32") {
+    assert.deepEqual(await contents("indexed-link.txt"), { state: "metadata-only" });
+    assert.deepEqual(await contents("working-link.txt", "untracked"), { state: "metadata-only" });
+  }
+  await rm(join(linked, literalPath));
+  assert.deepEqual(await contents(literalPath), { state: "ready", text: literalText }, "staged content does not depend on a live file");
+  assert.deepEqual(await contents(literalPath, "unstaged"), { state: "metadata-only" });
+  const oldGitFile = await readFile(join(linked, ".git"));
+  const moved = join(base, "Moved Linked");
+  await rename(linked, moved);
+  await mkdir(linked);
+  // Keep the administrative directory/registry intact; only replace the worktree inode.
+  await writeFile(join(linked, ".git"), oldGitFile);
+  await writeFile(join(linked, literalPath), "replacement checkout text\n");
+  const stale = await call("worktree-contents", select(literalPath, "unstaged"));
+  assert.equal(stale.status, 400);
+  assert.match(stale.body.error, /selection expired/);
+
+  if (process.platform !== "win32") {
+    await rm(linked, { recursive: true });
+    await rename(moved, linked);
+    for (const [entry, destination, redirectedRoot] of [
+      [linked, moved, moved],
+      [linkedParent, join(base, "Moved Parent"), join(base, "Moved Parent", "Detached Linked")],
+    ]) {
+      await rename(entry, destination);
+      await symlink(destination, entry, "dir");
+      assert.equal(await realpath(linked), redirectedRoot);
+      const listing = await call("worktrees");
+      assert.ok(listing.body.worktrees.some(item => item.path === linked), "Git still lists the original registered pathname");
+      const token = select(literalPath);
+      for (const action of ["worktree-status", "worktree-diff", "worktree-contents"]) {
+        const result = await call(action, action === "worktree-status" ? {} : token);
+        assert.equal(result.status, 400, `${entry}: ${action} must not authorize the redirected path`);
+        assert.match(result.body.error, /registered worktree is unavailable or has changed/);
+        assert.equal(Object.keys(result.body).join(","), "error", "no metadata or text from the redirected checkout is returned");
+      }
+      await rm(entry); await rename(destination, entry);
+    }
+    const restored = await selection();
+    assert.deepEqual((await call("worktree-contents", restored(literalPath))).body, { state: "ready", text: literalText }, "a canonical registered checkout still works");
+  }
+});
+
+test("Darwin helper rejects a parent redirect or moved root before reading a descriptor", { skip: !hasDarwinReader }, async (t) => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "pi-dashboard-native-race-")));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const raceReader = join(base, "race-reader");
+  const raceSource = fileURLToPath(new URL("./fixtures/dashboard-git-read-darwin-race.c", import.meta.url));
+  const compile = spawnSync("/usr/bin/xcrun", ["--sdk", "macosx", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", raceSource, "-o", raceReader], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(compile.status, 0, compile.error?.message ?? compile.stderr);
+  const fixture = async (name) => {
+    const root = join(base, name); const nested = join(root, "nested");
+    await mkdir(nested, { recursive: true });
+    await writeFile(join(nested, "target.txt"), name);
+    const identity = await stat(root, { bigint: true });
+    return { root, nested, args: [root, "nested/target.txt", String(identity.dev), String(identity.ino)] };
+  };
+  const call = (bin, args, env = {}) => spawnSync(bin, args, { encoding: "utf8", timeout: 5000, cwd: "/", env });
+  const inside = await fixture("inside"); const outside = await fixture("outside");
+  const normal = call(fileURLToPath(darwinReader), inside.args);
+  assert.equal(normal.status, 0, normal.error?.message ?? normal.stderr);
+  assert.equal(normal.stdout, "inside");
+  // A replacement directory must not be accepted even if it looks ordinary.
+  const wrongIdentity = call(fileURLToPath(darwinReader), [outside.root, ...inside.args.slice(1)]);
+  assert.equal(wrongIdentity.status, 2); assert.equal(wrongIdentity.stdout, "");
+  for (const [name, when, moveRoot] of [["before-parent", "before", false], ["after-parent", "after", false], ["after-root", "after", true]]) {
+    const item = await fixture(name);
+    const result = call(raceReader, item.args, {
+      PI_TEST_WHEN: when, PI_TEST_FROM: moveRoot ? item.root : item.nested,
+      PI_TEST_MOVED: join(base, `${name}-moved`), PI_TEST_REDIRECT: moveRoot ? outside.root : outside.nested,
+    });
+    assert.equal(result.status, 2, `${name}: read called (91), fixture swap failed (90), or unexpected helper error: ${result.error ?? result.stderr}`);
+    assert.equal(result.stdout, "", `${name}: no outside or moved-file bytes may be published`);
+    assert.equal(await realpath(moveRoot ? item.root : item.nested), moveRoot ? outside.root : outside.nested, "the test exercised the intended directory swap");
+  }
 });
 
 test("Dashboard Git graph does not fetch a missing blob in a partial clone", async (t) => {

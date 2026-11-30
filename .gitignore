@@ -1,3 +1,5 @@
 node_modules/
 .DS_Store
 .reload-test-*/
+/src/native/.build-*/
+/src/native/dashboard-git-read-darwin

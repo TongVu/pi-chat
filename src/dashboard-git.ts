@@ -1,8 +1,9 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const MAX_OUTPUT = 2 * 1024 * 1024;
 const MAX_PATCH = 256 * 1024;
@@ -15,7 +16,9 @@ const MAX_VIEWS = 8;
 const SNAPSHOT_TTL = 10 * 60_000;
 type Branch = { key: string; name: string; kind: "local" | "remote"; ref: string; tip: string };
 type LocalFile = { path: string; kind: "staged" | "unstaged" | "untracked"; status: string };
-type LocalView = { cwd: string; scopeKey?: string; root: string; gitDir: string; commonDir: string; gitDev: number; gitIno: number; expires: number; files: Map<string, LocalFile> };
+type RootIdentity = { dev: bigint; ino: bigint };
+type LocalView = { cwd: string; scopeKey?: string; root: string; rootIdentity: RootIdentity; gitDir: string; commonDir: string; gitDev: number; gitIno: number; expires: number; files: Map<string, LocalFile> };
+type FileBytes = Buffer | { state: "metadata-only" | "too-large" };
 type Snapshot = {
   cwd: string; root: string; gitDir: string; defaultView?: string; gitDev: number; gitIno: number; expires: number;
   branches: Map<string, Branch>; views: Map<string, string>; commits: Map<string, Set<string>>;
@@ -68,6 +71,92 @@ function nulUtf8(buffer: Buffer): string[] {
   });
 }
 const isUtf8 = (buffer: Buffer) => Buffer.from(buffer.toString("utf8"), "utf8").equals(buffer);
+const outputLimited = (error: unknown) => error instanceof Error && error.message.includes("output limit");
+const sameIdentity = (a: RootIdentity, b: RootIdentity) => a.dev === b.dev && a.ino === b.ino;
+const conflict = /^(?:DD|AU|UD|UA|DU|AA|UU)$/;
+function canRequestContents(kind: LocalFile["kind"], status: string) {
+  return kind === "untracked" ? status === "??" : !conflict.test(status) && /^[AMT]$/.test(status[kind === "staged" ? 0 : 1]);
+}
+function splitLines(buffer: Buffer) {
+  if (!buffer.length) return [];
+  const lines = text(buffer).split("\n");
+  if (buffer[buffer.length - 1] === 10) lines.pop();
+  return lines;
+}
+function contentsResult(data: FileBytes) {
+  if (!Buffer.isBuffer(data)) return data;
+  if (data.length > MAX_PATCH) return { state: "too-large" };
+  if (data.includes(0) || !isUtf8(data)) return { state: "binary" };
+  if (splitLines(data).length > MAX_PATCH_LINES) return { state: "too-large" };
+  return { state: "ready", text: text(data) };
+}
+async function readIndexContents(root: string, gitDir: string, path: string): Promise<FileBytes> {
+  const read = (args: string[], limit: number) => git(root, [`--git-dir=${gitDir}`, `--work-tree=${root}`, ...args], limit);
+  try {
+    const entries = nulUtf8(await read(["ls-files", "--stage", "-z", "--", `:(literal)${path}`], 32 * 1024));
+    // Even literal pathspecs can select descendants. A tab in the filename is
+    // literal; only the first tab separates the fixed index header from the path.
+    const exact = entries.filter(entry => entry.slice(entry.indexOf("\t") + 1) === path && entry.includes("\t"));
+    if (exact.length !== 1) return { state: "metadata-only" };
+    const oid = /^100(?:644|755) ([0-9a-f]{40}|[0-9a-f]{64}) 0$/.exec(exact[0].slice(0, exact[0].indexOf("\t")))?.[1];
+    if (!oid || text(await read(["cat-file", "-t", oid], 128)) !== "blob\n") return { state: "metadata-only" };
+    return await read(["cat-file", "blob", oid], MAX_PATCH);
+  } catch (error) { return { state: outputLimited(error) ? "too-large" : "metadata-only" }; }
+}
+const darwinReader = fileURLToPath(new URL("./native/dashboard-git-read-darwin", import.meta.url));
+function readDarwinFile(root: string, path: string, identity: RootIdentity): Promise<FileBytes> {
+  if (activeProcesses >= 4) return Promise.reject(new Error("Git is busy; try again shortly."));
+  activeProcesses++;
+  return new Promise((complete) => {
+    // Fixed executable under the trusted extension directory, never PATH or
+    // the inspected checkout. No repo cwd, inherited loader environment, or shell.
+    execFile(darwinReader, [root, path, String(identity.dev), String(identity.ino)], {
+      cwd: "/", env: {}, encoding: "buffer", maxBuffer: MAX_PATCH, timeout: 4000, killSignal: "SIGKILL",
+    }, (error, data) => {
+      activeProcesses--;
+      complete(error ? { state: error.code === 3 ? "too-large" : "metadata-only" } : data);
+    });
+  });
+}
+async function readLiveFile(root: string, path: string, identity: RootIdentity): Promise<FileBytes> {
+  const parts = path.split("/");
+  if (parts.some(part => !part || part === "." || part === "..")) return { state: "metadata-only" };
+  if (process.platform === "darwin") return readDarwinFile(root, path, identity);
+  if (process.platform !== "linux") return { state: "metadata-only" };
+  try {
+    const absolute = resolve(root, path);
+    const target = await realpath(absolute);
+    const contained = (candidate: string) => {
+      const rel = relative(root, candidate);
+      return !!rel && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+    };
+    if (target !== absolute || !contained(target)) return { state: "metadata-only" };
+    let cursor = root;
+    for (const part of parts) {
+      cursor = resolve(cursor, part);
+      if ((await lstat(cursor)).isSymbolicLink()) return { state: "metadata-only" };
+    }
+    // Keep Linux's procfs descriptor proof. O_NONBLOCK handles a raced FIFO;
+    // path checks alone do not authorize reading from an opened file.
+    const handle = await open(absolute, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    try {
+      const openedPath = await realpath(`/proc/self/fd/${handle.fd}`);
+      if (openedPath !== target || !contained(openedPath) || !sameIdentity(await lstat(root, { bigint: true }), identity)) return { state: "metadata-only" };
+      const info = await handle.stat();
+      if (!info.isFile()) return { state: "metadata-only" };
+      if (info.size > MAX_PATCH) return { state: "too-large" };
+      const chunks: Buffer[] = []; let size = 0;
+      const chunk = Buffer.alloc(16 * 1024);
+      while (true) {
+        const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, MAX_PATCH + 1 - size), null);
+        if (!bytesRead) return Buffer.concat(chunks, size);
+        size += bytesRead;
+        if (size > MAX_PATCH) return { state: "too-large" };
+        chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
+      }
+    } finally { await handle.close(); }
+  } catch { return { state: "metadata-only" }; }
+}
 async function cleanFilterOverrides(root: string): Promise<string[]> {
   // Read the complete local config in a bounded, NUL-delimited form. Any read/parse/limit failure
   // fails closed; silently proceeding could execute a repository-defined clean filter in status.
@@ -202,7 +291,7 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
           defaultBranch: chatBranch?.key ?? current?.key ?? null };
       } catch { return { state: "not-repo" }; }
     }
-    if (body.action === "worktree-status" || body.action === "worktree-diff") {
+    if (body.action === "worktree-status" || body.action === "worktree-diff" || body.action === "worktree-contents") {
       // Match the Worktrees-list boundary after scoped nested-cwd normalization. In particular, an
       // allowlisted nested cwd without its live chat scope must not use the parent repository's registry.
       const registryRoot = gitPath(await git(cwd, ["rev-parse", "--show-toplevel"]));
@@ -212,15 +301,29 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
         .map(record => record.split("\0"));
       const registered = records.find(fields => fields[0] === `worktree ${body.worktree}`);
       if (!registered || typeof body.worktree !== "string") throw new Error("Choose a currently registered worktree.");
-      let root: string, gitDir: string, commonDir: string, gitInfo;
+      // The registry pathname itself is the authorization boundary. Resolving it
+      // into a different root would authorize a symlink's destination, even for a
+      // fresh view, if that destination reuses the linked checkout's .git file.
+      const root = process.platform === "win32" ? resolve(body.worktree) : body.worktree;
+      const inspectRoot = async () => {
+        const info = await lstat(root, { bigint: true });
+        if (!info.isDirectory() || await realpath(root) !== root) throw new Error();
+        return info;
+      };
+      let rootIdentity: RootIdentity, gitDir: string, commonDir: string, gitInfo;
       try {
-        root = gitPath(await git(body.worktree, ["rev-parse", "--show-toplevel"]));
-        gitDir = gitPath(await git(body.worktree, ["rev-parse", "--absolute-git-dir"]));
-        commonDir = await realpath(resolve(body.worktree, text(await git(body.worktree, ["rev-parse", "--git-common-dir"])).trim()));
+        const initialRoot = await inspectRoot();
+        if (root !== gitPath(await git(root, ["rev-parse", "--show-toplevel"]))) throw new Error();
+        gitDir = gitPath(await git(root, ["rev-parse", "--absolute-git-dir"]));
+        commonDir = await realpath(resolve(root, text(await git(root, ["rev-parse", "--git-common-dir"])).trim()));
         gitInfo = await stat(gitDir);
-        if (root !== await realpath(body.worktree) || commonDir !== await realpath(resolve(cwd, text(await git(cwd, ["rev-parse", "--git-common-dir"])).trim()))) throw new Error();
+        if (commonDir !== await realpath(resolve(cwd, text(await git(cwd, ["rev-parse", "--git-common-dir"])).trim()))) throw new Error();
+        if (!sameIdentity(initialRoot, await inspectRoot())) throw new Error();
+        rootIdentity = { dev: initialRoot.dev, ino: initialRoot.ino };
       } catch { throw new Error("This registered worktree is unavailable or has changed."); }
+      const rootStillCurrent = () => inspectRoot().then(info => sameIdentity(rootIdentity, info), () => false);
       const cleanOverrides = await cleanFilterOverrides(root);
+      if (!await rootStillCurrent()) throw new Error("This registered worktree has changed.");
       if (body.action === "worktree-status") {
         const raw = await git(root, [...cleanOverrides, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], 512 * 1024);
         const fields = nulUtf8(raw); const files: any[] = []; const selections = new Map<string, LocalFile>();
@@ -233,22 +336,31 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
           for (const kind of kinds) {
             if (files.length >= MAX_FILES) { limited = true; break; }
             const id = token(); const item = { path, kind, status: xy };
-            selections.set(id, item); files.push({ id, path, kind, status: xy });
+            selections.set(id, item); files.push({ id, path, kind, status: xy, canRequestContents: canRequestContents(kind, xy) });
           }
         }
+        if (!await rootStillCurrent()) throw new Error("This registered worktree has changed.");
         const id = token(24);
-        localViews.set(id, { cwd, scopeKey: chat?.key, root, gitDir, commonDir, gitDev: gitInfo.dev, gitIno: gitInfo.ino, expires: Date.now() + SNAPSHOT_TTL, files: selections });
+        localViews.set(id, { cwd, scopeKey: chat?.key, root, rootIdentity, gitDir, commonDir, gitDev: gitInfo.dev, gitIno: gitInfo.ino, expires: Date.now() + SNAPSHOT_TTL, files: selections });
         while (localViews.size > MAX_SNAPSHOTS) localViews.delete(localViews.keys().next().value!);
         for (const [key, value] of localViews) if (value.expires < Date.now()) localViews.delete(key);
         return { state: "ready", view: id, files, limited };
       }
       const view = typeof body.view === "string" ? localViews.get(body.view) : undefined;
       const file = view?.files.get(body.file);
-      if (!view || view.cwd !== cwd || view.scopeKey !== chat?.key || view.root !== root || view.gitDir !== gitDir || view.commonDir !== commonDir || view.gitDev !== gitInfo.dev || view.gitIno !== gitInfo.ino || view.expires < Date.now() || !file) throw new Error("Worktree file selection expired; select the worktree again.");
+      if (!view || view.cwd !== cwd || view.scopeKey !== chat?.key || view.root !== root || !sameIdentity(view.rootIdentity, rootIdentity) || view.gitDir !== gitDir || view.commonDir !== commonDir || view.gitDev !== gitInfo.dev || view.gitIno !== gitInfo.ino || view.expires < Date.now() || !file) throw new Error("Worktree file selection expired; select the worktree again.");
       const freshStatus = await git(root, [...cleanOverrides, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], 512 * 1024);
+      if (!await rootStillCurrent()) throw new Error("This registered worktree has changed.");
       const values = nulUtf8(freshStatus);
-      const matching = values.find(entry => entry.length >= 4 && entry.slice(3) === file.path);
-      if (!matching || !(file.kind === "untracked" ? matching.slice(0, 2) === "??" : file.kind === "staged" ? matching[0] !== " " && matching.slice(0, 2) !== "??" : matching[1] !== " " && matching.slice(0, 2) !== "??")) throw new Error("This file no longer has the selected change category.");
+      const matching = values.find(entry => entry.length >= 4 && entry.slice(3) === file.path &&
+        (file.kind === "untracked" ? entry.startsWith("??") : !entry.startsWith("??") && entry[file.kind === "staged" ? 0 : 1] !== " "));
+      if (!matching) throw new Error("This file no longer has the selected change category.");
+      if (body.action === "worktree-contents") {
+        if (!canRequestContents(file.kind, file.status) || !canRequestContents(file.kind, matching.slice(0, 2))) return { state: "metadata-only" };
+        const data = file.kind === "staged" ? await readIndexContents(root, view.gitDir, file.path) : await readLiveFile(root, file.path, view.rootIdentity);
+        if (!await rootStillCurrent()) return { state: "metadata-only" };
+        return contentsResult(data);
+      }
       try {
         let patch: Buffer;
         if (file.kind === "staged") {
@@ -256,7 +368,7 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
           const stagedStatus = file.status[0];
           if (!/^[ADMT]$/.test(stagedStatus)) return { state: "metadata-only" };
           const filters = [`--diff-filter=${stagedStatus}`];
-          const selected = nulUtf8(await git(root, ["diff", "--cached", ...filters, "--name-only", "-z", "--no-renames", "--", pathspec], 32 * 1024));
+          const selected = nulUtf8(await git(root, ["diff", "--cached", ...filters, "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "--", pathspec], 32 * 1024));
           // Literal pathspecs can still cover descendants in file↔directory transitions.
           if (selected.length !== 1 || selected[0] !== file.path) return { state: "metadata-only" };
           patch = await git(root, ["diff", "--cached", ...filters, "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--", pathspec], MAX_PATCH + 1);
@@ -264,63 +376,33 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
           if (sections.length !== 1) return { state: "metadata-only" };
         } else {
           // A tracked deletion has no live file to open; represent its working side as empty.
-          let data: Buffer;
-          if (matching[1] === "D") data = Buffer.alloc(0);
-          else {
-            const absolute = resolve(root, file.path);
-            const target = await realpath(absolute);
-            const rel = relative(root, target);
-            if (target !== absolute || !rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return { state: "metadata-only" };
-            // Reject every symlink component; O_NONBLOCK prevents a FIFO race from hanging open().
-            let cursor = root;
-            for (const part of file.path.split(/[\\/]/)) {
-              if (!part || part === "." || part === "..") return { state: "metadata-only" };
-              cursor = resolve(cursor, part);
-              const component = await lstat(cursor);
-              if (component.isSymbolicLink()) return { state: "metadata-only" };
-            }
-            // This implementation requires Linux procfs descriptor resolution. Other platforms return
-            // metadata-only rather than assuming /dev/fd (or path checks) provide equivalent safety.
-            if (process.platform !== "linux") return { state: "metadata-only" };
-            const handle = await open(absolute, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
-            try {
-              // Resolve the opened descriptor before reading: if a parent was swapped to a symlink
-              // between lstat and open, fail closed rather than read the redirected target.
-              let openedPath: string;
-              try { openedPath = await realpath(`/proc/self/fd/${handle.fd}`); }
-              catch { return { state: "metadata-only" }; }
-              const openedRelative = relative(root, openedPath);
-              if (openedPath !== target || !openedRelative || openedRelative === ".." || openedRelative.startsWith(`..${sep}`) || isAbsolute(openedRelative)) return { state: "metadata-only" };
-              const info = await handle.stat(); if (!info.isFile() || info.size > MAX_PATCH) return { state: "too-large" };
-              const chunks: Buffer[] = []; let size = 0; const chunk = Buffer.alloc(16 * 1024);
-              while (true) { const { bytesRead } = await handle.read(chunk, 0, chunk.length, null); if (!bytesRead) break; size += bytesRead; if (size > MAX_PATCH) return { state: "too-large" }; chunks.push(Buffer.from(chunk.subarray(0, bytesRead))); }
-              data = Buffer.concat(chunks, size);
-            } finally { await handle.close(); }
-          }
+          const data = matching[1] === "D" ? Buffer.alloc(0) : await readLiveFile(root, file.path, view.rootIdentity);
+          if (!Buffer.isBuffer(data)) return data;
           if (data.includes(0) || !isUtf8(data)) return { state: "binary" };
           let old = Buffer.alloc(0);
           if (file.kind !== "untracked") {
-            try { old = await git(root, ["show", `:${file.path}`], MAX_PATCH + 1); }
-            catch (error) { return error instanceof Error && error.message.includes("output limit") ? { state: "too-large" } : { state: "metadata-only" }; }
+            // Explicit stage 0 keeps a literal path starting with e.g. '0:' from
+            // being reinterpreted as a stage selector in an object expression.
+            try { old = await git(root, ["show", `:0:${file.path}`], MAX_PATCH + 1); }
+            catch (error) { return { state: outputLimited(error) ? "too-large" : "metadata-only" }; }
             if (old.length > MAX_PATCH) return { state: "too-large" };
             if (old.includes(0) || !isUtf8(old)) return { state: "binary" };
           }
-          const splitLines = (buffer: Buffer) => {
-            if (!buffer.length) return [];
-            const lines = buffer.toString("utf8").split("\n");
-            if (buffer[buffer.length - 1] === 10) lines.pop();
-            return lines;
-          };
           const before = splitLines(old); const after = splitLines(data);
           if (before.length + after.length > MAX_PATCH_LINES) return { state: "too-large" };
           const hasOldFinalNewline = old.length > 0 && old[old.length - 1] === 10;
           const hasNewFinalNewline = data.length > 0 && data[data.length - 1] === 10;
           const range = (start: number, count: number) => `${count === 0 ? start : start + 1}${count === 1 ? "" : `,${count}`}`;
-          const lines = [`diff --git a/${file.path} b/${file.path}`, `--- ${file.kind === "untracked" ? "/dev/null" : `a/${file.path}`}`, `+++ b/${file.path}`, `@@ -${range(0, before.length)} +${range(0, after.length)} @@`];
+          const headerPath = (prefix: string) => {
+            const value = `${prefix}/${file.path}`;
+            return /[\u0001-\u001f\u007f"\\]/.test(value) ? JSON.stringify(value) : value;
+          };
+          const lines = [`diff --git ${headerPath("a")} ${headerPath("b")}`, `--- ${file.kind === "untracked" ? "/dev/null" : headerPath("a")}`, `+++ ${headerPath("b")}`, `@@ -${range(0, before.length)} +${range(0, after.length)} @@`];
           for (let index = 0; index < before.length; index++) { lines.push(`-${before[index]}`); if (index === before.length - 1 && !hasOldFinalNewline) lines.push("\\ No newline at end of file"); }
           for (let index = 0; index < after.length; index++) { lines.push(`+${after[index]}`); if (index === after.length - 1 && !hasNewFinalNewline) lines.push("\\ No newline at end of file"); }
           patch = Buffer.from(lines.join("\n") + "\n");
         }
+        if (!await rootStillCurrent()) return { state: "metadata-only" };
         if (patch.length > MAX_PATCH) return { state: "too-large" };
         const value = text(patch);
         if (value.split("\n", MAX_PATCH_LINES + 2).length > MAX_PATCH_LINES + 1) return { state: "too-large" };

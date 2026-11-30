@@ -48,13 +48,23 @@ selection. This view is read-only. **Staged** shows changes from HEAD to the
 index, **Unstaged** shows changes from the index to the working tree, and
 **Untracked** shows new files. A path changed in both the index and working tree
 appears separately in Staged and Unstaged. Select an entry to open its
-line-numbered patch. Binary, unsafe, unavailable, or oversized changes are
-identified when a text patch cannot be shown. Live-file patches are currently
-shown only on Linux when the opened file descriptor can be resolved and verified
-beneath the checkout; other platforms fail closed with metadata-only for those
-patches. Repository-defined clean filters are disabled for status inspection; a
-configured process filter makes inspection unavailable rather than running its
-helper.
+line-numbered **Patch**. Use **File contents** to read the complete selected
+side: the index for Staged, or the working copy for Unstaged and Untracked.
+Deletions have a patch but no contents view. Binary, unsafe, unavailable, or
+oversized text is not displayed. Text is bounded to 256 KiB and 4,000 lines per
+view; patch formatting counts toward the patch limit.
+
+Linux verifies the opened live-file descriptor through procfs. On macOS,
+run `npm run build:git-reader` in the trusted Pi Chat installation (not a
+worktree being inspected) with current Xcode Command Line Tools. The resulting
+native helper verifies that the kernel enforces rooted, no-symlink lookup and
+checks descriptor locations before reading. It also refuses cross-device,
+multiply linked, or ambiguous paths. It does not take a filesystem snapshot.
+Missing helpers, unsupported platforms or kernels, and failed checks leave
+live changes metadata-only; index-backed text and deletion patches do not
+need the helper. Repository-defined clean filters are disabled for status
+inspection; a configured process filter makes inspection unavailable rather
+than running its helper.
 Worktrees without a supplied purpose have no description; the Dashboard does not
 infer or save descriptions.
 The active chat worktree (when its launch supplied verified runtime context) is
@@ -67,7 +77,10 @@ project-only; the second carries a scoped linked-chat worktree. The disposable
 main checkout is clean. The linked checkout has `local-changes.txt` changed in
 both Staged and Unstaged, plus `untracked-preview.txt`; search `TICKET-42` in
 Worktrees, select the linked checkout, and verify the categories and distinct
-patches. The primary checkout is the clean-worktree example. The preview also
+patches and contents. On Linux or after building the macOS reader, use
+`npm run preview:git -- --verify-api` to assert and print the three exact scoped
+fixture responses before opening the preview. The primary checkout is the
+clean-worktree example. The preview also
 has long names and diff lines for overflow checks. In Graph, search
 `TICKET-42` and switch between Local and Remote-tracking without retyping to see
 refs with distinct tips. Click a result or press Enter for a unique match in the

@@ -297,7 +297,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
             choose.addEventListener("click", () => {
               if (!current() || !list.isConnected) return;
               worktreeDetail.querySelectorAll('.git-file-name[aria-pressed="true"]').forEach(node => node.setAttribute("aria-pressed", "false")); choose.setAttribute("aria-pressed", "true");
-              void loadWorktreeDiff(file, kind, item, result.view, generation, ++worktreeFileSelection);
+              void loadWorktreeSelection(file, kind, item, result.view, generation, ++worktreeFileSelection, "patch");
             });
           }
           section.append(list);
@@ -309,18 +309,48 @@ export function mountDashboardGit(window, { api, chatScope }) {
       if (result.limited) worktreeDetail.append(el("p", "meta", "Change list limit reached; additional paths are not shown."));
     } catch (e) { if (current()) worktreeDetail.replaceChildren(el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), ...(item.description ? [el("p", "git-worktree-purpose", item.description)] : []), el("p", "git-error-inline", e.message)); }
   }
-  async function loadWorktreeDiff(file, kind, item, viewId, generation, request) {
-    const current = () => isCurrent(generation) && request === worktreeFileSelection && selectedWorktree === item && !worktreesView.hidden;
+  async function loadWorktreeSelection(file, kind, item, viewId, generation, request, mode) {
     worktreeDetail.querySelector(".git-diff-panel")?.remove();
-    const panel = el("section", "git-diff-panel"), box = el("pre", "git-diff", "Loading diff…");
-    box.tabIndex = 0; box.setAttribute("aria-label", `Diff for ${file.path}, ${kind}`);
-    panel.append(el("h4", "git-diff-heading", `${kind[0].toUpperCase()}${kind.slice(1)} · ${file.path}`), box); worktreeDetail.append(panel);
-    try {
-      const result = await call("worktree-diff", { worktree: item.path, view: viewId, file: file.id });
-      if (!current()) return;
-      if (result.state !== "ready") { box.textContent = result.state === "binary" ? "Binary file; diff is not displayed." : result.state === "metadata-only" ? "This change has metadata but no safe text diff is available." : result.state === "too-large" ? "Diff is too large to display." : "Diff is unavailable."; return; }
-      renderPatch(box, result.patch);
-    } catch (e) { if (current()) box.textContent = e.message; }
+    const panel = el("section", "git-diff-panel");
+    const current = () => isCurrent(generation) && selectedWorktree === item && !worktreesView.hidden && panel.isConnected;
+    const sideLabel = kind === "staged" ? "Index" : "Working copy";
+    const heading = el("h4", "git-diff-heading", `${kind[0].toUpperCase()}${kind.slice(1)} · ${mode === "contents" ? `${sideLabel} · ` : ""}${file.path}`);
+    const controls = el("div", "git-content-controls");
+    const patchButton = button("Patch", "git-content-mode");
+    const contentsButton = button("File contents", "git-content-mode");
+    const showContents = file.canRequestContents === true;
+    contentsButton.hidden = !showContents;
+    const box = el("pre", "git-diff", mode === "contents" ? "Loading file contents…" : "Loading diff…");
+    box.tabIndex = 0; box.setAttribute("aria-label", `${mode === "contents" ? "File contents" : "Diff"} for ${file.path}, ${kind}`);
+    const setMode = (nextMode, token) => {
+      patchButton.setAttribute("aria-pressed", String(nextMode === "patch"));
+      contentsButton.setAttribute("aria-pressed", String(nextMode === "contents"));
+      box.setAttribute("aria-label", `${nextMode === "contents" ? "File contents" : "Diff"} for ${file.path}, ${kind}`);
+      heading.textContent = `${kind[0].toUpperCase()}${kind.slice(1)} · ${nextMode === "contents" ? `${sideLabel} · ` : ""}${file.path}`;
+      box.textContent = nextMode === "contents" ? "Loading file contents…" : "Loading diff…";
+      void fetchWorktreeMode(nextMode, token);
+    };
+    const fetchWorktreeMode = async (nextMode, token) => {
+      const isModeCurrent = () => current() && token === worktreeFileSelection;
+      try {
+        const result = await call(nextMode === "contents" ? "worktree-contents" : "worktree-diff", { worktree: item.path, view: viewId, file: file.id });
+        if (!isModeCurrent()) return;
+        if (nextMode === "contents") {
+          if (result.state === "ready") box.textContent = result.text === "" ? "(Empty file)" : result.text;
+          else box.textContent = result.state === "binary" ? "Binary file; contents are not displayed." : result.state === "too-large" ? "File is too large to display." : result.state === "metadata-only" ? "File contents are unavailable for this change." : "File contents are unavailable.";
+        } else {
+          if (result.state !== "ready") { box.textContent = result.state === "binary" ? "Binary file; diff is not displayed." : result.state === "metadata-only" ? "This change has metadata but no safe text diff is available." : result.state === "too-large" ? "Diff is too large to display." : "Diff is unavailable."; return; }
+          renderPatch(box, result.patch);
+        }
+      } catch (e) { if (isModeCurrent()) box.textContent = e.message; }
+    };
+    patchButton.setAttribute("aria-pressed", String(mode === "patch"));
+    contentsButton.setAttribute("aria-pressed", String(mode === "contents"));
+    patchButton.addEventListener("click", () => { if (!current() || mode === "patch") return; mode = "patch"; const token = ++worktreeFileSelection; setMode(mode, token); });
+    contentsButton.addEventListener("click", () => { if (!current() || !showContents || mode === "contents") return; mode = "contents"; const token = ++worktreeFileSelection; setMode(mode, token); });
+    controls.append(patchButton, contentsButton);
+    panel.append(heading, controls, box); worktreeDetail.append(panel);
+    void fetchWorktreeMode(mode, request);
   }
   function renderPatch(box, patch) {
     box.replaceChildren(); let oldNo = 0, newNo = 0, oldLeft = 0, newLeft = 0;

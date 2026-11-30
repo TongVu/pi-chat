@@ -190,6 +190,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .git-file-name { min-width: 0; overflow: hidden; overflow-wrap: anywhere; border: 0; background: transparent; text-align: left; text-overflow: clip; white-space: normal; color: #397f83; }
 .git-file-name[aria-pressed="true"] { font-weight: 700; }
 .git-diff-heading { margin: 14px 0 6px; overflow-wrap: anywhere; }
+.git-content-controls { display: flex; gap: 6px; margin: 6px 0; }
+.git-content-mode { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; background: white; }
+.git-content-mode[aria-pressed="true"] { border-color: var(--accent); background: var(--side); font-weight: 700; }
 .git-copy-path { border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; background: white; font-size: 12px; }
 .git-diff { max-width: 100%; max-height: 42dvh; overflow: auto; overscroll-behavior: contain; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: #faf9f5; font: 11px/1.55 ui-monospace, monospace; white-space: pre; }
 #git-detail, .git-file, .git-diff-panel { min-width: 0; }

@@ -179,7 +179,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
           if (raw.length > 4096) return reply(413, { error: "Request is too large." });
         }
         const body = JSON.parse(raw);
-        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff", "worktrees", "worktree-status", "worktree-diff"].includes(body.action)) {
+        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff", "worktrees", "worktree-status", "worktree-diff", "worktree-contents"].includes(body.action)) {
           return reply(400, { error: "Choose a Dashboard project and Git view." });
         }
         const { projects } = await discover(true);

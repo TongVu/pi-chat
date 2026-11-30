@@ -126,7 +126,15 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .git-worktree + .git-worktree { border-top: 1px solid var(--border); }
 .git-worktree h3 { font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
 .git-worktree-purpose { font-size: 13px; }
-.git-worktree-path { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.git-worktree-path { display: block; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+#git-worktree-search { min-width: 0; width: min(100%, 520px); padding: 7px; border: 1px solid var(--border); border-radius: 7px; background: white; }
+.git-worktree-browser { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(0, 1.2fr); gap: 12px; min-width: 0; }
+#git-worktree-detail { min-width: 0; max-height: 56dvh; overflow: auto; padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: white; }
+.git-worktree-choice { display: grid; gap: 4px; width: 100%; border: 0; background: transparent; text-align: left; }
+.git-worktree-choice:hover, .git-worktree-choice:focus-visible, .git-worktree-choice[aria-pressed="true"] { background: var(--side); }
+.git-change-group { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.git-change-group h4 { margin-bottom: 5px; font-size: 13px; }
+@media (max-width: 700px) { .git-worktree-browser { grid-template-columns: minmax(0, 1fr); } #git-worktree-detail { max-height: 48dvh; } }
 .git-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-width: 0; }
 .git-panel-head > div { min-width: 0; overflow-wrap: anywhere; }
 .git-panel-head h2 { font: 500 26px Newsreader, Georgia, serif; }

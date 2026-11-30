@@ -6,6 +6,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
   const more = $("git-more"), controls = $("git-controls");
   const branchTrigger = $("git-branch-trigger"), branchOptions = $("git-branch-options"), branchSearch = $("git-branch-search");
   const branchCopy = $("git-branch-copy-current"), worktreesView = $("git-worktrees-view");
+  const worktreeSearch = $("git-worktree-search"), worktreeDetail = $("git-worktree-detail");
   const branchPicker = branchTrigger.closest(".git-branch-picker");
   const branchResults = $("git-branch-results");
   const branchTabs = ["local", "remote"].map(kind => ({ kind, tab: $(`git-branch-${kind}`), panel: $(`git-branch-${kind}-results`) }));
@@ -15,7 +16,8 @@ export function mountDashboardGit(window, { api, chatScope }) {
   let view = "", next = null, commits = [], selectedCommit;
   // Branch history and repository generations, with separate lifetimes for details,
   // the Worktrees tab, and the most recent clipboard operation.
-  let epoch = 0, selection = 0, worktreeRequest = 0, copyRequest = 0;
+  let epoch = 0, selection = 0, worktreeRequest = 0, worktreeSelection = 0, worktreeFileSelection = 0, copyRequest = 0;
+  let registeredWorktrees = [], selectedWorktree = null, worktreeView = "";
   const isCurrent = generation => generation === epoch && dialog.open;
   const isSelection = (generation, selected) => isCurrent(generation) && selected === selection;
   const call = (action, params = {}) => api("/api/dashboard/git", { cwd, action, ...(chatScope ? { chatScope } : {}), ...params });
@@ -53,8 +55,10 @@ export function mountDashboardGit(window, { api, chatScope }) {
   }
   function clearDialog() {
     cwd = ""; snapshot = ""; repo = undefined; branches = []; selectedBranch = undefined;
-    ++worktreeRequest; resetHistory();
+    ++worktreeRequest; ++worktreeSelection; ++worktreeFileSelection; registeredWorktrees = []; selectedWorktree = null; worktreeView = ""; resetHistory();
     closeBranchPicker(); controls.hidden = true;
+    $("git-worktrees-list").replaceChildren(); $("git-worktrees-status").textContent = "";
+    worktreeDetail.replaceChildren(el("p", "meta", "Select a registered worktree to inspect its local changes."));
     for (const { panel } of branchTabs) panel.replaceChildren();
   }
   function close() {
@@ -215,26 +219,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
       const result = await call("diff", { snapshot, file: file.id });
       if (!isSelection(generation, selected)) return;
       if (result.state !== "ready") { box.textContent = result.state === "binary" ? "Binary file; diff is not displayed." : result.state === "metadata-only" ? "This change has metadata but no safe text diff is available." : "Diff is too large to display."; return; }
-      box.replaceChildren();
-      let oldNo = 0, newNo = 0, oldLeft = 0, newLeft = 0;
-      const fragment = document.createDocumentFragment();
-      for (const line of result.patch.replace(/\n$/, "").split("\n")) {
-        const match = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
-        if (match) {
-          oldNo = Number(match[1]); oldLeft = Number(match[2] ?? 1);
-          newNo = Number(match[3]); newLeft = Number(match[4] ?? 1);
-          fragment.append(el("span", "diff-hunk", line)); continue;
-        }
-        const marker = line[0];
-        const oldRow = oldLeft > 0 && (marker === " " || marker === "-");
-        const newRow = newLeft > 0 && (marker === " " || marker === "+");
-        const type = oldRow && marker === "-" ? "deleted" : newRow && marker === "+" ? "added" : "";
-        const row = el("span", `diff-line ${type}`);
-        row.append(el("span", "diff-ln", oldRow ? String(oldNo++) : ""), el("span", "diff-ln", newRow ? String(newNo++) : ""), document.createTextNode(line));
-        if (oldRow) oldLeft--; if (newRow) newLeft--;
-        fragment.append(row);
-      }
-      box.append(fragment);
+      renderPatch(box, result.patch);
     } catch (e) { if (isSelection(generation, selected)) box.textContent = e.message; }
   }
 
@@ -244,30 +229,115 @@ export function mountDashboardGit(window, { api, chatScope }) {
     $("git-graph-view").hidden = worktrees;
     worktreesView.hidden = !worktrees;
   }
+  function matchingWorktrees() {
+    const query = worktreeSearch.value.trim().toLocaleLowerCase();
+    return registeredWorktrees.filter(item => [item.branch, item.path, item.folder, item.name].some(value => value?.toLocaleLowerCase().includes(query)));
+  }
+  function renderWorktreeChoices() {
+    const list = $("git-worktrees-list"), empty = $("git-worktrees-empty"), matches = matchingWorktrees();
+    list.replaceChildren();
+    for (const item of matches) {
+      const row = el("li", "git-worktree"), choice = button(item.name, "git-worktree-choice");
+      choice.setAttribute("aria-label", `${item.name}, ${item.branch || "Detached HEAD"}, ${item.path}`);
+      choice.setAttribute("aria-pressed", String(selectedWorktree?.path === item.path));
+      if (item.branch !== item.name) choice.append(el("span", "meta", item.branch || "Detached HEAD"));
+      choice.append(el("span", "meta git-worktree-purpose", item.description || "No description"), el("code", "git-worktree-path", item.path));
+      choice.addEventListener("click", () => selectWorktree(item)); row.append(choice); list.append(row);
+    }
+    list.hidden = !matches.length;
+    empty.hidden = registeredWorktrees.length === 0 || matches.length > 0;
+    empty.textContent = "No registered worktrees match your search.";
+  }
+  async function selectWorktree(item) {
+    if (!dialog.open || !registeredWorktrees.includes(item)) return;
+    selectedWorktree = item; worktreeView = ""; clearCopy();
+    const request = ++worktreeSelection, generation = epoch; ++worktreeFileSelection;
+    const current = () => isCurrent(generation) && request === worktreeSelection && selectedWorktree === item && !worktreesView.hidden;
+    renderWorktreeChoices();
+    const description = item.description ? el("p", "git-worktree-purpose", item.description) : null;
+    worktreeDetail.replaceChildren(el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), ...(description ? [description] : []), el("p", "git-state", "Loading local changes…"));
+    try {
+      const result = await call("worktree-status", { worktree: item.path });
+      if (!current()) return;
+      if (result.state !== "ready") throw new Error("Worktree changes are unavailable.");
+      worktreeView = result.view;
+      const heading = worktreeDetail.querySelector(".git-detail-title");
+      const branch = worktreeDetail.querySelectorAll(".meta")[0];
+      const context = worktreeDetail.querySelector(".git-worktree-path");
+      const descriptionContext = worktreeDetail.querySelector(".git-worktree-purpose");
+      const groups = ["staged", "unstaged", "untracked"];
+      const sections = groups.map(kind => {
+        const files = result.files.filter(file => file.kind === kind);
+        const section = el("section", "git-change-group"); section.append(el("h4", "", ({ staged: "Staged", unstaged: "Unstaged", untracked: "Untracked" })[kind]));
+        if (!files.length) section.append(el("p", "meta", `No ${kind} files.`));
+        else {
+          const list = el("ul", "git-files");
+          for (const file of files) {
+            const li = el("li", "git-file"), choose = button(file.path, "git-file-name");
+            choose.setAttribute("aria-label", `Show ${kind} patch for ${file.path}`); choose.setAttribute("aria-pressed", "false");
+            li.append(choose, el("span", "meta", file.status)); list.append(li);
+            choose.addEventListener("click", () => {
+              if (!current() || !list.isConnected) return;
+              worktreeDetail.querySelectorAll('.git-file-name[aria-pressed="true"]').forEach(node => node.setAttribute("aria-pressed", "false")); choose.setAttribute("aria-pressed", "true");
+              void loadWorktreeDiff(file, kind, item, result.view, generation, ++worktreeFileSelection);
+            });
+          }
+          section.append(list);
+        }
+        return section;
+      });
+      worktreeDetail.replaceChildren(heading, branch, context, ...(descriptionContext ? [descriptionContext] : []), ...sections);
+      if (!result.files.length) worktreeDetail.append(el("p", "git-state", "Working tree is clean."));
+      if (result.limited) worktreeDetail.append(el("p", "meta", "Change list limit reached; additional paths are not shown."));
+    } catch (e) { if (current()) worktreeDetail.replaceChildren(el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), ...(item.description ? [el("p", "git-worktree-purpose", item.description)] : []), el("p", "git-error-inline", e.message)); }
+  }
+  async function loadWorktreeDiff(file, kind, item, viewId, generation, request) {
+    const current = () => isCurrent(generation) && request === worktreeFileSelection && selectedWorktree === item && !worktreesView.hidden;
+    worktreeDetail.querySelector(".git-diff-panel")?.remove();
+    const panel = el("section", "git-diff-panel"), box = el("pre", "git-diff", "Loading diff…");
+    box.tabIndex = 0; box.setAttribute("aria-label", `Diff for ${file.path}, ${kind}`);
+    panel.append(el("h4", "git-diff-heading", `${kind[0].toUpperCase()}${kind.slice(1)} · ${file.path}`), box); worktreeDetail.append(panel);
+    try {
+      const result = await call("worktree-diff", { worktree: item.path, view: viewId, file: file.id });
+      if (!current()) return;
+      if (result.state !== "ready") { box.textContent = result.state === "binary" ? "Binary file; diff is not displayed." : result.state === "metadata-only" ? "This change has metadata but no safe text diff is available." : result.state === "too-large" ? "Diff is too large to display." : "Diff is unavailable."; return; }
+      renderPatch(box, result.patch);
+    } catch (e) { if (current()) box.textContent = e.message; }
+  }
+  function renderPatch(box, patch) {
+    box.replaceChildren(); let oldNo = 0, newNo = 0, oldLeft = 0, newLeft = 0;
+    const fragment = document.createDocumentFragment();
+    for (const line of patch.replace(/\n$/, "").split("\n")) {
+      const match = line.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+      if (match) { oldNo = Number(match[1]); oldLeft = Number(match[2] ?? 1); newNo = Number(match[3]); newLeft = Number(match[4] ?? 1); fragment.append(el("span", "diff-hunk", line)); continue; }
+      const marker = line[0], oldRow = oldLeft > 0 && (marker === " " || marker === "-"), newRow = newLeft > 0 && (marker === " " || marker === "+");
+      const type = oldRow && marker === "-" ? "deleted" : newRow && marker === "+" ? "added" : "";
+      const row = el("span", `diff-line ${type}`); row.append(el("span", "diff-ln", oldRow ? String(oldNo++) : ""), el("span", "diff-ln", newRow ? String(newNo++) : ""), document.createTextNode(line));
+      if (oldRow) oldLeft--; if (newRow) newLeft--; fragment.append(row);
+    }
+    box.append(fragment);
+  }
+
   async function showWorktrees() {
     if (!dialog.open || !cwd || !worktreesView.hidden) return;
     clearCopy(); showSection(true);
-    const request = ++worktreeRequest;
-    const current = () => request === worktreeRequest && dialog.open && !worktreesView.hidden;
+    if (registeredWorktrees.length) { renderWorktreeChoices(); if (selectedWorktree) void selectWorktree(selectedWorktree); return; }
+    const request = ++worktreeRequest, generation = epoch;
+    const current = () => request === worktreeRequest && isCurrent(generation) && !worktreesView.hidden;
     const list = $("git-worktrees-list"), status = $("git-worktrees-status");
     list.hidden = true; list.replaceChildren(); status.textContent = "Loading worktrees…";
     try {
       const result = await call("worktrees");
       if (!current()) return;
-      if (result.state !== "ready") {
-        status.textContent = result.state === "missing" ? "Project directory is missing." : "This project is not a Git repository.";
-        return;
-      }
-      const rows = result.worktrees.map(({ path, primary, branch, description }) => {
-        const folders = path.split(/[\\/]/).filter(Boolean);
-        const folder = folders.at(-1);
-        const name = primary ? "Main checkout" : branch || (folder === "workspace" ? folders.at(-2) : folder) || path;
-        const row = el("li", "git-worktree");
-        row.append(el("h3", "", name), el("p", "git-worktree-purpose" + (description ? "" : " meta"), description || "No description"), el("code", "git-worktree-path", path));
-        return row;
+      if (result.state !== "ready") { status.textContent = result.state === "missing" ? "Project directory is missing." : "This project is not a Git repository."; return; }
+      registeredWorktrees = result.worktrees.map(record => {
+        const folders = record.path.split(/[\\/]/).filter(Boolean), folder = folders.at(-1) || record.path;
+        return { ...record, folder, name: record.primary ? "Main checkout" : record.branch || (folder === "workspace" ? folders.at(-2) : folder) || record.path };
       });
-      list.append(...rows); list.hidden = !rows.length;
-      status.textContent = rows.length ? `${rows.length} registered ${rows.length === 1 ? "worktree" : "worktrees"}` : "No registered worktrees.";
+      renderWorktreeChoices();
+      status.textContent = registeredWorktrees.length ? `${registeredWorktrees.length} registered ${registeredWorktrees.length === 1 ? "worktree" : "worktrees"}. Select one to inspect changes.` : "No registered worktrees.";
+      $("git-worktrees-empty").hidden = registeredWorktrees.length > 0;
+      if (!registeredWorktrees.length) $("git-worktrees-empty").textContent = "No registered worktrees.";
     } catch (e) { if (current()) status.textContent = e.message; }
   }
 
@@ -349,8 +419,14 @@ export function mountDashboardGit(window, { api, chatScope }) {
   });
   // A native close event can arrive after a newer showModal(). Do not reset that opening.
   dialog.addEventListener("close", () => { if (!dialog.open && cwd) clearDialog(); });
-  $("git-view-graph").addEventListener("click", () => { ++worktreeRequest; showSection(false); });
+  $("git-view-graph").addEventListener("click", () => { ++worktreeRequest; ++worktreeSelection; ++worktreeFileSelection; showSection(false); });
   $("git-view-worktrees").addEventListener("click", () => void showWorktrees());
+  worktreeSearch.addEventListener("input", renderWorktreeChoices);
+  worktreeSearch.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    const matches = matchingWorktrees();
+    if (matches.length === 1) { event.preventDefault(); selectWorktree(matches[0]); }
+  });
   more.addEventListener("click", () => { if (dialog.open && next && !more.disabled) void loadHistory(epoch, next); });
 
   return { open, projectChanged: project => { if (cwd && cwd !== project) close(); } };

@@ -153,7 +153,12 @@
       </section>
       <section id="git-worktrees-view" class="git-view" aria-label="Worktrees" hidden>
         <p id="git-worktrees-status" role="status" class="meta"></p>
-        <ul id="git-worktrees-list" class="git-worktrees" hidden></ul>
+        <label for="git-worktree-search">Search registered worktrees by branch, folder, or path</label>
+        <input id="git-worktree-search" type="search" autocomplete="off" spellcheck="false">
+        <div class="git-worktree-browser">
+          <div><ul id="git-worktrees-list" class="git-worktrees" hidden></ul><p id="git-worktrees-empty" class="meta" role="status" hidden></p></div>
+          <section id="git-worktree-detail" aria-label="Selected worktree changes"><p class="meta">Select a registered worktree to inspect its local changes.</p></section>
+        </div>
       </section>
     </section>
   </dialog>

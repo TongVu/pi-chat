@@ -268,6 +268,72 @@ test("reopening is independent of a queued native close event and stale reposito
   assert.deepEqual(subjects(), ["Reopened history"]);
 });
 
+test("worktrees search/select loads categorized local changes and a category-specific line-numbered patch", async t => {
+  const { $, take, open, window, dialog, pending } = fixture(t);
+  await open();
+  assert.equal(dialog.open, true, "opening Project Git shows the dialog");
+  assert.equal(pending.filter(request => request.body.action === "worktrees").length, 0, "worktrees are not scanned on dialog entry");
+  take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Main tip"));
+  await flush();
+  $("git-view-worktrees").click();
+  take("worktrees").resolve({ state: "ready", worktrees: [
+    { path: "/work/primary", primary: true, branch: "main" },
+    { path: linked, branch: localName, description: "Linked fixture" },
+    { path: "/work/other", branch: "release", description: "Other checkout" },
+  ] });
+  await flush();
+  const search = $("git-worktree-search"), choices = () => [...$("git-worktrees-list").querySelectorAll("button")];
+  search.value = "TICKET-42"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(choices().length, 1, "branch search finds the linked checkout");
+  search.value = "linked-chat"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(choices().length, 1, "folder/path search finds the linked checkout");
+  search.value = "TICKET-42"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  const status = take("worktree-status", { worktree: linked });
+  status.resolve({ state: "ready", view: "local-view", limited: false, files: [
+    { id: "stage-id", path: "both.txt", kind: "staged", status: "MM" },
+    { id: "unstage-id", path: "both.txt", kind: "unstaged", status: "MM" },
+    { id: "new-id", path: "new.txt", kind: "untracked", status: "??" },
+  ] });
+  await flush();
+  const detail = $("git-worktree-detail");
+  assert.ok(detail.textContent.includes(linked), "selected checkout path remains visible");
+  assert.ok(detail.textContent.includes("Linked fixture"), "checkout description remains visible while inspecting changes");
+  assert.deepEqual([...detail.querySelectorAll(".git-change-group h4")].map(node => node.textContent), ["Staged", "Unstaged", "Untracked"]);
+  const samePath = [...detail.querySelectorAll(".git-file-name")].filter(node => node.textContent === "both.txt");
+  assert.equal(samePath.length, 2, "same path remains distinct in staged and unstaged groups");
+  samePath[0].click();
+  const diff = take("worktree-diff", { worktree: linked, view: "local-view", file: "stage-id" });
+  diff.resolve({ state: "ready", patch: `diff --git a/both.txt b/both.txt\n@@ -1 +1 @@\n-old\n+new\n` });
+  await flush();
+  assert.equal(detail.querySelector(".git-diff-heading").textContent, "Staged · both.txt");
+  assert.deepEqual([...detail.querySelector(".git-diff .diff-line.deleted").querySelectorAll(".diff-ln")].map(node => node.textContent), ["1", ""]);
+  assert.deepEqual([...detail.querySelector(".git-diff .diff-line.added").querySelectorAll(".diff-ln")].map(node => node.textContent), ["", "1"]);
+  samePath[1].click();
+  const unstagedDiff = take("worktree-diff", { worktree: linked, view: "local-view", file: "unstage-id" });
+  unstagedDiff.resolve({ state: "ready", patch: `diff --git a/both.txt b/both.txt\n@@ -2 +2 @@\n-old working\n+new working\n` });
+  await flush();
+  assert.equal(detail.querySelector(".git-diff-heading").textContent, "Unstaged · both.txt");
+  assert.deepEqual([...detail.querySelector(".git-diff .diff-line.deleted").querySelectorAll(".diff-ln")].map(node => node.textContent), ["2", ""]);
+  assert.deepEqual([...detail.querySelector(".git-diff .diff-line.added").querySelectorAll(".diff-ln")].map(node => node.textContent), ["", "2"]);
+  search.value = "no-such-worktree"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.match($("git-worktrees-empty").textContent, /No registered worktrees match/);
+  search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true }));
+  assert.equal(detail.querySelector(".git-diff-heading").textContent, "Unstaged · both.txt", "IME Enter does not change selection");
+  [...detail.querySelectorAll(".git-file-name")].find(node => node.textContent === "new.txt").click();
+  const untrackedDiff = take("worktree-diff", { worktree: linked, view: "local-view", file: "new-id" });
+  untrackedDiff.resolve({ state: "binary" });
+  await flush();
+  assert.match(detail.querySelector(".git-diff").textContent, /Binary file; diff is not displayed/);
+  search.value = "main"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  choices()[0].click();
+  const cleanStatus = take("worktree-status", { worktree: "/work/primary" });
+  cleanStatus.resolve({ state: "ready", view: "clean-view", limited: false, files: [] });
+  await flush();
+  assert.match(detail.textContent, /Working tree is clean/);
+  assert.equal(detail.querySelectorAll(".git-change-group").length, 3, "clean checkout still shows each category");
+});
+
 test("returning to Graph invalidates the Worktrees response without resetting history", async t => {
   const { $, take, open, subjects } = fixture(t);
   await open();

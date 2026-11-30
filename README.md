@@ -42,26 +42,37 @@ a file for a line-numbered diff or use **Copy path** to copy its repository-rela
 path. Merge commits compare against their first parent. Uncommitted changes are
 not shown.
 
-Switch to **Worktrees** to see the repository’s registered checkouts and their
-paths. This view is read-only. Worktrees without a supplied purpose are labeled
-**No description**; the Dashboard does not infer or save descriptions yet. The
-active chat worktree (when its launch supplied verified runtime context) is
-shown separately from the main checkout. Branch selection changes only the
-history being viewed; it never checks out a branch.
+Switch to **Worktrees** to search registered checkouts by branch, folder, or path.
+Selecting a checkout loads its local changes on demand; nothing is scanned until
+selection. This view is read-only. **Staged** shows changes from HEAD to the
+index, **Unstaged** shows changes from the index to the working tree, and
+**Untracked** shows new files. A path changed in both the index and working tree
+appears separately in Staged and Unstaged. Select an entry to open its
+line-numbered patch. Binary, unsafe, unavailable, or oversized changes are
+identified when a text patch cannot be shown. Live-file patches are currently
+shown only on Linux when the opened file descriptor can be resolved and verified
+beneath the checkout; other platforms fail closed with metadata-only for those
+patches. Repository-defined clean filters are disabled for status inspection; a
+configured process filter makes inspection unavailable rather than running its
+helper.
+Worktrees without a supplied purpose have no description; the Dashboard does not
+infer or save descriptions.
+The active chat worktree (when its launch supplied verified runtime context) is
+shown separately from the main checkout. Graph remains committed-history only;
+neither view checks out branches or changes Git state.
 
 To run an integrated loopback preview against a disposable Git repository, run
 `npm run preview:git`, then open either printed URL in Safari. The first is
-project-only; the second carries a scoped linked-chat worktree. Switch between
-the short project and long-named worktree at a fixed viewport width to check that
-the toolbar stays right-aligned beside the header. Then narrow through 860px and
-700px and verify wrapping and control reachability. In Project Git, scroll either
-branch list to check that search and the **Local** and **Remote-tracking** tabs
-stay visible. Search `TICKET-42` and switch tabs without retyping to see refs
-with distinct tips. Click a result or press Enter for a unique match in the
-active tab. Copy the active branch from the icon
-beside **Viewing**; copying does not change history. Long paths and diff lines
-are included for overflow checks. Ctrl-C stops the dashboard and removes the
-fixture. Run `npm test` for the representative API and UI regression checks.
+project-only; the second carries a scoped linked-chat worktree. The disposable
+main checkout is clean. The linked checkout has `local-changes.txt` changed in
+both Staged and Unstaged, plus `untracked-preview.txt`; search `TICKET-42` in
+Worktrees, select the linked checkout, and verify the categories and distinct
+patches. The primary checkout is the clean-worktree example. The preview also
+has long names and diff lines for overflow checks. In Graph, search
+`TICKET-42` and switch between Local and Remote-tracking without retyping to see
+refs with distinct tips. Click a result or press Enter for a unique match in the
+active tab. Ctrl-C stops the dashboard and removes the fixture. Run `npm test`
+for the representative API and UI regression checks.
 
 ### Find an earlier prompt and branch from a reply
 

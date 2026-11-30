@@ -178,7 +178,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
           if (raw.length > 4096) return reply(413, { error: "Request is too large." });
         }
         const body = JSON.parse(raw);
-        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff", "worktrees"].includes(body.action)) {
+        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff", "worktrees", "worktree-status", "worktree-diff"].includes(body.action)) {
           return reply(400, { error: "Choose a Dashboard project and Git view." });
         }
         const { projects } = await discover(true);
@@ -190,7 +190,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
           if (scope) chatScopes.delete(scopeKey);
           return reply(410, { error: "This chat context is no longer current. Reopen the dashboard from the active chat." });
         }
-        try { return reply(200, await dashboardGit(body.cwd, body, scope ? { cwd: scope.cwd } : undefined)); }
+        try { return reply(200, await dashboardGit(body.cwd, body, scope ? { cwd: scope.cwd, key: scopeKey } : undefined)); }
         catch (error) { return reply(400, { error: error instanceof Error ? error.message : "Could not read Git data." }); }
       }
       const newChat = req.url === "/api/session/new";

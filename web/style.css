@@ -78,7 +78,7 @@ h2 { font-size: 17px; margin: 0 0 16px; }
 #chat-note-dialog { width: 80vw; height: 80dvh; max-width: none; max-height: 90dvh; overflow: hidden; padding: 20px; }
 #chat-note-dialog #chat-note { display: flex; flex-direction: column; height: 100%; padding: 0; border: 0; }
 #chat-note-dialog .chat-note-box { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
-#chat-note-dialog #chat-note-input, #chat-note-dialog .chat-note-preview { flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; max-height: none; }
+#chat-note-dialog #chat-note-input, #chat-note-dialog .chat-note-preview { flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; max-height: none; font-size: 15px; }
 #empty { color: var(--muted); line-height: 1.6; }
 #annotate-selection { position: fixed; z-index: 10; padding: 6px 10px; box-shadow: 0 4px 12px #0003; font-size: 13px; }
 #annotate-selection kbd { margin-inline-start: 4px; padding: 1px 4px; border: 1px solid currentColor; border-radius: 4px; font-size: .85em; }

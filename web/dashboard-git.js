@@ -6,8 +6,11 @@ export function mountDashboardGit(window, { api, chatScope }) {
   const more = $("git-more"), controls = $("git-controls");
   const branchTrigger = $("git-branch-trigger"), branchOptions = $("git-branch-options"), branchSearch = $("git-branch-search");
   const branchCopy = $("git-branch-copy-current"), worktreesView = $("git-worktrees-view");
+  const branchResults = $("git-branch-results");
+  const branchTabs = ["local", "remote"].map(kind => ({ kind, tab: $(`git-branch-${kind}`), panel: $(`git-branch-${kind}-results`) }));
 
   let cwd = "", snapshot = "", repo, branches = [], selectedBranch;
+  let activeBranchTab = branchTabs[0];
   let view = "", next = null, commits = [], selectedCommit;
   // Branch history and repository generations, with separate lifetimes for details,
   // the Worktrees tab, and the most recent clipboard operation.
@@ -51,7 +54,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
     cwd = ""; snapshot = ""; repo = undefined; branches = []; selectedBranch = undefined;
     ++worktreeRequest; resetHistory();
     closeBranchPicker(); controls.hidden = true;
-    $("git-branch-results").replaceChildren();
+    for (const { panel } of branchTabs) panel.replaceChildren();
   }
   function close() {
     clearDialog();
@@ -60,30 +63,32 @@ export function mountDashboardGit(window, { api, chatScope }) {
 
   function filteredBranches() {
     const query = branchSearch.value.trim().toLocaleLowerCase();
-    return branches.filter(record => record.name.toLocaleLowerCase().includes(query));
+    return branches.filter(record => record.kind === activeBranchTab.kind && record.name.toLocaleLowerCase().includes(query));
   }
   function renderBranches() {
-    const matching = filteredBranches(), results = $("git-branch-results");
-    const groups = [{ kind: "local", label: "Local" }, { kind: "remote", label: "Remote-tracking" }];
-    const sections = [];
-    for (const group of groups) {
-      const matches = matching.filter(record => record.kind === group.kind);
-      if (!matches.length) continue;
-      const section = el("section", "git-branch-group");
-      section.setAttribute("aria-label", group.label);
-      section.append(el("h3", "git-branch-group-title", group.label));
-      const list = el("ul", "git-branch-list");
-      for (const record of matches) {
-        const row = el("li", "git-branch-result");
-        const choice = button(record.name, "git-branch-choice");
-        choice.setAttribute("aria-label", record.name);
-        choice.addEventListener("click", () => selectBranch(record));
-        row.append(choice); list.append(row);
-      }
-      section.append(list); sections.push(section);
+    const matching = filteredBranches();
+    const list = el("ul", "git-branch-list");
+    for (const record of matching) {
+      const row = el("li", "git-branch-result");
+      const choice = button(record.name, "git-branch-choice");
+      choice.setAttribute("aria-label", record.name);
+      choice.addEventListener("click", () => selectBranch(record));
+      row.append(choice); list.append(row);
     }
-    results.replaceChildren(...sections);
+    activeBranchTab.panel.replaceChildren(...(matching.length ? [list] : []));
     $("git-branch-empty").hidden = matching.length > 0;
+    branchResults.scrollTop = 0;
+  }
+  function showBranchTab(nextTab) {
+    activeBranchTab = nextTab;
+    for (const entry of branchTabs) {
+      const active = entry === nextTab;
+      entry.tab.setAttribute("aria-selected", String(active));
+      entry.tab.tabIndex = active ? 0 : -1;
+      entry.panel.hidden = !active;
+      if (!active) entry.panel.replaceChildren();
+    }
+    renderBranches();
   }
   function selectBranch(record) {
     if (!dialog.open || !record || !branches.includes(record)) return;
@@ -280,7 +285,11 @@ export function mountDashboardGit(window, { api, chatScope }) {
         branches.push({ name: headLabel, key: "HEAD", kind: "local", copyable: repo.state === "unborn" && !!repo.current });
       }
       for (const branch of repo.branches) branches.push({ name: branch.name, key: branch.key, kind: branch.kind, copyable: true });
-      $("git-current").textContent = `Main project checkout: ${repo.checkout?.branch ? `${repo.checkout.branch} · ${repo.checkout.path}` : repo.checkout?.detached ? `detached HEAD (${repo.checkout.head}) · ${repo.checkout.path}` : repo.checkout?.path || "state unavailable"}`;
+      const checkout = repo.checkout;
+      const checkoutRef = checkout?.branch || (checkout?.detached ? `detached HEAD (${checkout.head})` : "");
+      $("git-current").replaceChildren("Main project checkout: ", ...(checkoutRef
+        ? [el("strong", "git-checkout-ref", checkoutRef), checkout.path ? ` · ${checkout.path}` : ""]
+        : [checkout?.path || "state unavailable"]));
       const chat = repo.chatWorktree;
       $("git-chat-worktree").textContent = chat?.path ? `Active chat worktree: ${chat.path} · ${chat.detached ? `detached HEAD (${chat.head || "unknown"})` : chat.branch || "branch unknown"}` : chat?.state === "unavailable" || chatScope ? "Active chat worktree: unavailable (no recorded worktree)" : "No active chat context; project only.";
       controls.hidden = false;
@@ -289,6 +298,22 @@ export function mountDashboardGit(window, { api, chatScope }) {
     } catch (e) { if (isCurrent(generation)) { state(""); error(e.message); } }
   }
 
+  branchTabs.forEach((entry, index) => {
+    entry.tab.addEventListener("click", () => {
+      if (activeBranchTab !== entry) showBranchTab(entry);
+      entry.tab.focus();
+    });
+    entry.tab.addEventListener("keydown", event => {
+      const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? branchTabs.length - 1
+        : event.key === "ArrowLeft" ? (index - 1 + branchTabs.length) % branchTabs.length
+        : event.key === "ArrowRight" ? (index + 1) % branchTabs.length : -1;
+      if (nextIndex < 0) return;
+      event.preventDefault();
+      const nextTab = branchTabs[nextIndex];
+      if (activeBranchTab !== nextTab) showBranchTab(nextTab);
+      nextTab.tab.focus();
+    });
+  });
   branchSearch.addEventListener("input", renderBranches);
   branchSearch.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
@@ -299,7 +324,9 @@ export function mountDashboardGit(window, { api, chatScope }) {
     if (!dialog.open || controls.hidden) return;
     if (!branchOptions.hidden) { closeBranchPicker(); return; }
     branchOptions.hidden = false; branchTrigger.setAttribute("aria-expanded", "true");
-    branchSearch.value = ""; renderBranches(); branchSearch.focus();
+    branchSearch.value = "";
+    showBranchTab(branchTabs.find(entry => entry.kind === selectedBranch?.kind) || branchTabs[0]);
+    branchSearch.focus();
   });
   branchOptions.addEventListener("keydown", event => {
     if (event.key === "Escape") { event.preventDefault(); closeBranchPicker(true); }

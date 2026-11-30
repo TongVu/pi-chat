@@ -50,7 +50,9 @@ function fixture(t, chatScope) {
   const press = (key, options = {}) => search.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }));
   const choices = () => [...$("git-branch-results").querySelectorAll("button")];
   const choose = name => {
-    trigger.click(); enterText(name);
+    trigger.click();
+    $(name === remoteName ? "git-branch-remote" : "git-branch-local").click();
+    enterText(name);
     const button = choices().find(item => item.getAttribute("aria-label") === name);
     assert.ok(button, `expected result ${name}`);
     button.click();
@@ -64,12 +66,16 @@ function fixture(t, chatScope) {
   return { window, document, $, dialog, git, pending, take, search, trigger, enterText, press, choices, choose, subjects, open };
 }
 
-test("branch search groups case-insensitive matches; click and unique non-IME Enter each select one ref", async t => {
-  const { document, $, pending, take, search, trigger, enterText, press, choices, subjects, open } = fixture(t, "opaque+/scope");
+test("branch tabs share search text and select only visible results by click or unique non-IME Enter", async t => {
+  const { window, document, $, pending, take, search, trigger, enterText, press, choices, subjects, open } = fixture(t, "opaque+/scope");
+  const localTab = $("git-branch-local"), remoteTab = $("git-branch-remote");
+  const names = () => choices().map(node => node.textContent);
+  const tabKey = (tab, key) => tab.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   await open({ ...repo, chatWorktree: { path: linked, detached: true, head: "deadbeef" } });
   take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Main tip"));
   await flush();
   assert.equal($("git-current").textContent, `Main project checkout: main · ${project}`);
+  assert.equal($("git-current").querySelector("strong.git-checkout-ref").textContent, "main");
   assert.equal($("git-chat-worktree").textContent, `Active chat worktree: ${linked} · detached HEAD (deadbeef)`);
 
   trigger.click();
@@ -78,13 +84,27 @@ test("branch search groups case-insensitive matches; click and unique non-IME En
   enterText("missing-reference");
   assert.equal($("git-branch-empty").hidden, false);
   assert.equal(press("Enter"), true);
-  enterText(" tIcKeT-42 ");
-  const groups = [...$("git-branch-results").querySelectorAll("section")];
-  assert.deepEqual(groups.map(group => [group.getAttribute("aria-label"), group.querySelector("button").getAttribute("aria-label")]), [
-    ["Local", localName], ["Remote-tracking", remoteName],
-  ]);
+  enterText("");
+  assert.deepEqual(names(), ["main", localName]);
   assert.equal(press("Enter"), true);
-  assert.equal(pending.length, 0, "ambiguous and empty searches do not change history");
+  enterText(" tIcKeT-42 ");
+  assert.deepEqual(names(), [localName]);
+  remoteTab.click();
+  assert.equal(search.value, " tIcKeT-42 ");
+  assert.deepEqual(names(), [remoteName]);
+  assert.equal(remoteTab.getAttribute("aria-selected"), "true");
+  assert.equal(localTab.tabIndex, -1);
+  assert.equal($(localTab.getAttribute("aria-controls")).hidden, true);
+  assert.equal($(remoteTab.getAttribute("aria-controls")).hidden, false);
+
+  assert.equal(tabKey(remoteTab, "ArrowLeft"), false);
+  assert.equal(document.activeElement, localTab);
+  assert.equal(tabKey(localTab, "End"), false);
+  assert.equal(document.activeElement, remoteTab);
+  assert.equal(tabKey(remoteTab, "Home"), false);
+  assert.equal(document.activeElement, localTab);
+  assert.deepEqual(names(), [localName]);
+  assert.equal(pending.length, 0, "searching and switching tabs do not change history");
   assert.deepEqual(subjects(), ["Main tip"]);
 
   choices()[0].click();
@@ -96,7 +116,10 @@ test("branch search groups case-insensitive matches; click and unique non-IME En
   assert.equal(document.activeElement, trigger);
 
   trigger.click(); enterText("ORIGIN/feature");
-  assert.deepEqual(choices().map(node => node.textContent), [remoteName]);
+  assert.deepEqual(names(), []);
+  assert.equal(press("Enter"), true, "a match on the inactive tab cannot be selected");
+  remoteTab.click();
+  assert.deepEqual(names(), [remoteName]);
   assert.equal(press("Enter", { isComposing: true }), true);
   assert.equal(press("Enter", { keyCode: 229 }), true);
   assert.equal(pending.length, 0, "typing and IME Enter do not select the unique result");
@@ -105,8 +128,8 @@ test("branch search groups case-insensitive matches; click and unique non-IME En
   assert.equal(document.activeElement, trigger);
   assert.equal(pending.length, 0, "Escape dismisses the picker without selecting");
 
-  trigger.click(); enterText("ORIGIN/feature");
-  assert.equal(press("Enter"), false);
+  trigger.click(); remoteTab.click(); enterText("tIcKeT-42"); search.focus();
+  assert.equal(press("Enter"), false, "Enter selects the unique visible match, not the Local match");
   take("history", { snapshot: "snapshot", branch: "remote" }).resolve(page("remote-view", "Remote tip"));
   await flush();
   assert.equal(pending.length, 0, "one Enter starts exactly one history request");
@@ -114,6 +137,9 @@ test("branch search groups case-insensitive matches; click and unique non-IME En
   assert.equal(trigger.textContent, `Viewing: ${remoteName}`);
   assert.equal(document.activeElement, trigger);
   assert.equal($("git-current").textContent, `Main project checkout: main · ${project}`);
+  trigger.click();
+  assert.equal(remoteTab.getAttribute("aria-selected"), "true", "reopening shows the viewed branch type");
+  assert.equal(search.value, "");
 });
 
 test("named unborn HEAD has no history and copies the exact branch name", async t => {

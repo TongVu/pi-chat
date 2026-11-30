@@ -22,6 +22,11 @@ await git("branch", longBranch);
 await writeFile(join(project, "remote-tip-only.txt"), `${"remote-tracking-only-change-".repeat(20)}\n`);
 await git("add", "."); await git("commit", "-m", "Remote tracking ref has a distinct tip");
 await git("update-ref", `refs/remotes/origin/${longBranch}`, "HEAD");
+for (let i = 1; i <= 16; i++) {
+  const name = `preview/scroll-${String(i).padStart(2, "0")}`;
+  await git("branch", name);
+  await git("update-ref", `refs/remotes/origin/${name}`, "HEAD");
+}
 const linked = join(base, `Scoped Chat ${"LongProjectDirectorySegment".repeat(4)}`);
 await git("worktree", "add", linked, longBranch);
 const dashboard = await startDashboard({
@@ -31,7 +36,7 @@ const dashboard = await startDashboard({
 });
 console.log(`Disposable Project Git preview: ${dashboard.url}`);
 console.log(`Scoped linked-chat worktree preview: ${dashboard.scopedUrl(linked, () => true)}`);
-console.log("The short Disposable Project and long-named linked worktree are both selectable in this dashboard. Compare their headers at one fixed width, then narrow across 860px and 700px; verify toolbar right alignment, wrapping, and keyboard access. In Project Git, search TICKET-42; click or uniquely Enter the local/remote refs to compare distinct histories, then copy the active Viewing label with its icon. Press Ctrl-C to stop and remove the fixture.");
+console.log("The short Disposable Project and long-named linked worktree are both selectable in this dashboard. Compare their headers at one fixed width, then narrow across 860px and 700px; verify toolbar right alignment, wrapping, and keyboard access. In Project Git, scroll either branch list to check that search and tabs stay fixed. Search TICKET-42 and switch between Local and Remote-tracking without retyping; click or press Enter for the unique match to compare distinct histories. Press Ctrl-C to stop and remove the fixture.");
 let closing = false;
 async function stop() {
   if (closing) return; closing = true;

@@ -133,16 +133,20 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .git-panel-head button, #git-controls button, #git-more { padding: 7px 11px; border: 1px solid var(--border); border-radius: 8px; background: white; }
 #git-controls { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .git-checkout-meta { display: grid; gap: 3px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.git-checkout-ref { padding: 2px 4px; border-radius: 4px; background: var(--side); color: var(--ink); font-weight: 700; }
 .git-branch-picker { display: grid; gap: 6px; width: min(100%, 480px); min-width: 0; }
 .git-branch-current { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
 #git-branch-trigger { flex: 1 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: left; }
 #git-branch-copy-current { display: grid; place-items: center; flex: none; width: 36px; padding: 6px !important; }
-.git-branch-options { display: grid; gap: 8px; width: 100%; max-height: min(48dvh, 390px); overflow: auto; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: white; }
+.git-branch-options { display: flex; flex-direction: column; gap: 8px; width: 100%; max-height: clamp(200px, 48dvh, 390px); padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: white; }
+.git-branch-options > :not(.git-branch-results) { flex: none; }
 .git-branch-options label { font-size: 12px; }
 #git-branch-search { min-width: 0; width: 100%; padding: 7px; border: 1px solid var(--border); border-radius: 7px; }
-.git-branch-results { display: grid; gap: 10px; min-width: 0; }
-.git-branch-group { min-width: 0; }
-.git-branch-group-title { margin-bottom: 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
+.git-branch-tabs { display: flex; align-self: flex-start; gap: 2px; max-width: 100%; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--side); }
+#git-controls .git-branch-tabs button { min-width: 0; padding: 5px 9px; border-color: transparent; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#git-controls .git-branch-tabs button[aria-selected="true"] { border-color: var(--border); background: white; color: var(--ink); font-weight: 600; }
+.git-branch-results { min-height: 0; min-width: 0; overflow-y: auto; }
+.git-branch-choice:focus-visible { outline-offset: -2px; }
 .git-branch-list { display: grid; gap: 4px; padding: 0; margin: 0; list-style: none; }
 .git-branch-result { min-width: 0; }
 .git-branch-choice { display: block; width: 100%; min-width: 0; padding: 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; text-align: left; white-space: normal; overflow-wrap: anywhere; }

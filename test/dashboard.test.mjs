@@ -138,6 +138,7 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   await waitFor(() => document.querySelector(".git-commit"));
   assert.match($("git-branch-trigger").textContent, /Detached HEAD/);
   assert.match($("git-current").textContent, /Main project checkout: detached HEAD/);
+  assert.equal($("git-current").querySelector("strong.git-checkout-ref").textContent, "detached HEAD (merge)");
   assert.equal($("git-chat-worktree").textContent, "No active chat context; project only.");
   $("git-branch-trigger").click();
   const branchSearch = $("git-branch-search");
@@ -147,11 +148,15 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   searchFor("no-such-ref"); pressEnter();
   assert.equal($("git-branch-empty").hidden, false);
   assert.equal(gitRequests, requestsBeforeSearch, "zero-match Enter does not change history");
-  searchFor("ticket-42-ui"); pressEnter();
-  assert.equal(document.querySelectorAll(".git-branch-choice").length, 2);
+  searchFor(""); pressEnter();
+  assert.equal(document.querySelectorAll(".git-branch-choice").length, 3);
   assert.equal(gitRequests, requestsBeforeSearch, "multiple-match Enter does not change history");
-  searchFor("origin/feature/TICKET-42-ui");
-  assert.equal(document.querySelectorAll(".git-branch-choice").length, 1);
+  searchFor("ticket-42-ui");
+  assert.equal(document.querySelector(".git-branch-choice").textContent, "feature/TICKET-42-ui");
+  $("git-branch-remote").click();
+  assert.equal(branchSearch.value, "ticket-42-ui");
+  assert.equal(document.querySelector(".git-branch-choice").textContent, "origin/feature/TICKET-42-ui");
+  branchSearch.focus();
   assert.equal(gitRequests, requestsBeforeSearch, "typing alone never changes history");
   pressEnter({ isComposing: true });
   assert.equal(gitRequests, requestsBeforeSearch, "IME Enter does not select a result");
@@ -178,7 +183,7 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   const pendingCopy = Promise.withResolvers(); clipboardDeferred = pendingCopy.promise;
   $("git-branch-copy-current").click();
   assert.equal(copied, "origin/feature/TICKET-42-ui");
-  $("git-branch-trigger").click(); searchFor("Detached HEAD");
+  $("git-branch-trigger").click(); $("git-branch-local").click(); searchFor("Detached HEAD");
   document.querySelector(".git-branch-choice").click();
   await waitFor(() => document.querySelector(".git-subject")?.textContent === "merge");
   assert.equal(document.activeElement, $("git-branch-trigger"), "click selection returns focus to the trigger");

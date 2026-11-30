@@ -131,7 +131,21 @@
       </div>
       <section id="git-graph-view" class="git-view" aria-label="Git graph">
         <div id="git-state" role="status" class="git-state"></div>
-        <div id="git-controls" hidden><div class="git-checkout-meta"><span id="git-current" class="meta"></span><span id="git-chat-worktree" class="meta"></span></div><div class="git-branch-picker"><span class="meta">History view only; checkout is unchanged.</span><div class="git-branch-current"><button id="git-branch-trigger" type="button" aria-expanded="false" aria-controls="git-branch-options">Choose history branch</button><button id="git-branch-copy-current" class="git-branch-copy-current" type="button" aria-label="Copy viewed branch name" title="Copy viewed branch name" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg></button></div><div id="git-branch-options" class="git-branch-options" hidden><label for="git-branch-search">Search branches</label><input id="git-branch-search" type="search" autocomplete="off"><div id="git-branch-results" class="git-branch-results" role="region" aria-label="Matching branches"></div><p id="git-branch-empty" class="meta" role="status" hidden>No matching branches.</p></div></div></div>
+        <div id="git-controls" hidden><div class="git-checkout-meta"><span id="git-current" class="meta"></span><span id="git-chat-worktree" class="meta"></span></div><div class="git-branch-picker"><span class="meta">History view only; checkout is unchanged.</span><div class="git-branch-current"><button id="git-branch-trigger" type="button" aria-expanded="false" aria-controls="git-branch-options">Choose history branch</button><button id="git-branch-copy-current" class="git-branch-copy-current" type="button" aria-label="Copy viewed branch name" title="Copy viewed branch name" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg></button></div>
+          <div id="git-branch-options" class="git-branch-options" hidden>
+            <label for="git-branch-search">Search branches</label>
+            <input id="git-branch-search" type="search" autocomplete="off">
+            <div class="git-branch-tabs" role="tablist" aria-label="Branch type">
+              <button id="git-branch-local" type="button" role="tab" aria-selected="true" aria-controls="git-branch-local-results">Local</button>
+              <button id="git-branch-remote" type="button" role="tab" aria-selected="false" aria-controls="git-branch-remote-results" tabindex="-1">Remote-tracking</button>
+            </div>
+            <div id="git-branch-results" class="git-branch-results">
+              <div id="git-branch-local-results" role="tabpanel" aria-labelledby="git-branch-local"></div>
+              <div id="git-branch-remote-results" role="tabpanel" aria-labelledby="git-branch-remote" hidden></div>
+            </div>
+            <p id="git-branch-empty" class="meta" role="status" hidden>No matching branches.</p>
+          </div>
+        </div></div>
         <p id="git-error" role="alert"></p><div class="git-body"><div id="git-history" aria-label="Commit history"></div><section id="git-detail" aria-label="Commit details"><p class="meta">Select a commit to inspect its changed files.</p></section></div>
         <p id="git-copy-status" class="meta" role="status"></p>
         <button id="git-more" type="button" hidden>Load more commits</button>

@@ -54,9 +54,11 @@ To run an integrated loopback preview against a disposable Git repository, run
 project-only; the second carries a scoped linked-chat worktree. Switch between
 the short project and long-named worktree at a fixed viewport width to check that
 the toolbar stays right-aligned beside the header. Then narrow through 860px and
-700px and verify wrapping and control reachability. Search `TICKET-42` in Project
-Git to see local and remote-tracking refs with distinct tips; click a result or
-press Enter for a unique match to view it. Copy the active branch from the icon
+700px and verify wrapping and control reachability. In Project Git, scroll either
+branch list to check that search and the **Local** and **Remote-tracking** tabs
+stay visible. Search `TICKET-42` and switch tabs without retyping to see refs
+with distinct tips. Click a result or press Enter for a unique match in the
+active tab. Copy the active branch from the icon
 beside **Viewing**; copying does not change history. Long paths and diff lines
 are included for overflow checks. Ctrl-C stops the dashboard and removes the
 fixture. Run `npm test` for the representative API and UI regression checks.

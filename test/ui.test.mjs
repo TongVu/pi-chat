@@ -178,6 +178,119 @@ test("Teams Context can expand without losing live content or the sidebar positi
   assert.equal(panel.hidden, true);
 });
 
+test("a disposed task can be followed by a fresh round-one task in the same chat", async (t) => {
+  const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
+  let snapshot = { phase: "stopped", revision: 1, taskId: "task-A", taskGeneration: 4, canStart: true, round: 1, maxRounds: 3,
+    disposition: "discarded", brief: "Task A", workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] }, roles: [], autoDelegate: false };
+  const posts = [];
+  const f = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
+      teamPolling: { revision: snapshot.revision, active: snapshot.phase === "active" } });
+    if (!path.startsWith("/api/team")) assert.fail(`Unexpected request: ${path}`);
+    if (!body) return json(snapshot);
+    posts.push(body);
+    snapshot = { ...snapshot, phase: "active", taskId: "task-B", taskGeneration: 5, canStart: false, disposition: undefined,
+      revision: snapshot.revision + 1, round: 1, brief: "Task B", workspace: { cwd: "/tmp/task-B" }, result: undefined };
+    return json({ ok: true }, 202);
+  } });
+  f.$("team-view-toggle").click();
+  await tick();
+  f.$("team-new-task").click();
+  f.$("team-brief").value = "Task B";
+  f.$("team-brief").dispatchEvent(new f.window.Event("input"));
+  f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
+  for (let i = 0; i < 4; i++) await tick();
+  assert.deepEqual(posts, [{ action: "start", attemptGeneration: 4, brief: "Task B" }]);
+  assert.equal(snapshot.taskId, "task-B");
+  assert.match(f.$("team-task-progress").textContent, /Round 1 of 3/);
+  assert.equal(f.$("team-paths").textContent, "/tmp/task-B");
+});
+
+test("a failed asynchronous new-task preparation keeps its brief and attachments for a fresh-generation retry", async (t) => {
+  const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
+  let snapshot = { phase: "stopped", revision: 1, taskId: "task-A", taskGeneration: 30, canStart: true, round: 1, maxRounds: 3,
+    disposition: "discarded", brief: "Task A", workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] }, roles: [], autoDelegate: false };
+  const posts = [];
+  const f = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
+      teamPolling: { revision: snapshot.revision, active: snapshot.phase === "starting" } });
+    if (!path.startsWith("/api/team")) assert.fail(`Unexpected request: ${path}`);
+    if (!body) return json(snapshot);
+    posts.push(body);
+    snapshot = { ...snapshot, phase: "starting", canStart: false, taskGeneration: snapshot.taskGeneration + 1, revision: snapshot.revision + 1, issue: "" };
+    return json({ ok: true }, 202);
+  } });
+  const toggle = f.$("team-view-toggle");
+  for (let i = 0; toggle.hidden && i < 50; i++) await tick();
+  assert.equal(toggle.hidden, false, "Teams control is initialized");
+  toggle.click();
+  await tick();
+  assert.equal(f.$("team-panel").hidden, false, "Teams sidebar opens");
+  assert.equal(f.$("team-new-task").hidden, false, "new task is available");
+  f.$("team-new-task").click();
+  assert.equal(f.$("team-setup").hidden, false, "setup opens on New task");
+  f.$("team-brief").value = "Implement the next task";
+  f.$("team-brief").dispatchEvent(new f.window.Event("input"));
+  const file = new f.window.File(["reference data"], "reference.txt", { type: "text/plain" });
+  Object.defineProperty(f.$("team-files"), "files", { configurable: true, value: [file] });
+  f.$("team-files").dispatchEvent(new f.window.Event("change"));
+  for (let i = 0; i < 10; i++) await tick();
+  const retained = { name: "reference.txt", mimeType: "text/plain", data: Buffer.from("reference data").toString("base64") };
+  assert.equal(f.$("team-setup").hidden, false, "setup is open before submit");
+  f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].attemptGeneration, 30);
+  assert.deepEqual(posts[0].attachments, [retained]);
+  assert.equal(f.$("team-setup").hidden, false, "HTTP 202 leaves setup open");
+  assert.equal(f.$("team-brief").value, "Implement the next task");
+
+  snapshot = { ...snapshot, phase: "stopped", canStart: true, issue: "Start a new team only from a clean checkout. Commit or otherwise clean the original checkout first; the previous team workspace is retained.", revision: snapshot.revision + 1 };
+  await f.poll();
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(f.$("team-setup").hidden, false);
+  assert.equal(f.$("team-brief").value, "Implement the next task");
+  assert.equal(f.$("team-attachments").hidden, false);
+  assert.match(f.$("team-setup-status").textContent, /clean checkout/i);
+
+  f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
+  for (let i = 0; i < 4; i++) await tick();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].attemptGeneration, 31);
+  assert.equal(posts[1].brief, "Implement the next task");
+  assert.deepEqual(posts[1].attachments, [retained]);
+});
+
+test("installing task B exits task A role transcript without changing the Main chat draft", async (t) => {
+  const json = (data) => ({ ok: true, json: async () => data });
+  let snapshot = { phase: "active", revision: 1, taskId: "task-A", taskGeneration: 1, canStart: false, round: 1, maxRounds: 3,
+    brief: "Task A", roles: [{ id: "frontend", name: "Frontend implementer", status: "paused", pause: 1, report: "Needs direction" }] };
+  const roleMessages = [{ who: "Agent", text: "Task A role transcript" }];
+  const f = await fixture(t, { chatFetch: async (path) => {
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
+      teamPolling: { revision: snapshot.revision, active: true } });
+    if (path.startsWith("/api/team")) return json(path.includes("role=frontend") && snapshot.taskId === "task-A"
+      ? { ...snapshot, messages: roleMessages } : snapshot);
+    assert.fail(`Unexpected request: ${path}`);
+  } });
+  f.$("team-view-toggle").click();
+  await tick();
+  f.$("team-roles").querySelector('[data-role="frontend"]').click();
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(f.$("team-conversation").hidden, false);
+  assert.match(f.$("team-transcript").textContent, /Task A role transcript/);
+  f.$("chat-input").value = "Keep this Main chat draft";
+  assert.equal(f.$("chat-input").readOnly, true, "Main composer is guarded while inspecting a role");
+
+  snapshot = { ...snapshot, phase: "active", revision: 2, taskId: "task-B", taskGeneration: 2, round: 1,
+    brief: "Task B", roles: [{ id: "frontend", name: "Frontend implementer", status: "queued", pause: 0, report: "" }] };
+  await f.poll();
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(f.$("team-conversation").hidden, true, "A's transcript is hidden at the task boundary");
+  assert.equal(f.$("chat-input").readOnly, false, "page controls return to Main chat");
+  assert.equal(f.$("chat-input").value, "Keep this Main chat draft");
+});
+
 test("Auto-delegate to Teams sits beside Teams and reflects the chat preference", async (t) => {
   let enabled = false;
   const posts = [];
@@ -190,7 +303,7 @@ test("Auto-delegate to Teams sits beside Teams and reflects the chat preference"
       posts.push(body);
       enabled = body.enabled;
     }
-    return { ok: true, json: async () => ({ phase: "idle", revision: 0, roles: [], autoDelegate: enabled }) };
+    return { ok: true, json: async () => ({ phase: "idle", revision: 0, canStart: true, roles: [], autoDelegate: enabled }) };
   } });
   const control = f.$("team-auto-delegate");
   for (let i = 0; control.hidden && i < 50; i++) await tick();

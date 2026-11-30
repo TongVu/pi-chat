@@ -85,6 +85,12 @@ export function mountTeamResultViewer(window) {
   });
 
   return {
+    reset() {
+      files = []; buttons = []; selectedIndex = -1; source = ""; hasChanges = false;
+      displayedPath = displayedPatch = displayedEmpty = undefined;
+      fileCount.textContent = ""; truncatedNote.hidden = true; list.hidden = true;
+      list.replaceChildren(); heading.textContent = "Select a file to review"; pane.textContent = "No changes to display.";
+    },
     render(result) {
       const next = Array.isArray(result.changedFiles) ? result.changedFiles.map(({ key, path, status, start, end }) => ({
         key: String(key), path: String(path), status: status === "?" ? "A" : String(status || "M"), start, end,

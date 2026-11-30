@@ -22,7 +22,7 @@ const addMessage = (role, content) => branch.push({ id: `preview-${branch.length
 addMessage("assistant", "**Teams preview · simulated workers.** Open **Teams** in the Main chat composer. Send one requirement and you’ll return here automatically. The roster stays on the right; **Context** shows the Markdown brief and planned changes after the Product Owner scopes the task. No model requests or changes to your repository.");
 const team = createAgentTeam({
   captureBlocker: () => () => { addMessage("assistant", "The simulated team needs a decision. In the live app, I would ask for it here in Main chat."); return true; },
-  captureHandoff: () => () => { addMessage("assistant", "The simulated team finished. **View team result** in the sidebar to inspect the combined changes. Main chat stays open until you choose to inspect them."); return true; },
+  captureHandoff: () => () => { addMessage("assistant", "The simulated team finished. **View team result** in the sidebar to inspect the combined changes. Type exactly **Discard team result** to retain this fixture workspace and start another task, or use sidebar Apply to apply only to the disposable fixture checkout."); return true; },
   modelChoices: [
     { key: "openai/gpt-6.2-astra", label: "GPT-6.2 Astra (openai)", efforts: ["low", "medium", "high", "xhigh", "max"] },
     { key: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol (openai)", efforts: ["low", "medium", "high", "xhigh", "max"] },
@@ -68,8 +68,26 @@ const server = await startChatServer({
     isIdle: () => true,
     getSessionName: () => "Teams preview",
     getSessionId: () => "preview",
-    onSend: (prompt) => {
+    getCwd: () => repo,
+    isTeamApplyCurrent: () => true,
+    isTeamActionCurrent: () => true,
+    onSend: async (prompt) => {
       addMessage("user", prompt);
+      const command = prompt.trim().toLowerCase();
+      if (command === "discard team result" && team.snapshot().phase === "done") {
+        await team.finish("discard", repo, () => true);
+        addMessage("assistant", "Discarded. The simulated workspace is retained. Click **New task** in Teams to begin another task in a separate temporary worktree.");
+        return;
+      }
+      if (command === "apply team result" && team.snapshot().phase === "done") {
+        try {
+          await team.finish("apply", repo, () => true);
+          addMessage("assistant", "Applied only to the disposable preview fixture checkout (not your project). The checkout is now dirty; clean the fixture before another task can start.");
+        } catch (error) {
+          addMessage("assistant", `Fixture-only apply failed: ${error.message}`);
+        }
+        return;
+      }
       addMessage("assistant", "This message stayed in Main chat. This offline preview doesn’t contact Pi or the team.");
     },
     noteStore: { read: async () => "", readAttachments: async () => [], write: async () => {} },

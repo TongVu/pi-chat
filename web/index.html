@@ -217,13 +217,13 @@
                 <button id="team-submit" type="submit" class="team-icon" aria-label="Send requirement" title="Send requirement (Enter)" aria-keyshortcuts="Enter" disabled>
                   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>
                 </button>
-                <button id="team-cancel-start" type="button" class="secondary team-icon" aria-label="Stop team" title="Stop team" hidden>
+                <button id="team-cancel-start" type="button" class="secondary team-icon" aria-label="Cancel team preparation" title="Cancel team preparation" hidden>
                   <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
                 </button>
               </div>
             </div>
           </div>
-          <p class="team-setup-hint">Defaults: Product owner and architect use Sol · medium; implementers use Luna · high. Configure each role with its gear before starting. Up to 10 text files or PNG, JPEG, GIF, and WebP images. The team sees only what you send in Teams; edits stay in a shared workspace, separate from your checkout.</p>
+          <p class="team-setup-hint">Defaults: Product owner and architect use Sol · medium; implementers use Luna · high. Configure each role with its gear before starting. Up to 10 text files or PNG, JPEG, GIF, and WebP images. The team sees only what you send in Teams; edits stay in a separate retained workspace. After applying, clean or commit the original checkout before starting another task.</p>
           <p id="team-setup-status" role="status"></p>
         </form>
       </div>
@@ -342,10 +342,11 @@
     <div id="team-roster-view">
       <div id="team-roles" role="group" aria-label="Team roles" hidden></div>
       <div class="team-result-actions">
+        <button id="team-new-task" type="button" class="secondary" hidden>New task</button>
         <button id="team-open-result" type="button" class="secondary" aria-label="View team result" title="View team result" aria-controls="team-result" hidden><span class="team-result-action-icon" aria-hidden="true">⁉️</span> <span>View team result</span></button>
         <button id="team-apply-result" type="button" class="secondary" aria-label="Apply team result" title="Apply team result" aria-haspopup="dialog" aria-controls="team-apply-dialog" hidden><span class="team-result-action-icon" aria-hidden="true">✅</span> <span>Apply team result</span></button>
       </div>
-      <button id="team-stop" type="button" class="secondary team-icon" aria-label="Stop team" title="Stop team" hidden>
+      <button id="team-stop" type="button" class="secondary team-icon" aria-label="Discard unfinished team task" title="Discard unfinished team task" hidden>
         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
       </button>
     </div>

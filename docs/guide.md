@@ -116,11 +116,13 @@ Click a pixel pet to read that role’s conversation and tool activity, then cli
 
 Teams shows progress, with the round number secondary. Open **Context** for the original Markdown requirement and the Product Owner’s ordered list of planned changes for the current round. Click the **Expand context** icon next to the tab for a wider, scrollable view; **Close** or **Esc** returns you to the sidebar. After review, **⁉️ View team result** becomes available in the sidebar without interrupting Main chat. It opens the requirement, a copyable workspace path, and a list of changed files. Select a file to inspect its diff; use the workspace for the full changes if the preview is limited. The runner checks the patch with Git without executing generated code. It sends the Teams brief, round feedback and directions, workspace, file list, and review notes to the originating Main chat. Main chat reviews and reports back automatically, or queues the report if it is busy. It leads with a verified runnable preview when a trusted preview workflow is available and says what could not be verified otherwise. The Git check is not an app test. Switching branches before delivery leaves the result in Teams rather than sending it to the wrong branch.
 
-To request a change, tell Main chat what you want changed. The speech bubble in **Team result** returns you there. A task can have up to three reviewed rounds, including the initial round; fixes sent back during review do not count as another round. At acceptance or the cap, Main chat compares the result with your original requirement and latest feedback. Choose **✅ Apply team result** in the sidebar and confirm, or type **Apply team result** in Main chat. This applies the same checked patch to a clean checkout at the team's starting commit. Type **Discard team result** in Main chat to leave it unapplied. Both choices stop the team and retain its workspace. Apply does not stage, commit, merge, or push the changes.
+To request a change, tell Main chat what you want changed. The speech bubble in **Team result** returns you there. A task can have up to three reviewed rounds, including the initial round; fixes sent back during review do not count as another round. At acceptance or the cap, Main chat compares the result with your original requirement and latest feedback. Choose **✅ Apply team result** in the sidebar and confirm, or type **Apply team result** in Main chat. This applies the same checked patch to a clean checkout at the team's starting commit. Type **Discard team result** in Main chat to leave it unapplied. Both choices finish the task and retain its workspace. Apply does not stage, commit, merge, or push the changes.
 
-Files can be picked, pasted, or dropped with the same limits as the chat composer. Large text uploads are saved locally and passed by path. Images require image input to be enabled in Pi. Rejected starts leave the brief and files in the draft.
+After Apply or Discard, the final result and workspace remain inspectable in Teams. Choose **New task** for a fresh sidebar brief, or start the next task from Main chat using either a freshly prepared brief and the exact **Start team** confirmation or an eligible auto-delegated request. New tasks start at Round 1 in a distinct workspace with fresh worker conversations; prior workspaces are retained. Only one task can be unresolved at a time. If you applied a result, make the original checkout clean (for example, commit or otherwise clean the applied changes) before another team can start. A rejected start keeps its brief and attachments so you can retry after resolving the reported issue. Feedback before Apply/Discard continues the current task and uses its remaining reviewed rounds; it is not a new task.
 
-Closing the browser or reopening with `/chat` does not stop the team while that Pi session is running. **Stop team** ends it explicitly. Ending or switching the Pi session clears the live role state; the workspace stays under the Pi agent directory. There is no automatic commit, merge, push, or deletion. Remove a workspace with `git worktree remove` after you no longer need it.
+Files can be picked, pasted, or dropped with the same limits as the chat composer. Large text uploads are saved locally and passed by path. Images require image input to be enabled in Pi.
+
+Closing the browser or reopening with `/chat` does not stop the team while that Pi session is running. **Discard unfinished task** ends active work explicitly and retains its workspace; it does not silently unlock a new task during preparation or apply. Ending or switching the Pi session clears the live role state; the workspace stays under the Pi agent directory. There is no automatic commit, merge, push, or deletion. Remove a workspace with `git worktree remove` after you no longer need it.
 
 ## Chat dashboard
 
@@ -385,8 +387,14 @@ selection or visual layout in a real browser.
 To try the real Teams page and runner without calling a model, run
 `node docs/mockups/team-setup-preview.mjs` and open the printed loopback URL.
 Send a long requirement, open **Context**, and click the expand icon next to the tab.
-After closing it, inspect the combined changes via **View team result**. Simulated
-workers write demo files in a temporary Git repository. No files in your checkout are edited.
+After closing it, inspect the combined changes via **View team result**. To demonstrate the
+finish-and-start-again flow, type exactly **Discard team result** in Main chat,
+then choose **New task** in the sidebar and send another brief. The preview uses
+simulated workers in a temporary Git repository; sidebar Apply and typed
+**Apply team result** affect only that disposable fixture checkout. Apply leaves
+the fixture dirty, so discard is the simplest way to demonstrate task B without
+cleaning it. The preview does not exercise real Pi Main-chat delegation or apply
+changes to your checkout.
 
 ### Verification so far
 

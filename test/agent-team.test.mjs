@@ -288,9 +288,10 @@ test("the shared worktree starts from committed HEAD, exposes the combined diff,
   await writeFile(join(repo, "app.txt"), "base");
   git("add", "app.txt");
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "feat: add fixture");
-  await writeFile(join(repo, "app.txt"), "unstaged user changes");
   const workspace = await prepareTeamWorkspace(repo);
   t.after(() => rm(dirname(workspace.cwd), { recursive: true, force: true }));
+  await writeFile(join(repo, "app.txt"), "unstaged user changes");
+  await assert.rejects(prepareTeamWorkspace(repo), /clean checkout/);
   const root = await realpath(workspace.cwd);
   const other = await realpath(repo);
   assert.equal(await readFile(join(root, "app.txt"), "utf8"), "base");
@@ -352,6 +353,83 @@ test("team retains the requirement, caps feedback at three reviews, and stops on
   assert.equal(disposed.length, 4);
 });
 
+test("a disposed task remains inspectable until a fresh task starts, then the next task has clean round-one state", async (t) => {
+  const { team, calls } = mockTeam();
+  t.after(team.close);
+  team.start("Task A");
+  const taskA = team.snapshot().taskId;
+  for (let stage = 0; stage < 5; stage++) {
+    await turn();
+    calls[stage].finish("done", "Task A stage complete");
+  }
+  await turn();
+  assert.equal(team.snapshot().phase, "done");
+  await team.finish("discard", paths.cwd, () => true);
+  const retained = team.snapshot();
+  assert.equal(retained.disposition, "discarded");
+  assert.equal(retained.result, exampleChanges);
+  assert.equal(retained.canStart, true);
+  team.start("Task B");
+  assert.equal(team.snapshot().taskId, taskA, "A remains inspectable while B is preparing");
+  assert.equal(team.snapshot().result, exampleChanges);
+  await turn();
+  const next = team.snapshot();
+  assert.notEqual(next.taskId, taskA);
+  assert.equal(next.round, 1);
+  assert.equal(next.disposition, undefined);
+  assert.equal(next.result, undefined);
+  assert.equal(team.snapshot().brief, "Task B");
+  for (const { id, pause } of next.roles) {
+    assert.equal(pause, 0);
+    const messages = team.snapshot(id).messages;
+    if (id === "po") {
+      assert.deepEqual(messages.map(({ who }) => who), ["Assignment"]);
+      assert.match(messages[0].text, /Task B/);
+      assert.doesNotMatch(messages[0].text, /Task A/);
+    } else assert.deepEqual(messages, []);
+  }
+  assert.notEqual(calls[5].worker, calls[0].worker, "task B opens a fresh worker conversation");
+});
+
+test("a deferred final inspection from discarded task A cannot publish an outcome or apply token onto task B", async (t) => {
+  let resolveInspection;
+  let inspectionStarted = false;
+  let workspaceNumber = 0;
+  const { team, calls } = mockTeam({
+    prepare: async () => ({ cwd: `/tmp/task-${++workspaceNumber}`, head: `head-${workspaceNumber}` }),
+    inspectWorkspace: async (_workspace, includeDiff = false) => {
+      if (!includeDiff) return { files: "", diff: "", truncated: false };
+      if (!inspectionStarted) {
+        inspectionStarted = true;
+        return new Promise((resolve) => { resolveInspection = resolve; });
+      }
+      return exampleChanges;
+    },
+  });
+  t.after(team.close);
+  team.start("Task A");
+  const taskA = team.snapshot().taskId;
+  for (let stage = 0; stage < 5; stage++) {
+    await until(() => calls.length > stage, `task A stage ${stage} did not start`);
+    calls[stage].finish("done", "A stage complete");
+  }
+  await until(() => inspectionStarted, "task A's final inspection did not start");
+  team.discardUnfinished(taskA, () => true);
+  assert.equal(team.snapshot().disposition, "discarded");
+  team.start("Task B");
+  await until(() => calls.length > 5, "task B did not start");
+  const taskB = team.snapshot().taskId;
+  assert.notEqual(taskB, taskA);
+  assert.equal(team.snapshot().round, 1);
+  resolveInspection(exampleChanges);
+  await turn();
+  const current = team.snapshot();
+  assert.equal(current.taskId, taskB);
+  assert.equal(current.phase, "active");
+  assert.equal(current.result, undefined);
+  assert.equal(current.applyToken, undefined);
+});
+
 test("apply checks the reviewed Git patch and leaves the result unstaged", async (t) => {
   const repo = await mkdtemp(join(tmpdir(), "team-apply-test-"));
   t.after(() => rm(repo, { recursive: true, force: true }));
@@ -362,7 +440,12 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "feat: add fixture");
   const workspace = await prepareTeamWorkspace(repo);
   t.after(() => rm(dirname(workspace.cwd), { recursive: true, force: true }));
-  const { team, calls } = mockTeam({ prepare: async () => workspace, inspectWorkspace: inspectTeamWorkspace });
+  let nextWorkspace = workspace;
+  const { team, calls } = mockTeam({ prepare: async ({ workspace: currentWorkspace }) => {
+    if (currentWorkspace) return currentWorkspace;
+    if (nextWorkspace) { const prepared = nextWorkspace; nextWorkspace = undefined; return prepared; }
+    return prepareTeamWorkspace(repo);
+  }, inspectWorkspace: inspectTeamWorkspace });
   t.after(team.close);
   team.start("Edit the fixture");
   for (let stage = 0; stage < 5; stage++) {
@@ -402,13 +485,22 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
   assert.equal(git("rev-parse", "HEAD").trim(), workspace.head);
   assert.match(git("status", "--porcelain"), / M app\.txt\n\?\? new\.txt/);
   assert.equal(await readFile(join(repo, "new.txt"), "utf8"), "new file\n");
+  await assert.rejects(prepareTeamWorkspace(repo), /clean checkout/);
+  git("reset", "--hard", workspace.head);
+  git("clean", "-fd");
+  team.start("Task B after cleaning the applied fixture checkout");
+  await until(() => team.snapshot().round === 1 && team.snapshot().taskId !== confirmation.taskId, "task B did not install after applying A and cleaning the fixture");
+  const workspaceB = team.snapshot().workspace;
+  assert.notEqual(workspaceB.cwd, workspace.cwd, "task B gets a distinct retained worktree");
+  assert.equal(workspaceB.head, workspace.head);
+  t.after(() => rm(dirname(workspaceB.cwd), { recursive: true, force: true }));
 });
 
 test("team API binds explicit apply to a same-origin current-round token and rejects stale confirmations", async (t) => {
   let accepted = 0;
   let branchCurrent = false;
   const team = {
-    snapshot: () => ({ round: 2, phase: "done" }),
+    snapshot: () => ({ round: 2, phase: "done", taskId: "task-one" }),
     validateApplyToken: (token) => token === "current-token",
     finish: async (action, cwd, isCurrent) => { assert.equal(action, "apply"); assert.equal(cwd, "/checkout"); assert.equal(isCurrent(), true); accepted++; },
     close() {},
@@ -418,7 +510,7 @@ test("team API binds explicit apply to a same-origin current-round token and rej
   const url = new URL(opened.url);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const send = (body, overrides) => fetch(`${url.origin}/api/team`, { method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body) });
-  const confirmation = { action: "apply", round: 2, applyToken: "current-token" };
+  const confirmation = { action: "apply", taskId: "task-one", round: 2, applyToken: "current-token" };
   assert.equal((await send(confirmation, { Authorization: "" })).status, 401);
   assert.equal((await send(confirmation, { Origin: "http://another.invalid" })).status, 403);
   assert.equal((await send({ action: "apply", round: 1, applyToken: "current-token" })).status, 400);
@@ -439,7 +531,7 @@ test("apply listener currency predicate rejects a post-confirmation stale transi
   let listenerCurrent = true;
   let writes = 0;
   const team = {
-    snapshot: () => ({ round: 1, phase: "done" }),
+    snapshot: () => ({ round: 1, phase: "done", taskId: "task-one" }),
     validateApplyToken: (token) => token === "valid-token",
     finish: async (_action, _cwd, isCurrent) => {
       listenerCurrent = false; // Simulate a branch/listener transition after confirmation but before the write.
@@ -455,7 +547,7 @@ test("apply listener currency predicate rejects a post-confirmation stale transi
   const response = await fetch(`${url.origin}/api/team`, {
     method: "POST",
     headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "apply", round: 1, applyToken: "valid-token" }),
+    body: JSON.stringify({ action: "apply", taskId: "task-one", round: 1, applyToken: "valid-token" }),
   });
   assert.equal(response.status, 400);
   assert.match((await response.json()).error, /changed/);
@@ -471,7 +563,10 @@ test("team API requires the live chat token and same-origin POSTs; close dispose
   const url = new URL(opened.url);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const api = (path, options) => fetch(url.origin + path, options);
-  const start = (headers) => api("/api/team", { method: "POST", headers, body: JSON.stringify({ action: "start", brief: "Test" }) });
+  const start = async (headers) => {
+    const snapshot = await (await api("/api/team", { headers })).json();
+    return api("/api/team", { method: "POST", headers, body: JSON.stringify({ action: "start", attemptGeneration: snapshot.taskGeneration, brief: "Test" }) });
+  };
   assert.equal((await api("/api/team")).status, 401);
   assert.equal((await start({ ...headers, Origin: "http://another.invalid" })).status, 403);
   assert.equal((await (await api("/api/response", { headers })).json()).team, true);
@@ -492,6 +587,31 @@ test("team API requires the live chat token and same-origin POSTs; close dispose
   assert.equal(delivered, false);
 });
 
+test("browser Stop cannot discard after a Main-chat branch switch and only discards unfinished work", async (t) => {
+  let branchCurrent = true;
+  const { team } = mockTeam();
+  const opened = await startChatServer({ chat: { team, isTeamActionCurrent: () => branchCurrent } });
+  t.after(opened.close);
+  const url = new URL(opened.url);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const post = (body) => fetch(`${url.origin}/api/team`, { method: "POST", headers, body: JSON.stringify(body) });
+  const initial = await (await fetch(`${url.origin}/api/team`, { headers })).json();
+  assert.equal((await post({ action: "start", brief: "Unfinished task", attemptGeneration: initial.taskGeneration })).status, 202);
+  await until(() => team.snapshot().phase === "active", "team did not become active");
+  const taskId = team.snapshot().taskId;
+  branchCurrent = false;
+  const staleStop = await post({ action: "stop", taskId });
+  assert.equal(staleStop.status, 400);
+  assert.equal(team.snapshot().phase, "active");
+  assert.equal(team.snapshot().disposition, undefined, "a stale browser action does not unlock the task");
+  branchCurrent = true;
+  assert.equal((await post({ action: "stop", taskId })).status, 202);
+  assert.equal(team.snapshot().phase, "stopped");
+  assert.equal(team.snapshot().disposition, "discarded");
+  assert.equal(team.snapshot().canStart, true);
+  assert.equal((await post({ action: "stop", taskId })).status, 400, "a reviewed/disposed task is not stopped again");
+});
+
 test("closing and reopening the browser view keeps the running team and workspace", async (t) => {
   const { team, calls, disposed } = mockTeam();
   t.after(team.close);
@@ -506,7 +626,8 @@ test("closing and reopening the browser view keeps the running team and workspac
     });
   };
   const first = await open();
-  assert.equal((await first("/api/team", { action: "start", brief: "One task" })).status, 202);
+  const attemptGeneration = (await (await first("/api/team")).json()).taskGeneration;
+  assert.equal((await first("/api/team", { action: "start", attemptGeneration, brief: "One task" })).status, 202);
   assert.equal((await first("/api/close", {})).status, 200);
   const second = await open();
   const snapshot = await (await second("/api/team?role=po")).json();
@@ -669,10 +790,10 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal(window.document.activeElement, composer);
   const stop = $("team-stop");
   const mainCard = window.document.querySelector('.team-card[data-role="lead"]');
-  assert.equal(mainCard.nextElementSibling, stop, "Stop team is a separate button in the Main conversation row");
+  assert.equal(mainCard.nextElementSibling, stop, "Discard unfinished team task is a separate button in the Main conversation row");
   assert.equal(stop.hidden, false);
-  assert.equal(stop.getAttribute("aria-label"), "Stop team");
-  assert.equal(stop.title, "Stop team");
+  assert.equal(stop.getAttribute("aria-label"), "Discard unfinished team task");
+  assert.equal(stop.title, "Discard unfinished team task and retain its workspace");
   assert.ok(stop.querySelector('svg[aria-hidden="true"]'));
   assert.equal(stop.textContent.trim(), "");
   $("team-context-tab").click();
@@ -705,7 +826,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   await turn();
   await runPoll();
   await until(() => !$("team-open-result").hidden, "Combined result did not become available");
-  assert.equal(stop.hidden, true, "Stop team is no longer shown when review is complete");
+  assert.equal(stop.hidden, true, "discard unfinished control is hidden when review is complete");
   assert.equal($("team-result").hidden, true, "completion must not interrupt Main chat");
   assert.equal(composer.readOnly, false);
   for (const [id, icon, label] of [["team-open-result", "⁉️", "View team result"], ["team-apply-result", "✅", "Apply team result"]]) {
@@ -893,7 +1014,8 @@ test("the composer shows its stop icon while the team is preparing worktrees", a
   t.after(() => { team.close(); prep.resolve(paths); });
   const ui = mountAgentTeam(window, { onViewChange() {}, async api(_path, body) {
     if (body?.action === "start") team.start(body.brief, body.attachments);
-    if (body?.action === "stop") team.close();
+    if (body?.action === "cancel-start") team.cancelStart(body.attemptGeneration);
+    if (body?.action === "stop") team.discardUnfinished(body.taskId, () => true);
     return team.snapshot();
   } });
   await ui.refresh();
@@ -909,12 +1031,13 @@ test("the composer shows its stop icon while the team is preparing worktrees", a
   await turn();
   prep.resolve(paths);
   await turn();
-  assert.equal(team.snapshot().phase, "stopped");
-  assert.equal(calls.length, 0);
-  assert.match($("team-status").textContent, /Team stopped/);
+  assert.equal(team.snapshot().phase, "idle", "cancelling initial preparation restores the idle slot");
+  assert.equal(team.snapshot().canStart, true);
+  assert.equal(calls.length, 0, "cancelled preparation must not start workers");
+  assert.match($("team-status").textContent, /preparation was cancelled/i);
 });
 
-test("the Main conversation stop icon stops an active team without navigating Main", async (t) => {
+test("the Main conversation discard control discards unfinished work without navigating Main", async (t) => {
   const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
   t.after(() => dom.window.close());
   const { window } = dom;
@@ -925,7 +1048,7 @@ test("the Main conversation stop icon stops an active team without navigating Ma
   let mainFocus = 0;
   const ui = mountAgentTeam(window, { onViewChange() {}, focusMain() { mainFocus++; }, async api(_path, body) {
     if (body) actions.push(body.action);
-    if (body?.action === "stop") team.close();
+    if (body?.action === "stop") team.discardUnfinished(body.taskId, () => true);
     return team.snapshot();
   } });
   team.start("Build the status screen");
@@ -939,6 +1062,7 @@ test("the Main conversation stop icon stops an active team without navigating Ma
   await until(() => $("team-stop").hidden);
   assert.deepEqual(actions, ["stop"]);
   assert.equal(team.snapshot().phase, "stopped");
+  assert.equal(team.snapshot().disposition, "discarded");
   assert.equal(mainFocus, before, "stopping is independent from the Main conversation button");
 });
 
@@ -1007,7 +1131,7 @@ test("team role controls support keyboard selection and dismissal, update one ro
   let phase = "idle";
   const roles = [{ id: "po", name: "Product owner" }, { id: "architect", name: "Software architect" }, { id: "backend", name: "Backend implementer" }, { id: "frontend", name: "Frontend implementer" }];
   const posts = [];
-  const current = () => ({ phase, revision: 1, modelChoices, settings, roles: roles.map((role) => ({ ...role, ...settings[role.id], status: "queued" })) });
+  const current = () => ({ phase, canStart: phase === "idle", revision: 1, modelChoices, settings, roles: roles.map((role) => ({ ...role, ...settings[role.id], status: "queued" })) });
   const ui = mountAgentTeam(dom.window, { onViewChange() {}, api: async (_path, body) => {
     if (body?.action === "settings") { posts.push(body); Object.assign(settings[body.role], body.settings); return current(); }
     return current();
@@ -1165,7 +1289,7 @@ test("the sidebar opens a pet's transcript and routes direction only to its paus
   t.after(() => dom.window.close());
   const d = dom.window.document;
   const posts = [];
-  const snapshot = { phase: "active", revision: 1, roles: [
+  const snapshot = { phase: "active", revision: 1, taskId: "task-pause", roles: [
     { id: "po", name: "Product owner", status: "paused", report: "Need a decision", pause: 1 },
     { id: "backend", name: "Backend implementer", status: "working" },
     { id: "frontend", name: "Frontend implementer", status: "working" },
@@ -1198,7 +1322,7 @@ test("the sidebar opens a pet's transcript and routes direction only to its paus
   d.getElementById("team-input").value = "Keep the smaller scope";
   d.getElementById("team-direction").dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
   await turn();
-  assert.deepEqual(posts, [{ action: "resume", role: "po", pause: 1, direction: "Keep the smaller scope" }]);
+  assert.deepEqual(posts, [{ action: "resume", taskId: "task-pause", role: "po", pause: 1, direction: "Keep the smaller scope" }]);
   lead.click();
   assert.equal(ui.viewingTeam(), false);
   assert.equal(d.getElementById("team-conversation").hidden, true);

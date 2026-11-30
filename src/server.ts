@@ -117,7 +117,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
             // This predicate is also called after awaits immediately before Git writes. It must
             // never send a response; the request handler owns the single rejection response.
             const teamCurrent = () => !expired && isCurrent() && (chat.isTeamApplyCurrent?.() ?? true);
-            if (Object.keys(body).sort().join(",") !== "action,applyToken,round" || body.round !== snapshot.round ||
+            if (Object.keys(body).sort().join(",") !== "action,applyToken,round,taskId" || body.round !== snapshot.round || body.taskId !== snapshot.taskId ||
                 !teamCurrent() || !chat.team.validateApplyToken(body.applyToken)) {
               throw new Error("This apply confirmation is stale or no longer available. Review the current team result.");
             }
@@ -129,15 +129,45 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           if ((body?.action === "resume" || body?.action === "feedback") && chat.team.snapshot().mainChatManaged) {
             throw new Error("Use Main chat for team direction and feedback.");
           }
-          if (body?.action === "start" || body?.action === "feedback") chat.team.start(body.brief, body.attachments, body.action === "feedback");
-          else if (body?.action === "resume") chat.team.resume(body.role, body.pause, body.direction);
+          if (body?.action === "cancel-start") {
+            const snapshot = chat.team.snapshot();
+            if (Object.keys(body).sort().join(",") !== "action,attemptGeneration" || body.attemptGeneration !== snapshot.taskGeneration) {
+              throw new Error("This Teams preparation is stale. Refresh Teams before cancelling.");
+            }
+            chat.team.cancelStart(body.attemptGeneration);
+            reply(200, chat.team.snapshot());
+            return;
+          }
+          if (body?.action === "start") {
+            const snapshot = chat.team.snapshot();
+            if (Object.keys(body).some((key) => !["action", "brief", "attachments", "attemptGeneration"].includes(key)) ||
+                body.attemptGeneration !== snapshot.taskGeneration || !snapshot.canStart) {
+              throw new Error("This new-task setup is stale or a Teams task is still unresolved. Refresh Teams and finish the current task first.");
+            }
+            chat.team.start(body.brief, body.attachments);
+          } else if (body?.action === "feedback") {
+            if (body.taskId !== chat.team.snapshot().taskId) throw new Error("This feedback belongs to an older Teams task. Refresh Teams before continuing.");
+            chat.team.start(body.brief, body.attachments, true);
+          } else if (body?.action === "resume") {
+            if (body.taskId !== chat.team.snapshot().taskId) throw new Error("This direction belongs to an older Teams task. Refresh Teams before continuing.");
+            chat.team.resume(body.role, body.pause, body.direction);
+          }
           else if (body?.action === "settings") {
             if (typeof body.role !== "string" || !body.settings || typeof body.settings !== "object" || Array.isArray(body.settings)) throw new Error("Choose a role, model, and thinking effort.");
             const snapshot = chat.team.updateSettings(body.role, body.settings);
             reply(200, snapshot);
             return;
           }
-          else if (body?.action === "stop") chat.team.close();
+          else if (body?.action === "stop") {
+            const snapshot = chat.team.snapshot();
+            const actionCurrent = () => !expired && isCurrent() && (chat.isTeamActionCurrent?.() ?? true);
+            if (Object.keys(body).sort().join(",") !== "action,taskId" || body.taskId !== snapshot.taskId ||
+                snapshot.phase !== "active" || !actionCurrent()) {
+              throw new Error("Discard unfinished work only from its originating Main chat branch. Reviewed results must be discarded explicitly in Main chat.");
+            }
+            await chat.team.discardUnfinished(body.taskId, actionCurrent);
+            if (!checkCurrent()) return;
+          }
           else throw new Error("Unknown team action.");
           reply(202, { ok: true });
           return;

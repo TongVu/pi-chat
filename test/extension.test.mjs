@@ -100,7 +100,7 @@ test("Main chat can prepare and confirm a note brief without forwarding unrelate
   t.after(() => rm(dir, { recursive: true, force: true }));
   const starts = [], branch = [];
   const f = fixture(t, { createTeam: () => ({
-    snapshot: () => ({ phase: starts.length ? "active" : "idle", revision: starts.length, roles: [] }),
+    snapshot: () => ({ phase: starts.length ? "active" : "idle", revision: starts.length, taskId: "task-one", taskGeneration: 0, canStart: !starts.length, roles: [] }),
     start: (...args) => starts.push(args), close() {},
   }) });
   f.ctx.sessionManager.getSessionDir = () => dir;
@@ -140,7 +140,50 @@ test("Main chat can prepare and confirm a note brief without forwarding unrelate
   await assert.rejects(delegate({ action: "prepare", brief: "Different work" }), /existing brief/);
   await delegate({ action: "confirm" });
   assert.deepEqual(starts, [[brief, [original]]]);
-  await assert.rejects(delegate({ action: "confirm" }), /already started/);
+  await assert.rejects(delegate({ action: "confirm" }), /unresolved team task/);
+});
+
+test("manual and auto delegation both reserve a fresh task slot after disposition", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-chat-next-task-delegation-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let snapshot = { phase: "stopped", revision: 3, taskId: "task-A", taskGeneration: 8, canStart: true, disposition: "discarded", roles: [] };
+  const starts = [], branch = [];
+  const f = fixture(t, { createTeam: () => ({
+    snapshot: () => snapshot,
+    start: (...args) => {
+      starts.push(args);
+      snapshot = { ...snapshot, phase: "starting", taskGeneration: snapshot.taskGeneration + 1, canStart: false };
+    },
+    close() {},
+  }) });
+  f.ctx.sessionManager.getSessionDir = () => dir;
+  f.ctx.sessionManager.getBranch = () => branch;
+  const user = (id, content) => branch.push({ id, type: "message", message: { role: "user", content } });
+  const delegate = (params) => f.tools.get("pi_chat_delegate").execute("call", params, undefined, undefined, f.ctx);
+  await f.run();
+  const url = openedUrl(f.notices);
+  const api = async (body) => fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
+    ...(body && { method: "POST", body: JSON.stringify(body) }) });
+
+  user("prepare-B", "Please delegate this implementation request to Teams");
+  const brief = "Task B prepared with a freshly reviewed brief.";
+  const prepared = await delegate({ action: "prepare", brief });
+  branch.push({ id: "draft-B", type: "message", message: { role: "toolResult", toolName: "pi_chat_delegate", ...prepared } });
+  user("confirm-B", "Start team");
+  await delegate({ action: "confirm" });
+  assert.deepEqual(starts[0], [brief, undefined]);
+
+  // Simulate explicit disposition of B; the chat-level preference survives the task boundary.
+  snapshot = { ...snapshot, phase: "stopped", taskId: "task-B", taskGeneration: snapshot.taskGeneration + 1,
+    canStart: true, disposition: "discarded" };
+  assert.equal((await api({ action: "auto-delegate", enabled: true })).status, 200);
+  const sections = {};
+  f.handlers.get("before_agent_start")({ messageType: "user", systemPromptOptions: { sections } }, f.ctx);
+  assert.match(sections.pi_chat_auto_delegation, /Auto-delegate to Teams is ON/);
+  user("auto-C", "Implement another clear request");
+  const automaticallyStarted = await delegate({ action: "start", brief: "Task C is a separate request." });
+  assert.deepEqual(automaticallyStarted.details.delegation, { started: true, brief: "Task C is a separate request.", attachments: [] });
+  assert.deepEqual(starts[1], ["Task C is a separate request.", undefined], "auto start sends no attachments");
 });
 
 test("Auto-delegate grants a scoped start only to a new user run and can be revoked", async (t) => {
@@ -148,7 +191,7 @@ test("Auto-delegate grants a scoped start only to a new user run and can be revo
   t.after(() => rm(dir, { recursive: true, force: true }));
   const starts = [], branch = [];
   const f = fixture(t, { createTeam: () => ({
-    snapshot: () => ({ phase: "idle", revision: 0, roles: [] }),
+    snapshot: () => ({ phase: "idle", revision: 0, taskId: "task-one", taskGeneration: 0, canStart: true, roles: [] }),
     start: (...args) => starts.push(args), close() {},
   }) });
   f.ctx.sessionManager.getBranch = () => branch;
@@ -272,10 +315,14 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
     }
     assert.fail("Timed out waiting for the team");
   }
-  const start = (request, action, brief, attachments) => request("/api/team", { action, brief, attachments });
+  const start = async (request, action, brief, attachments) => {
+    const snapshot = await request("/api/team");
+    return request("/api/team", { action, brief, attachments, ...(action === "start" ? { attemptGeneration: snapshot.taskGeneration } : { taskId: snapshot.taskId }) });
+  };
   const direct = async (request, direction) => {
+    const snapshot = await request("/api/team");
     const role = await waitFor(async () => (await request("/api/team")).roles.find(({ status }) => status === "paused"));
-    return request("/api/team", { action: "resume", role: role.id, pause: role.pause, direction });
+    return request("/api/team", { action: "resume", taskId: snapshot.taskId, role: role.id, pause: role.pause, direction });
   };
   await f.run();
   let request = connect();
@@ -297,7 +344,7 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
   assert.equal(delivered[0].message.display, false);
   const info = ({ message }) => JSON.parse(message.content.split("\n\n").at(-1));
   assert.deepEqual(info(delivered[0]), {
-    round: 1, brief: "Show the role conversation", feedback: "", directions: [{ role: "Software architect", text: "Keep only the reply composer" }],
+    taskId: info(delivered[0]).taskId, round: 1, brief: "Show the role conversation", feedback: "", directions: [{ role: "Software architect", text: "Keep only the reply composer" }],
     earlierDirectionsOmitted: false, workspace: { cwd: "/tmp/team-result", head: "base" }, changedFiles: " M ui.js", changesTruncated: false,
     reports: { scope: "Stage handoff", design: "Stage handoff", backend: "Stage handoff", frontend: "Stage handoff", review: "Review notes: preview not run" },
   });
@@ -371,9 +418,16 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
     }),
   });
   f.ctx.sessionManager.getBranch = () => branch;
-  const coordinate = (params) => f.tools.get("pi_chat_team").execute("call", params, undefined, undefined, f.ctx);
-  const request = (url, body) => fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
-    ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  let taskA;
+  const coordinate = (params) => f.tools.get("pi_chat_team").execute("call", { taskId: taskA, ...params }, undefined, undefined, f.ctx);
+  const request = async (url, body) => {
+    if (body && ["start", "feedback", "resume"].includes(body.action)) {
+      const current = await (await fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}` } })).json();
+      body = { ...body, ...(body.action === "start" ? { attemptGeneration: current.taskGeneration } : { taskId: current.taskId }) };
+    }
+    return fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
+      ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  };
   const waitFor = async (count) => {
     for (let i = 0; i < 100 && delivered.length < count; i++) await delay(10);
     assert.equal(delivered.length, count);
@@ -381,14 +435,15 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
   };
   const blocker = ({ message }) => {
     assert.equal(message.customType, "pi-chat-team-blocker");
-    const { round, role, pause } = JSON.parse(message.content.split("\n\n").at(-1));
-    return { round, role, pause };
+    const { taskId, round, role, pause } = JSON.parse(message.content.split("\n\n").at(-1));
+    return { taskId, round, role, pause };
   };
   await f.run();
   const url = openedUrl(f.notices);
   assert.equal((await request(url, { action: "start", brief: "Improve the dashboard" })).status, 202);
   const first = await waitFor(1);
   const direction = blocker(first);
+  taskA = direction.taskId;
   assert.deepEqual(first.options, { triggerTurn: true, deliverAs: "followUp" });
   assert.match(first.message.content, /Which view should be the default/);
   assert.equal((await (await request(url)).json()).mainChatManaged, true);
@@ -423,6 +478,18 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
   const stopped = await (await request(openedUrl(f.notices))).json();
   assert.equal(stopped.phase, "stopped");
   assert.equal(stopped.disposition, "discarded");
+  assert.equal(stopped.taskId, taskA);
+  const taskBStart = await request(openedUrl(f.notices), { action: "start", brief: "Start an independent task B" });
+  assert.equal(taskBStart.status, 202);
+  let taskB;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const snapshot = await (await request(openedUrl(f.notices))).json();
+    if (snapshot.taskId !== taskA && snapshot.round === 1) { taskB = snapshot; break; }
+    await delay(10);
+  }
+  assert.ok(taskB, "task B should install at round 1");
+  assert.equal(taskB.brief, "Start an independent task B");
+  await assert.rejects(() => coordinate({ taskId: taskA, round: 1, text: "stale A feedback" }), /older task/);
   f.handlers.get("session_before_tree")();
   branch.push(user("other-branch", "Another request"));
   await assert.rejects(() => coordinate({ round: 2, text: "Wrong branch" }), /No team to coordinate/);
@@ -461,8 +528,9 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
   });
   await f.run();
   const url = openedUrl(f.notices);
+  const initial = await (await fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}` } })).json();
   const response = await fetch(`${url.origin}/api/team`, { method: "POST", headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "start", brief: "Improve the dashboard" }) });
+    body: JSON.stringify({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Improve the dashboard" }) });
   assert.equal(response.status, 202);
   const waitFor = async (count) => {
     for (let i = 0; i < 100 && messages.length < count; i++) await delay(10);
@@ -472,8 +540,8 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
   const blocker = await waitFor(1);
   assert.equal(blocker.customType, "pi-chat-team-blocker");
   assert.match(blocker.content, /set returnTo to frontend/);
-  const { round, role, pause } = JSON.parse(blocker.content.split("\n\n").at(-1));
-  const coordinate = (params) => f.tools.get("pi_chat_team").execute("call", params, undefined, undefined, f.ctx);
+  const { taskId, round, role, pause } = JSON.parse(blocker.content.split("\n\n").at(-1));
+  const coordinate = (params) => f.tools.get("pi_chat_team").execute("call", { taskId, ...params }, undefined, undefined, f.ctx);
   await assert.rejects(() => coordinate({ round, role, pause, returnTo: "review", text: "Invalid" }), /Only a paused final review/);
   await coordinate({ round, role, pause, returnTo, text: "Fix the specific review finding" });
   await assert.rejects(() => coordinate({ round, role, pause, returnTo, text: "Duplicate" }), /no longer current/);

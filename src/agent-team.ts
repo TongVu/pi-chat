@@ -34,6 +34,7 @@ const roles = {
   frontend: "Frontend implementer",
   architect: "Software architect",
 };
+const roleAttemptMinutes = 10;
 const stages = {
   scope: { role: "po", needs: [], task: "Define scope, acceptance criteria, and the product constraints for both implementers." },
   design: { role: "architect", needs: ["scope"], task: "Define the smallest viable design. Tell the implementers who should change what and how their changes must work together. Flag consequential decisions for the user." },
@@ -481,9 +482,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         interrupted = undefined;
         previousFailure = undefined;
         const deadline = setTimeout(() => {
-          interrupted ||= { report: "The role worked for five minutes without a final report. Review the transcript and send direction." };
+          interrupted ||= { report: `The role worked for ${roleAttemptMinutes} minutes without a final report. Review the transcript and send direction.` };
           void worker.abort().catch(() => {});
-        }, 5 * 60_000);
+        }, roleAttemptMinutes * 60_000);
         deadline.unref();
         try {
           const context = attachmentRound.get(worker) === round ? [] : attachmentBlocks;

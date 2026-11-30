@@ -326,9 +326,16 @@
   <aside id="team-panel" aria-labelledby="team-panel-title" hidden>
     <div class="team-panel-heading">
       <div><h2 id="team-panel-title">Agent team</h2><p id="team-task-progress"></p></div>
-      <div class="team-panel-tabs" role="group" aria-label="Team sidebar view">
-        <button id="team-roster-tab" type="button" class="secondary" aria-pressed="true" aria-controls="team-roster-view">Team</button>
-        <button id="team-context-tab" type="button" class="secondary" aria-pressed="false" aria-controls="team-context">Context</button>
+      <div class="team-panel-controls">
+        <div class="team-panel-tabs" role="group" aria-label="Team sidebar view">
+          <button id="team-roster-tab" type="button" class="secondary" aria-pressed="true" aria-controls="team-roster-view">Team</button>
+          <button id="team-context-tab" type="button" class="secondary" aria-pressed="false" aria-controls="team-context">Context</button>
+        </div>
+        <button id="team-expand-context" type="button" class="secondary" aria-label="Expand context" aria-haspopup="dialog" aria-controls="team-context-dialog" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7"/>
+          </svg>
+        </button>
       </div>
     </div>
     <p id="team-attention" role="status"></p>
@@ -343,14 +350,23 @@
       </button>
     </div>
     <section id="team-context" aria-label="Team context" hidden>
-      <h3>Task brief</h3><div id="team-task-brief" class="team-markdown"></div>
-      <section id="team-planned-changes" hidden><h3>Planned changes</h3><ol id="team-planned-changes-list"></ol></section>
-      <section hidden><h3>Latest feedback</h3><p id="team-task-feedback"></p></section>
-      <h3>Working agreement</h3><p>You send the initial requirement. Pi coordinates the team and brings questions and results back to Main chat.</p>
-      <details id="team-workspace" hidden><summary>Shared workspace</summary><div id="team-paths"></div></details>
+      <div id="team-context-content">
+        <h3>Task brief</h3><div id="team-task-brief" class="team-markdown"></div>
+        <section id="team-planned-changes" hidden><h3>Planned changes</h3><ol id="team-planned-changes-list"></ol></section>
+        <section hidden><h3>Latest feedback</h3><p id="team-task-feedback"></p></section>
+        <h3>Working agreement</h3><p>You send the initial requirement. Pi coordinates the team and brings questions and results back to Main chat.</p>
+        <details id="team-workspace" hidden><summary>Shared workspace</summary><div id="team-paths"></div></details>
+      </div>
     </section>
     <p id="team-status" role="status"></p>
   </aside>
+  <dialog id="team-context-dialog" aria-labelledby="team-context-title">
+    <div class="team-context-dialog-heading">
+      <h2 id="team-context-title">Team context</h2>
+      <button id="team-close-context" type="button" class="secondary" autofocus>Close</button>
+    </div>
+    <div id="team-context-reader" role="region" aria-label="Context details" tabindex="0"></div>
+  </dialog>
   <dialog id="team-apply-dialog" aria-labelledby="team-apply-title" aria-describedby="team-apply-description">
     <h2 id="team-apply-title">Apply team result?</h2><p id="team-apply-description">This applies the whole reviewed patch to the original checkout, unstaged. It does not commit or push.</p>
     <p id="team-apply-status" role="status" aria-live="polite"></p><div class="actions"><button id="team-apply-cancel" type="button" class="secondary">Cancel</button><button id="team-apply-confirm" type="button">Apply team result</button></div>

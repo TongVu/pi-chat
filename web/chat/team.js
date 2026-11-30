@@ -110,12 +110,34 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     focusMain();
   }
 
-  function selectTab(context) {
+  const context = $("team-context"), contextContent = $("team-context-content"), expandContext = $("team-expand-context");
+  const contextDialog = $("team-context-dialog"), contextReader = $("team-context-reader"), closeContext = $("team-close-context");
+  let contextScroll = 0;
+  setTooltip(expandContext, expandContext.getAttribute("aria-label"));
+  expandContext.addEventListener("click", () => {
+    if (!opened || context.hidden || contextContent.parentElement !== context) return;
+    contextScroll = panel.scrollTop;
+    contextReader.append(contextContent);
+    contextDialog.showModal();
+    closeContext.focus();
+    contextReader.scrollTop = 0;
+  });
+  closeContext.addEventListener("click", () => contextDialog.close());
+  contextDialog.addEventListener("close", () => {
+    context.append(contextContent);
+    if (opened && !context.hidden) {
+      expandContext.focus({ preventScroll: true });
+      panel.scrollTop = contextScroll;
+    }
+  });
+
+  function selectTab(showContext) {
     roleSettings.close();
-    rosterTab.setAttribute("aria-pressed", String(!context));
-    contextTab.setAttribute("aria-pressed", String(context));
-    $("team-roster-view").hidden = context;
-    $("team-context").hidden = !context;
+    rosterTab.setAttribute("aria-pressed", String(!showContext));
+    contextTab.setAttribute("aria-pressed", String(showContext));
+    $("team-roster-view").hidden = showContext;
+    context.hidden = !showContext;
+    expandContext.hidden = !showContext;
   }
   rosterTab.addEventListener("click", () => selectTab(false));
   contextTab.addEventListener("click", () => selectTab(true));
@@ -181,6 +203,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     viewToggle.setAttribute("aria-label", label);
     setTooltip(viewToggle, label);
     if (!open) {
+      if (contextDialog.open) contextDialog.close();
       if (snapshot?.phase === "done") composingFeedback = false;
       roleSettings.close();
       setView(undefined);

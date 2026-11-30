@@ -123,6 +123,61 @@ test("chat polls slowly when idle or hidden and only fetches changed Teams detai
   assert.deepEqual(requests, ["/api/team?revision=1"], "opening Teams refreshes without waiting for the timer");
 });
 
+test("Teams Context can expand without losing live content or the sidebar position", async (t) => {
+  let revision = 1, feedback;
+  const json = (data) => ({ ok: true, json: async () => data });
+  const f = await fixture(t, { async chatFetch(path) {
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false,
+      team: true, teamPolling: { revision, active: true } });
+    if (path.startsWith("/api/team?")) return json({ phase: "active", round: 1, revision, roles: [],
+      taskBrief: { html: "<p>A <strong>long</strong> brief</p>" }, plannedChanges: [{ markdown: "Keep Context readable" }],
+      feedback, workspace: { cwd: "/tmp/team-workspace" } });
+    assert.fail(`Unexpected request: ${path}`);
+  } });
+  const { $, window } = f;
+  const toggle = $("team-view-toggle");
+  for (let i = 0; toggle.hidden && i < 50; i++) await tick();
+  assert.equal(toggle.hidden, false);
+  toggle.click();
+  const panel = $("team-panel"), dialog = $("team-context-dialog"), expand = $("team-expand-context");
+  assert.equal(expand.hidden, true);
+  $("team-context-tab").click();
+  assert.equal(expand.hidden, false);
+  assert.equal(expand.textContent.trim(), "");
+  assert.equal(expand.getAttribute("aria-label"), "Expand context");
+  assert.equal(expand.dataset.tooltip, "Expand context");
+  const brief = $("team-task-brief"), workspace = $("team-workspace");
+  workspace.open = true;
+  panel.scrollTop = 20;
+  expand.click();
+  assert.equal(dialog.open, true);
+  assert.equal(window.document.activeElement, $("team-close-context"));
+  assert.ok(dialog.contains(brief));
+  assert.equal(brief.querySelector("strong").textContent, "long");
+  assert.equal(dialog.querySelector("#team-planned-changes-list li").textContent, "Keep Context readable");
+  assert.ok(dialog.contains(workspace));
+
+  revision++;
+  feedback = "Reviewed while the dialog was open.";
+  await f.poll();
+  await tick();
+  assert.equal(dialog.querySelector("#team-task-feedback").textContent, feedback);
+  panel.scrollTop = 0;
+  $("team-close-context").click();
+  assert.equal(dialog.open, false);
+  assert.ok($("team-context").contains(brief));
+  assert.equal($("team-context-tab").getAttribute("aria-pressed"), "true");
+  assert.equal(workspace.open, true);
+  assert.equal(panel.scrollTop, 20);
+  assert.equal(window.document.activeElement, expand);
+
+  expand.click();
+  toggle.click();
+  assert.equal(dialog.open, false);
+  assert.ok($("team-context").contains(brief));
+  assert.equal(panel.hidden, true);
+});
+
 test("Auto-delegate to Teams sits beside Teams and reflects the chat preference", async (t) => {
   let enabled = false;
   const posts = [];

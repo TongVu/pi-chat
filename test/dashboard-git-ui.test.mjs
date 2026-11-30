@@ -86,6 +86,12 @@ test("branch tabs share search text and select only visible results by click or 
   assert.equal(press("Enter"), true);
   enterText("");
   assert.deepEqual(names(), ["main", localName]);
+  assert.equal(choices().find(choice => choice.getAttribute("aria-current") === "true")?.textContent, "main");
+  $("git-detail").click();
+  assert.equal($("git-branch-options").hidden, true);
+  assert.equal(document.activeElement, trigger);
+  assert.equal(pending.length, 0, "clicking outside dismisses the picker without selecting");
+  trigger.click();
   assert.equal(press("Enter"), true);
   enterText(" tIcKeT-42 ");
   assert.deepEqual(names(), [localName]);

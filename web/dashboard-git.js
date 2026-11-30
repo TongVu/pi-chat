@@ -6,6 +6,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
   const more = $("git-more"), controls = $("git-controls");
   const branchTrigger = $("git-branch-trigger"), branchOptions = $("git-branch-options"), branchSearch = $("git-branch-search");
   const branchCopy = $("git-branch-copy-current"), worktreesView = $("git-worktrees-view");
+  const branchPicker = branchTrigger.closest(".git-branch-picker");
   const branchResults = $("git-branch-results");
   const branchTabs = ["local", "remote"].map(kind => ({ kind, tab: $(`git-branch-${kind}`), panel: $(`git-branch-${kind}-results`) }));
 
@@ -72,6 +73,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
       const row = el("li", "git-branch-result");
       const choice = button(record.name, "git-branch-choice");
       choice.setAttribute("aria-label", record.name);
+      if (record.key === selectedBranch?.key) choice.setAttribute("aria-current", "true");
       choice.addEventListener("click", () => selectBranch(record));
       row.append(choice); list.append(row);
     }
@@ -335,6 +337,11 @@ export function mountDashboardGit(window, { api, chatScope }) {
     if (dialog.open && selectedBranch?.copyable) void copy(selectedBranch.name);
   });
   $("git-close").addEventListener("click", close);
+  dialog.addEventListener("click", event => {
+    if (!branchOptions.hidden && !branchPicker.contains(event.target)) {
+      closeBranchPicker(branchOptions.contains(document.activeElement));
+    }
+  });
   dialog.addEventListener("cancel", event => {
     event.preventDefault();
     if (worktreesView.hidden && !branchOptions.hidden) closeBranchPicker(true);

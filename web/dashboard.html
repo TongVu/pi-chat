@@ -125,7 +125,7 @@
   <dialog id="git-graph-dialog" class="git-dialog" aria-labelledby="git-graph-title">
     <section class="git-panel">
       <header class="git-panel-head"><div><h2 id="git-graph-title">Project Git</h2><p id="git-context" class="meta"></p></div><button id="git-close" type="button" aria-label="Close project Git">Close</button></header>
-      <div class="layout-switch git-views" role="group" aria-label="Project Git views">
+      <div id="git-views" class="layout-switch git-views" role="group" aria-label="Project Git views" hidden>
         <button id="git-view-graph" type="button" aria-controls="git-graph-view" aria-pressed="true">Graph</button>
         <button id="git-view-worktrees" type="button" aria-controls="git-worktrees-view" aria-pressed="false">Worktrees</button>
       </div>
@@ -147,17 +147,19 @@
             <p id="git-branch-empty" class="meta" role="status" hidden>No matching branches.</p>
           </div>
         </div></div>
-        <p id="git-error" role="alert"></p><div class="git-body"><div id="git-history" aria-label="Commit history"></div><section id="git-detail" aria-label="Commit details"><p class="meta">Select a commit to inspect its changed files.</p></section></div>
+        <p id="git-error" role="alert"></p><div id="git-body" class="git-body" hidden><div id="git-history" aria-label="Commit history"></div><section id="git-detail" aria-label="Commit details"><p class="meta">Select a commit to inspect its changed files.</p></section></div>
         <p id="git-copy-status" class="meta" role="status"></p>
         <button id="git-more" type="button" hidden>Load more commits</button>
       </section>
       <section id="git-worktrees-view" class="git-view" aria-label="Worktrees" hidden>
         <p id="git-worktrees-status" role="status" class="meta"></p>
-        <label for="git-worktree-search">Search registered worktrees by branch, folder, or path</label>
-        <input id="git-worktree-search" type="search" autocomplete="off" spellcheck="false">
-        <div class="git-worktree-browser">
-          <div><ul id="git-worktrees-list" class="git-worktrees" hidden></ul><p id="git-worktrees-empty" class="meta" role="status" hidden></p></div>
-          <section id="git-worktree-detail" aria-label="Selected worktree changes"><p class="meta">Select a registered worktree to inspect its local changes.</p></section>
+        <div id="git-worktree-controls" class="git-view" hidden>
+          <label for="git-worktree-search">Search registered worktrees by branch, folder, or path</label>
+          <input id="git-worktree-search" type="search" autocomplete="off" spellcheck="false">
+          <div class="git-worktree-browser">
+            <div><ul id="git-worktrees-list" class="git-worktrees" hidden></ul><p id="git-worktrees-empty" class="meta" role="status" hidden></p></div>
+            <section id="git-worktree-detail" aria-label="Selected worktree changes"><p class="meta">Select a registered worktree to inspect its local changes.</p></section>
+          </div>
         </div>
       </section>
     </section>

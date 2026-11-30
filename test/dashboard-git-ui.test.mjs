@@ -7,6 +7,7 @@ import { mountDashboardGit } from "../web/dashboard-git.js";
 
 const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
 const project = "/work/main-checkout";
+const plain = "/work/plain-project";
 const linked = "/work/linked-chat";
 const localName = "feature/TICKET-42-ui";
 const remoteName = `origin/${localName}`;
@@ -29,8 +30,8 @@ function fixture(t, chatScope) {
   const { document } = window;
   const $ = id => document.getElementById(id);
   const dialog = $("git-graph-dialog");
-  // Model the modal's open state; tests can deliver a queued native close event separately.
-  dialog.showModal = () => { dialog.open = true; };
+  // Model initial native focus and open state; tests can deliver a queued close event separately.
+  dialog.showModal = () => { dialog.open = true; $("git-close").focus(); };
   dialog.close = () => { dialog.open = false; };
   const pending = [];
   const git = mountDashboardGit(window, { chatScope, api(path, body) {
@@ -38,11 +39,11 @@ function fixture(t, chatScope) {
     pending.push({ path, body, ...request });
     return request.promise;
   } });
-  const take = (action, payload = {}) => {
+  const take = (action, payload = {}, cwd = project) => {
     const request = pending.shift();
     assert.ok(request, `expected a ${action} request`);
     assert.equal(request.path, "/api/dashboard/git");
-    assert.deepEqual(request.body, { action, cwd: project, ...(chatScope ? { chatScope } : {}), ...payload });
+    assert.deepEqual(request.body, { action, cwd, ...(chatScope ? { chatScope } : {}), ...payload });
     return request;
   };
   const search = $("git-branch-search"), trigger = $("git-branch-trigger");
@@ -63,7 +64,20 @@ function fixture(t, chatScope) {
     take("repo").resolve(data);
     await opened;
   };
-  return { window, document, $, dialog, git, pending, take, search, trigger, enterText, press, choices, choose, subjects, open };
+  const visible = selector => {
+    const node = dialog.querySelector(selector);
+    assert.ok(node, `expected ${selector}`);
+    return !node.closest("[hidden], dialog:not([open])");
+  };
+  // Model a Safari pointer click, which does not first focus the button.
+  const showWorktrees = () => $("git-view-worktrees").click();
+  return { window, document, $, dialog, git, pending, take, search, trigger, enterText, press, choices, choose, subjects, open, visible, showWorktrees };
+}
+
+const worktreeBrowser = ['label[for="git-worktree-search"]', "#git-worktree-search", "#git-worktrees-list", "#git-worktrees-empty", "#git-worktree-detail"];
+const gitControls = ["#git-view-graph", "#git-view-worktrees", "#git-branch-trigger", "#git-branch-search", "#git-history", "#git-detail", "#git-more", ...worktreeBrowser];
+function assertHidden(visible, selectors) {
+  for (const selector of selectors) assert.equal(visible(selector), false, `${selector} should not be visible`);
 }
 
 test("branch tabs share search text and select only visible results by click or unique non-IME Enter", async t => {
@@ -149,7 +163,7 @@ test("branch tabs share search text and select only visible results by click or 
 });
 
 test("named unborn HEAD has no history and copies the exact branch name", async t => {
-  const { window, $, trigger, pending, open, subjects } = fixture(t);
+  const { window, $, trigger, pending, open, subjects, visible, showWorktrees, take } = fixture(t);
   let copied;
   Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async name => { copied = name; } } });
   await open({ state: "unborn", current: "new-main", checkout: { path: project, branch: "new-main" }, branches: [] });
@@ -162,6 +176,12 @@ test("named unborn HEAD has no history and copies the exact branch name", async 
   assert.equal(copied, "new-main");
   assert.equal($("git-copy-status").textContent, "Copied new-main.");
   assert.equal(pending.length, 0);
+  assert.equal(visible("#git-view-worktrees"), true);
+  showWorktrees();
+  take("worktrees").resolve({ state: "ready", worktrees: [{ path: project, primary: true, branch: "new-main" }] });
+  await flush();
+  assert.equal(visible("#git-worktrees-list"), true);
+  assert.match($("git-worktrees-list").textContent, /Main checkout/);
 });
 
 test("a rejected chat scope is surfaced without retrying as project-only", async t => {
@@ -175,6 +195,110 @@ test("a rejected chat scope is surfaced without retrying as project-only", async
   assert.deepEqual(subjects(), []);
   assert.equal(pending.length, 0);
 });
+
+for (const [state, message] of [
+  ["not-repo", "This project is not a Git repository."],
+  ["missing", "Project directory is missing."],
+]) {
+  test(`repository discovery reports ${state} without exposing any Git controls`, async t => {
+    const { $, take, git, document, visible, pending, dialog } = fixture(t);
+    const opened = git.open(plain);
+    assert.equal($("git-context").textContent, plain);
+    assert.equal($("git-state").textContent, "Loading repository…");
+    assertHidden(visible, gitControls);
+    assert.equal(document.activeElement, $("git-close"));
+    $("git-view-worktrees").click();
+    assert.equal(document.activeElement, $("git-close"), "a hidden tab cannot take focus");
+    const discovery = take("repo", {}, plain);
+    assert.equal(pending.length, 0, "Worktrees stays lazy while discovery is pending");
+    discovery.resolve({ state });
+    await opened;
+    assert.equal($("git-state").textContent, message);
+    assert.equal(visible("#git-state"), true);
+    assert.equal($("git-error").textContent, "");
+    assertHidden(visible, gitControls);
+    assert.equal(visible("#git-close"), true);
+    assert.equal($("git-close").tabIndex, 0);
+    assert.equal(document.activeElement, $("git-close"));
+    $("git-close").click();
+    assert.equal(dialog.open, false);
+  });
+
+  test(`Worktrees reports ${state} and invalidates unfinished Graph work`, async t => {
+    const { $, take, open, document, visible, showWorktrees, subjects, pending } = fixture(t);
+    await open();
+    assert.equal(document.activeElement, $("git-close"), "initial branch selection does not take focus");
+    const history = take("history", { snapshot: "snapshot", view: "main-view" });
+    showWorktrees();
+    take("worktrees").resolve({ state });
+    await flush();
+    assert.equal($("git-context").textContent, project);
+    assert.equal($("git-worktrees-status").textContent, message);
+    assert.equal(visible("#git-worktrees-status"), true);
+    assert.equal(visible("#git-state"), false, "there is only one visible diagnosis");
+    assertHidden(visible, gitControls);
+    assert.equal(document.activeElement, $("git-close"), "focus moves off the hidden view switch");
+    history.resolve(page("main-view", "Late history"));
+    $("git-view-graph").click();
+    await flush();
+    assert.deepEqual(subjects(), []);
+    assert.equal(visible("#git-worktrees-status"), true);
+    assert.equal($("git-worktrees-status").textContent, message);
+    assert.equal(document.activeElement, $("git-close"));
+    assert.equal(pending.length, 0);
+  });
+}
+
+for (const outcome of ["network failure", "unknown result"]) {
+  test(`repository discovery ${outcome} is an error, not a non-repo diagnosis`, async t => {
+    const { $, take, git, document, visible, pending } = fixture(t);
+    const opened = git.open(project);
+    const request = take("repo");
+    const message = outcome === "network failure" ? "Failed to fetch" : "Unexpected response while loading the repository.";
+    if (outcome === "network failure") request.reject(new TypeError(message));
+    else request.resolve({ state: "unexpected" });
+    await opened;
+    assert.equal($("git-error").textContent, message);
+    assert.equal($("git-state").textContent, "");
+    assertHidden(visible, gitControls);
+    assert.equal(document.activeElement, $("git-close"));
+    assert.equal(pending.length, 0);
+  });
+}
+
+for (const outcome of ["rejection", "unknown result"]) {
+  test(`Worktrees ${outcome} leaves Graph usable and allows a fresh scoped request`, async t => {
+    const { $, take, pending, open, document, visible, showWorktrees, subjects } = fixture(t, "opaque+/scope");
+    await open();
+    take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Main tip"));
+    showWorktrees();
+    const failed = take("worktrees");
+    const message = outcome === "rejection"
+      ? "This chat context is no longer current. Reopen the dashboard from the active chat."
+      : "Unexpected response while loading worktrees.";
+    if (outcome === "rejection") failed.reject(new Error(message));
+    else failed.resolve({ state: "unexpected" });
+    await flush();
+    assert.equal($("git-worktrees-status").textContent, message);
+    assertHidden(visible, worktreeBrowser);
+    assert.equal(document.activeElement, $("git-view-worktrees"));
+    assert.equal(pending.length, 0, "failure does not trigger a project-only retry");
+    $("git-view-graph").click();
+    assert.equal(visible("#git-history"), true);
+    assert.deepEqual(subjects(), ["Main tip"]);
+    showWorktrees();
+    assert.equal($("git-worktrees-status").textContent, "Loading worktrees…");
+    assertHidden(visible, worktreeBrowser);
+    $("git-close").focus();
+    showWorktrees();
+    assert.equal(document.activeElement, $("git-close"), "clicking the already active view does not take focus");
+    take("worktrees").resolve({ state: "ready", worktrees: [{ path: project, primary: true, branch: "main" }] });
+    await flush();
+    assert.equal(visible("#git-worktree-search"), true);
+    assert.equal(visible("#git-worktree-detail"), true);
+    assert.equal(document.activeElement, $("git-close"), "a ready list does not steal deliberately moved focus");
+  });
+}
 
 for (const outcome of ["success", "failure"]) {
   function settle(request, result) {
@@ -269,13 +393,17 @@ test("reopening is independent of a queued native close event and stale reposito
 });
 
 test("worktrees search/select loads categorized local changes and a category-specific line-numbered patch", async t => {
-  const { $, take, open, window, dialog, pending } = fixture(t);
+  const { $, take, open, window, dialog, pending, document, visible, showWorktrees } = fixture(t);
   await open();
   assert.equal(dialog.open, true, "opening Project Git shows the dialog");
   assert.equal(pending.filter(request => request.body.action === "worktrees").length, 0, "worktrees are not scanned on dialog entry");
   take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Main tip"));
   await flush();
-  $("git-view-worktrees").click();
+  assert.equal(document.activeElement, $("git-close"));
+  showWorktrees();
+  assert.equal($("git-worktrees-status").textContent, "Loading worktrees…");
+  assertHidden(visible, worktreeBrowser);
+  assert.equal(document.activeElement, $("git-view-worktrees"), "a click without prefocus moves focus to the Worktrees button");
   take("worktrees").resolve({ state: "ready", worktrees: [
     { path: "/work/primary", primary: true, branch: "main" },
     { path: linked, branch: localName, description: "Linked fixture" },
@@ -283,6 +411,8 @@ test("worktrees search/select loads categorized local changes and a category-spe
   ] });
   await flush();
   const search = $("git-worktree-search"), choices = () => [...$("git-worktrees-list").querySelectorAll("button")];
+  assert.equal(document.activeElement, search);
+  for (const selector of worktreeBrowser.filter(selector => selector !== "#git-worktrees-empty")) assert.equal(visible(selector), true, selector);
   search.value = "TICKET-42"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.equal(choices().length, 1, "branch search finds the linked checkout");
   search.value = "linked-chat"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -318,6 +448,9 @@ test("worktrees search/select loads categorized local changes and a category-spe
   assert.deepEqual([...detail.querySelector(".git-diff .diff-line.added").querySelectorAll(".diff-ln")].map(node => node.textContent), ["", "2"]);
   search.value = "no-such-worktree"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.match($("git-worktrees-empty").textContent, /No registered worktrees match/);
+  assert.equal(visible("#git-worktrees-empty"), true);
+  assert.equal(visible("#git-worktrees-list"), false);
+  assert.equal(document.activeElement, search);
   search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true }));
   assert.equal(detail.querySelector(".git-diff-heading").textContent, "Unstaged · both.txt", "IME Enter does not change selection");
   [...detail.querySelectorAll(".git-file-name")].find(node => node.textContent === "new.txt").click();
@@ -334,24 +467,70 @@ test("worktrees search/select loads categorized local changes and a category-spe
   assert.equal(detail.querySelectorAll(".git-change-group").length, 3, "clean checkout still shows each category");
 });
 
-test("returning to Graph invalidates the Worktrees response without resetting history", async t => {
-  const { $, take, open, subjects } = fixture(t);
+test("returning to Graph invalidates Worktrees settlements without resetting history", async t => {
+  const { $, take, open, subjects, document, visible, showWorktrees } = fixture(t);
   await open();
   take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Main tip"));
   await flush();
-  $("git-view-worktrees").click();
-  const stale = take("worktrees");
-  $("git-view-graph").click();
-  $("git-view-worktrees").click();
+  const graphTab = $("git-view-graph"), worktreesTab = $("git-view-worktrees");
+  showWorktrees();
+  const staleSuccess = take("worktrees");
+  graphTab.focus(); graphTab.click();
+  staleSuccess.resolve({ state: "ready", worktrees: [{ path: "/stale/path" }] });
+  await flush();
+  assert.equal(visible("#git-history"), true);
+  assertHidden(visible, worktreeBrowser);
+  assert.equal(document.activeElement, graphTab);
+  showWorktrees();
+  const staleError = take("worktrees");
+  graphTab.click();
+  showWorktrees();
   const current = take("worktrees");
-  stale.resolve({ state: "ready", worktrees: [{ path: "/stale/path" }] });
+  staleError.reject(new Error("Stale Worktrees error"));
   await flush();
   assert.equal($("git-worktrees-status").textContent, "Loading worktrees…");
-  assert.equal($("git-worktrees-list").hidden, true);
+  assertHidden(visible, worktreeBrowser);
+  assert.equal(document.activeElement, worktreesTab);
   current.resolve({ state: "ready", worktrees: [{ path: linked, description: "Active work" }] });
   await flush();
+  assert.equal(visible("#git-worktrees-list"), true);
   assert.match($("git-worktrees-list").textContent, /Active work/);
   assert.equal($("git-worktrees-list").querySelector("code").textContent, linked);
-  $("git-view-graph").click();
+  assert.equal(document.activeElement, $("git-worktree-search"));
+  graphTab.click();
   assert.deepEqual(subjects(), ["Main tip"]);
+});
+
+test("plain → Close → Git ignores old unavailability and a queued native close event", async t => {
+  const { $, take, open, git, window, document, dialog, visible, showWorktrees } = fixture(t);
+  await open();
+  take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Old tip"));
+  showWorktrees();
+  const stale = take("worktrees");
+
+  git.projectChanged(plain);
+  assert.equal(dialog.open, false);
+  const unavailable = git.open(plain);
+  take("repo", {}, plain).resolve({ state: "not-repo" });
+  await unavailable;
+  assert.equal($("git-state").textContent, "This project is not a Git repository.");
+  $("git-close").click();
+
+  await open({ ...repo, snapshot: "reopened" });
+  take("history", { snapshot: "reopened", view: "main-view" }).resolve(page("main-view", "New tip"));
+  showWorktrees();
+  const current = take("worktrees");
+  dialog.dispatchEvent(new window.Event("close"));
+  stale.resolve({ state: "missing" });
+  await flush();
+  assert.equal(dialog.open, true);
+  assert.equal($("git-context").textContent, project);
+  assert.equal($("git-worktrees-status").textContent, "Loading worktrees…");
+  assertHidden(visible, worktreeBrowser);
+  assert.equal(document.activeElement, $("git-view-worktrees"));
+  current.resolve({ state: "ready", worktrees: [{ path: project, primary: true, branch: "main" }] });
+  await flush();
+  assert.equal(visible("#git-worktrees-list"), true);
+  assert.match($("git-worktrees-list").textContent, /Main checkout/);
+  assert.equal(document.activeElement, $("git-worktree-search"));
 });

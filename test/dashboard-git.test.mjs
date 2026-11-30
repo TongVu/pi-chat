@@ -87,8 +87,18 @@ test("Dashboard Git graph reads committed topology and diffs without changing th
   const other = await call({ action: "history", cwd: repo, snapshot: repoResult.body.snapshot, branch: topic.key }); assert.equal(other.body.commits[0].subject, "Topic change");
   assert.equal(await readFile(join(repo, ".git", "HEAD"), "utf8"), beforeHead, "view selection never checks out a branch");
   assert.equal(await readFile(join(repo, "root.txt"), "utf8"), "main change\n", "committed reads leave worktree unchanged");
-  assert.equal((await call({ action: "repo", cwd: outside })).body.state, "not-repo", "a Dashboard-known directory without Git is distinct from an unknown project");
-  assert.equal((await call({ action: "repo", cwd: join(base, "not-known") })).status, 404);
+  for (const action of ["repo", "worktrees"]) {
+    const plain = await call({ action, cwd: outside });
+    assert.equal(plain.status, 200);
+    assert.equal(plain.body.state, "not-repo", `${action}: known directory without Git`);
+  }
+  await rm(outside, { recursive: true });
+  for (const action of ["repo", "worktrees"]) {
+    const missing = await call({ action, cwd: outside });
+    assert.equal(missing.status, 200);
+    assert.equal(missing.body.state, "missing", `${action}: known project after its directory is removed`);
+    assert.equal((await call({ action, cwd: join(base, "not-known") })).status, 404, `${action}: unknown project is still an HTTP error`);
+  }
   await rm(join(repo, "root.txt")); await mkdir(join(repo, "root.txt"));
   await writeFile(join(repo, "root.txt", "nested.txt"), "directory child\n");
   await writeFile(join(repo, "binary.bin"), Buffer.from([0, 1, 2]));

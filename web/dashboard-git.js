@@ -3,9 +3,13 @@ export function mountDashboardGit(window, { api, chatScope }) {
   const { document, navigator } = window;
   const $ = id => document.getElementById(id);
   const dialog = $("git-graph-dialog"), history = $("git-history"), detail = $("git-detail");
-  const more = $("git-more"), controls = $("git-controls");
+  const more = $("git-more"), controls = $("git-controls"), graphBody = $("git-body");
+  const views = $("git-views"), closeButton = $("git-close");
+  const graphTab = $("git-view-graph"), worktreesTab = $("git-view-worktrees");
+  const graphView = $("git-graph-view"), worktreesView = $("git-worktrees-view");
   const branchTrigger = $("git-branch-trigger"), branchOptions = $("git-branch-options"), branchSearch = $("git-branch-search");
-  const branchCopy = $("git-branch-copy-current"), worktreesView = $("git-worktrees-view");
+  const branchCopy = $("git-branch-copy-current");
+  const worktreeControls = $("git-worktree-controls"), worktreeStatus = $("git-worktrees-status");
   const worktreeSearch = $("git-worktree-search"), worktreeDetail = $("git-worktree-detail");
   const branchPicker = branchTrigger.closest(".git-branch-picker");
   const branchResults = $("git-branch-results");
@@ -56,8 +60,10 @@ export function mountDashboardGit(window, { api, chatScope }) {
   function clearDialog() {
     cwd = ""; snapshot = ""; repo = undefined; branches = []; selectedBranch = undefined;
     ++worktreeRequest; ++worktreeSelection; ++worktreeFileSelection; registeredWorktrees = []; selectedWorktree = null; worktreeView = ""; resetHistory();
-    closeBranchPicker(); controls.hidden = true;
-    $("git-worktrees-list").replaceChildren(); $("git-worktrees-status").textContent = "";
+    closeBranchPicker();
+    views.hidden = controls.hidden = graphBody.hidden = worktreeControls.hidden = true;
+    worktreeSearch.value = "";
+    $("git-worktrees-list").replaceChildren(); worktreeStatus.textContent = "";
     worktreeDetail.replaceChildren(el("p", "meta", "Select a registered worktree to inspect its local changes."));
     for (const { panel } of branchTabs) panel.replaceChildren();
   }
@@ -96,9 +102,9 @@ export function mountDashboardGit(window, { api, chatScope }) {
     }
     renderBranches();
   }
-  function selectBranch(record) {
-    if (!dialog.open || !record || !branches.includes(record)) return;
-    closeBranchPicker(true);
+  function selectBranch(record, restoreFocus = true) {
+    if (!dialog.open || controls.hidden || graphView.hidden || !record || !branches.includes(record)) return;
+    closeBranchPicker(restoreFocus);
     if (selectedBranch?.key === record.key) return;
     selectedBranch = record; resetHistory();
     branchTrigger.textContent = `Viewing: ${record.name}`;
@@ -176,7 +182,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
     const scrollTop = history.scrollTop;
     const restoreFocus = history.contains(document.activeElement) ? [...history.querySelectorAll(".git-commit")].indexOf(document.activeElement) : -1;
     history.replaceChildren(graph); history.scrollTop = scrollTop;
-    if (restoreFocus >= 0) graph.querySelectorAll(".git-commit")[restoreFocus]?.focus({ preventScroll: true });
+    if (!graphView.hidden && restoreFocus >= 0) graph.querySelectorAll(".git-commit")[restoreFocus]?.focus({ preventScroll: true });
   }
 
   async function loadFiles(commit, generation, selected) {
@@ -224,10 +230,22 @@ export function mountDashboardGit(window, { api, chatScope }) {
   }
 
   function showSection(worktrees) {
-    $("git-view-graph").setAttribute("aria-pressed", String(!worktrees));
-    $("git-view-worktrees").setAttribute("aria-pressed", String(worktrees));
-    $("git-graph-view").hidden = worktrees;
+    graphTab.setAttribute("aria-pressed", String(!worktrees));
+    worktreesTab.setAttribute("aria-pressed", String(worktrees));
+    graphView.hidden = worktrees;
     worktreesView.hidden = !worktrees;
+  }
+  function showUnavailable(repoState) {
+    if (repoState !== "missing" && repoState !== "not-repo") return false;
+    // A confirmed diagnosis lasts until reopening, and supersedes pending Git work in either view.
+    const restoreFocus = views.contains(document.activeElement);
+    resetHistory(); closeBranchPicker();
+    views.hidden = controls.hidden = graphBody.hidden = worktreeControls.hidden = true;
+    const message = repoState === "missing" ? "Project directory is missing." : "This project is not a Git repository.";
+    if (worktreesView.hidden) state(message);
+    else worktreeStatus.textContent = message;
+    if (restoreFocus) closeButton.focus();
+    return true;
   }
   function matchingWorktrees() {
     const query = worktreeSearch.value.trim().toLocaleLowerCase();
@@ -249,7 +267,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
     empty.textContent = "No registered worktrees match your search.";
   }
   async function selectWorktree(item) {
-    if (!dialog.open || !registeredWorktrees.includes(item)) return;
+    if (!dialog.open || worktreesView.hidden || worktreeControls.hidden || !registeredWorktrees.includes(item)) return;
     selectedWorktree = item; worktreeView = ""; clearCopy();
     const request = ++worktreeSelection, generation = epoch; ++worktreeFileSelection;
     const current = () => isCurrent(generation) && request === worktreeSelection && selectedWorktree === item && !worktreesView.hidden;
@@ -318,27 +336,37 @@ export function mountDashboardGit(window, { api, chatScope }) {
     box.append(fragment);
   }
 
+  function showWorktreeChoices() {
+    const count = registeredWorktrees.length;
+    worktreeStatus.textContent = count ? `${count} registered ${count === 1 ? "worktree" : "worktrees"}. Select one to inspect changes.` : "No registered worktrees.";
+    if (!count) return;
+    renderWorktreeChoices();
+    worktreeControls.hidden = false;
+    if (document.activeElement === worktreesTab) worktreeSearch.focus();
+    if (selectedWorktree) void selectWorktree(selectedWorktree);
+  }
   async function showWorktrees() {
-    if (!dialog.open || !cwd || !worktreesView.hidden) return;
+    if (!dialog.open || views.hidden || !worktreesView.hidden) return;
     clearCopy(); showSection(true);
-    if (registeredWorktrees.length) { renderWorktreeChoices(); if (selectedWorktree) void selectWorktree(selectedWorktree); return; }
+    // Safari pointer clicks need not focus the button; start the handoff here.
+    worktreesTab.focus();
+    if (registeredWorktrees.length) { showWorktreeChoices(); return; }
     const request = ++worktreeRequest, generation = epoch;
     const current = () => request === worktreeRequest && isCurrent(generation) && !worktreesView.hidden;
-    const list = $("git-worktrees-list"), status = $("git-worktrees-status");
-    list.hidden = true; list.replaceChildren(); status.textContent = "Loading worktrees…";
+    worktreeControls.hidden = true;
+    const list = $("git-worktrees-list");
+    list.hidden = true; list.replaceChildren(); worktreeStatus.textContent = "Loading worktrees…";
     try {
       const result = await call("worktrees");
       if (!current()) return;
-      if (result.state !== "ready") { status.textContent = result.state === "missing" ? "Project directory is missing." : "This project is not a Git repository."; return; }
+      if (showUnavailable(result?.state)) return;
+      if (result?.state !== "ready") throw new Error("Unexpected response while loading worktrees.");
       registeredWorktrees = result.worktrees.map(record => {
         const folders = record.path.split(/[\\/]/).filter(Boolean), folder = folders.at(-1) || record.path;
         return { ...record, folder, name: record.primary ? "Main checkout" : record.branch || (folder === "workspace" ? folders.at(-2) : folder) || record.path };
       });
-      renderWorktreeChoices();
-      status.textContent = registeredWorktrees.length ? `${registeredWorktrees.length} registered ${registeredWorktrees.length === 1 ? "worktree" : "worktrees"}. Select one to inspect changes.` : "No registered worktrees.";
-      $("git-worktrees-empty").hidden = registeredWorktrees.length > 0;
-      if (!registeredWorktrees.length) $("git-worktrees-empty").textContent = "No registered worktrees.";
-    } catch (e) { if (current()) status.textContent = e.message; }
+      showWorktreeChoices();
+    } catch (e) { if (current()) worktreeStatus.textContent = e.message; }
   }
 
   async function open(project) {
@@ -350,8 +378,9 @@ export function mountDashboardGit(window, { api, chatScope }) {
     try {
       const result = await call("repo");
       if (!isCurrent(generation)) return;
+      if (showUnavailable(result?.state)) return;
+      if (result?.state !== "ready" && result?.state !== "unborn") throw new Error("Unexpected response while loading the repository.");
       repo = result; snapshot = repo.snapshot || "";
-      if (repo.state !== "ready" && repo.state !== "unborn") { state(repo.state === "missing" ? "Project directory is missing." : "This project is not a Git repository."); return; }
       if (repo.detached || repo.state === "unborn") {
         const headLabel = repo.detached ? `Detached HEAD (${repo.head})` : `${repo.current ?? "HEAD"}`;
         branches.push({ name: headLabel, key: "HEAD", kind: "local", copyable: repo.state === "unborn" && !!repo.current });
@@ -364,9 +393,10 @@ export function mountDashboardGit(window, { api, chatScope }) {
         : [checkout?.path || "state unavailable"]));
       const chat = repo.chatWorktree;
       $("git-chat-worktree").textContent = chat?.path ? `Active chat worktree: ${chat.path} · ${chat.detached ? `detached HEAD (${chat.head || "unknown"})` : chat.branch || "branch unknown"}` : chat?.state === "unavailable" || chatScope ? "Active chat worktree: unavailable (no recorded worktree)" : "No active chat context; project only.";
-      controls.hidden = false;
+      views.hidden = controls.hidden = graphBody.hidden = false;
+      state("");
       const initial = repo.defaultBranch || "HEAD";
-      selectBranch(branches.find(record => record.key === initial) || branches.find(record => record.key === "HEAD") || branches[0]);
+      selectBranch(branches.find(record => record.key === initial) || branches.find(record => record.key === "HEAD") || branches[0], false);
     } catch (e) { if (isCurrent(generation)) { state(""); error(e.message); } }
   }
 
@@ -406,7 +436,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
   branchCopy.addEventListener("click", () => {
     if (dialog.open && selectedBranch?.copyable) void copy(selectedBranch.name);
   });
-  $("git-close").addEventListener("click", close);
+  closeButton.addEventListener("click", close);
   dialog.addEventListener("click", event => {
     if (!branchOptions.hidden && !branchPicker.contains(event.target)) {
       closeBranchPicker(branchOptions.contains(document.activeElement));
@@ -419,8 +449,11 @@ export function mountDashboardGit(window, { api, chatScope }) {
   });
   // A native close event can arrive after a newer showModal(). Do not reset that opening.
   dialog.addEventListener("close", () => { if (!dialog.open && cwd) clearDialog(); });
-  $("git-view-graph").addEventListener("click", () => { ++worktreeRequest; ++worktreeSelection; ++worktreeFileSelection; showSection(false); });
-  $("git-view-worktrees").addEventListener("click", () => void showWorktrees());
+  graphTab.addEventListener("click", () => {
+    if (!dialog.open || views.hidden || worktreesView.hidden) return;
+    ++worktreeRequest; ++worktreeSelection; ++worktreeFileSelection; showSection(false);
+  });
+  worktreesTab.addEventListener("click", () => void showWorktrees());
   worktreeSearch.addEventListener("input", renderWorktreeChoices);
   worktreeSearch.addEventListener("keydown", event => {
     if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;

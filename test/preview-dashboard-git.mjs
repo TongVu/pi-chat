@@ -6,7 +6,9 @@ import { startDashboard } from "../src/dashboard.ts";
 
 const base = await mkdtemp(join(tmpdir(), "pi-dashboard-git-preview-"));
 const project = join(base, "Disposable Project");
+const plain = join(base, "Plain Project (No Git)");
 await mkdir(project);
+await mkdir(plain);
 const git = (...args) => new Promise((resolve, reject) => {
   const child = spawn("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], { cwd: project, stdio: "ignore" });
   child.once("error", reject);
@@ -41,11 +43,15 @@ await writeFile(join(linked, "local-changes.txt"), "working-tree version\n");
 await writeFile(join(linked, "untracked-preview.txt"), "new untracked fixture\n");
 const dashboard = await startDashboard({
   project,
-  list: async () => [{ id: "preview-long-project", cwd: linked, path: join(linked, "preview-session.jsonl"), name: "Long-named linked worktree", firstMessage: "Header wrapping and copy preview", modified: new Date() }],
+  list: async () => [
+    { id: "preview-long-project", cwd: linked, path: join(linked, "preview-session.jsonl"), name: "Long-named linked worktree", firstMessage: "Header wrapping and copy preview", modified: new Date() },
+    { id: "preview-plain-project", cwd: plain, path: join(plain, "preview-session.jsonl"), name: "Plain project without Git", firstMessage: "Project Git unavailable-state preview", modified: new Date() },
+  ],
   presenceDir: join(base, "live"), ownerDir: join(base, "owners"), bookmarkDir: join(base, "bookmarks"),
 });
 console.log(`Disposable Project Git preview: ${dashboard.url}`);
 console.log(`Scoped linked-chat worktree preview: ${dashboard.scopedUrl(linked, () => true)}`);
+console.log('Safari unavailable-state check (use the first, unscoped URL): Select "Plain Project (No Git)", then open Project Git using the Git button beside the project heading. Check for the path, "This project is not a Git repository.", and Close, with no Graph/Worktrees switch, search, or selection prompt. Close the dialog by keyboard, select "Disposable Project" on the same page, open Project Git, then activate Worktrees. Verify the search and registered checkouts are usable and a search for "no-such-worktree" reports no matches.');
 console.log("The main checkout is clean. The linked worktree contains local-changes.txt in both Staged and Unstaged plus untracked-preview.txt. In Project Git > Worktrees, search TICKET-42, select the linked checkout, and inspect each distinct patch; the primary checkout remains clean. Linux can show bounded live-file patches; on other platforms, unstaged/untracked content is intentionally metadata-only (staged Git-object patches remain available). The short Disposable Project and long-named linked worktree are both selectable. Compare headers at one fixed width, then narrow across 860px and 700px; verify toolbar alignment, wrapping, and keyboard access. In Graph, search TICKET-42 and switch between Local and Remote-tracking without retyping; click or press Enter for the unique match to compare distinct histories. Press Ctrl-C to stop and remove the fixture.");
 let closing = false;
 async function stop() {

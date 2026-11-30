@@ -21,6 +21,7 @@ const assets = {
   "/chat/attachments.js": ["chat/attachments.js", "text/javascript; charset=utf-8"],
   "/chat/notes.js": ["chat/notes.js", "text/javascript; charset=utf-8"],
   "/chat/team.js": ["chat/team.js", "text/javascript; charset=utf-8"],
+  "/chat/team-form.js": ["chat/team-form.js", "text/javascript; charset=utf-8"],
   "/chat/team-pets.js": ["chat/team-pets.js", "text/javascript; charset=utf-8"],
   "/chat/team-result-viewer.js": ["chat/team-result-viewer.js", "text/javascript; charset=utf-8"],
   "/chat/team-role-settings.js": ["chat/team-role-settings.js", "text/javascript; charset=utf-8"],

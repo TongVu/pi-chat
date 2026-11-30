@@ -1,6 +1,7 @@
 import { teamPet } from "./team-pets.js";
 import { mountTeamResultViewer } from "./team-result-viewer.js";
 import { mountTeamRoleSettings } from "./team-role-settings.js";
+import { mountTeamForm } from "./team-form.js";
 
 const labels = { queued: "Queued", working: "Working", paused: "Needs you", done: "Done", stopped: "Stopped" };
 
@@ -10,14 +11,12 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   const panel = $("team-panel"), viewToggle = $("team-view-toggle"), autoDelegateToggle = $("team-auto-delegate");
   const rosterTab = $("team-roster-tab"), contextTab = $("team-context-tab");
   const roles = $("team-roles"), transcript = $("team-transcript");
-  const setup = $("team-setup"), start = $("team-start"), submit = $("team-submit"), pick = $("team-attach"), files = $("team-files");
+  const setup = $("team-setup"), resultView = $("team-result");
   const direction = $("team-direction"), stop = $("team-stop"), cancelStart = $("team-cancel-start");
-  const brief = $("team-brief"), input = $("team-input"), resume = $("team-resume");
-  const attachmentList = $("team-attachments"), resultView = $("team-result");
+  const input = $("team-input"), resume = $("team-resume");
   const feedbackButton = $("team-feedback"), resultButton = $("team-open-result"), applyButton = $("team-apply-result"), newTaskButton = $("team-new-task");
   let composingFeedback = false, newTaskSetup = false, showingResult = false, displayedRound = 0, applyInFlight = false;
-  let displayedTaskId, taskUiGeneration = 0;
-  let attachments = [], readingFiles = false, fileError = "";
+  let displayedTaskId;
   const cards = new Map(), drafts = new Map();
   let selected, saved = false, opened = false, supported = false, disconnected = false, unavailable = false;
   let snapshot, pending = false, actionError = "", selection = 0;
@@ -26,6 +25,18 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
   let renderedContext;
   const resultViewer = mountTeamResultViewer(window);
+  const form = mountTeamForm(window, {
+    attachmentUi, setTooltip,
+    onReadFiles() {
+      actionError = "";
+      syncSetup();
+    },
+    onSubmit(draft) {
+      return act(composingFeedback
+        ? { action: "feedback", taskId: snapshot?.taskId, ...draft }
+        : { action: "start", attemptGeneration: snapshot?.taskGeneration, ...draft });
+    },
+  });
   const roleSettings = mountTeamRoleSettings(window, {
     save(role, settings, button) {
       if (pending || disconnected || !snapshot?.canStart) return;
@@ -211,7 +222,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       setView(undefined);
     }
     render();
-    if (!setup.hidden) brief.focus();
+    if (!setup.hidden) form.focus();
   }
   viewToggle.addEventListener("click", () => {
     togglePanel(!opened);
@@ -267,76 +278,16 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       if (visible && phase === "active") focusMain();
       else viewToggle.focus();
     }
-    const locked = pending || phase === "starting" || readingFiles || (phase === "done" && !composingFeedback) || (disposed && !newTaskSetup);
     renderRoleSettings();
-    brief.readOnly = locked;
-    pick.disabled = files.disabled = locked;
     cancelStart.hidden = phase !== "starting";
     cancelStart.disabled = pending;
-    submit.hidden = !cancelStart.hidden;
-    submit.disabled = locked || (!brief.value.trim() && !attachments.length);
-    for (const button of attachmentList.querySelectorAll("button")) button.disabled = locked;
-    const problem = actionError || snapshot?.issue || fileError;
-    const status = $("team-setup-status");
-    status.textContent = problem || (phase === "starting" ? "Preparing the shared workspace…" : readingFiles ? "Reading files…" : "");
-    status.classList.toggle("error", Boolean(problem));
+    form.render({
+      locked: pending || (phase === "done" && !composingFeedback) || (disposed && !newTaskSetup),
+      preparing: phase === "starting",
+      problem: actionError || snapshot?.issue,
+    });
     syncDirection();
   }
-
-  function renderAttachments() {
-    attachmentUi.renderAttachmentList(attachmentList, attachments, (index) => {
-      attachments.splice(index, 1);
-      renderAttachments();
-    });
-    syncSetup();
-  }
-  async function addFiles(selected) {
-    if (!selected.length || pick.disabled) return;
-    readingFiles = true;
-    actionError = fileError = "";
-    syncSetup();
-    const generation = taskUiGeneration;
-    try {
-      const read = await attachmentUi.readAttachments(selected, attachments);
-      if (generation !== taskUiGeneration) return;
-      attachments.push(...read);
-      renderAttachments();
-    } catch (error) {
-      fileError = error.message;
-    } finally {
-      readingFiles = false;
-      syncSetup();
-    }
-  }
-  pick.addEventListener("click", () => files.click());
-  files.addEventListener("change", () => {
-    const selected = Array.from(files.files);
-    files.value = "";
-    void addFiles(selected);
-  });
-  brief.addEventListener("input", syncSetup);
-  brief.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    if (!event.repeat && !submit.disabled) start.requestSubmit(submit);
-  });
-  brief.addEventListener("paste", (event) => {
-    const selected = Array.from(event.clipboardData?.files ?? []);
-    if (!selected.length) return;
-    event.preventDefault();
-    void addFiles(selected);
-  });
-  start.addEventListener("dragover", (event) => {
-    if (!event.dataTransfer?.types.includes("Files")) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = pick.disabled ? "none" : "copy";
-  });
-  start.addEventListener("drop", (event) => {
-    const selected = Array.from(event.dataTransfer?.files ?? []);
-    if (!selected.length && !event.dataTransfer?.types.includes("Files")) return;
-    event.preventDefault();
-    void addFiles(selected);
-  });
 
   function render() {
     if (!snapshot) return;
@@ -361,7 +312,6 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     if (!displayedTaskId) displayedTaskId = snapshot.taskId;
     if (snapshot.taskId && snapshot.taskId !== displayedTaskId && phase !== "starting" && phase !== "idle") {
       displayedTaskId = snapshot.taskId;
-      taskUiGeneration++;
       displayedRound = 0;
       composingFeedback = newTaskSetup = showingResult = false;
       drafts.clear();
@@ -375,18 +325,16 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       $("team-workspace").hidden = true;
       $("team-paths").textContent = "";
       input.value = "";
-      brief.value = "";
-      attachments = [];
-      files.value = "";
+      form.reset();
       resultViewer.reset?.();
       if ($("team-apply-dialog").open) $("team-apply-dialog").close();
-      renderAttachments();
+      syncSetup();
       onViewChange();
     }
     if (round > displayedRound) {
       displayedRound = round;
       composingFeedback = false;
-      if (!disposedTask) { brief.value = ""; attachments = []; renderAttachments(); }
+      if (!disposedTask) form.reset();
     }
     syncSetup();
     if (result) {
@@ -499,8 +447,10 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
 
   async function act(body, button, accepted) {
     if (pending) return;
-    pending = button.disabled = true;
-    actionError = fileError = "";
+    pending = true;
+    if (button) button.disabled = true;
+    actionError = "";
+    form.clearFileError();
     syncSetup();
     try {
       await api("/api/team", body);
@@ -508,51 +458,43 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     } catch (error) {
       actionError = error.message;
     } finally {
-      pending = button.disabled = false;
+      pending = false;
+      if (button) button.disabled = false;
       render();
       await refresh(true);
     }
   }
-  start.addEventListener("submit", (event) => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    const taskId = snapshot?.taskId;
-    const attemptGeneration = snapshot?.taskGeneration;
-    void act(composingFeedback
-      ? { action: "feedback", taskId, brief: brief.value, ...(attachments.length ? { attachments } : {}) }
-      : { action: "start", attemptGeneration, brief: brief.value, ...(attachments.length ? { attachments } : {}) }, submit);
-  });
   newTaskButton.addEventListener("click", () => {
     if (newTaskButton.hidden || !snapshot?.canStart) return;
     newTaskSetup = true;
     composingFeedback = false;
     showingResult = false;
-    actionError = fileError = "";
-    brief.value = "";
-    attachments = [];
-    files.value = "";
-    renderAttachments();
-    $("team-setup-title").textContent = "A new team task";
-    $("team-setup-description").textContent = "Start an independent task. The previous result and workspace remain retained.";
-    brief.placeholder = "Describe the task and what a good result looks like…";
-    submit.setAttribute("aria-label", "Start new task");
-    setTooltip(submit, "Start new task");
+    actionError = "";
+    form.reset();
+    form.configure({
+      title: "A new team task",
+      description: "Start an independent task. The previous result and workspace remain retained.",
+      placeholder: "Describe the task and what a good result looks like…",
+      action: "Start new task",
+    });
     render();
-    brief.focus();
+    form.focus();
   });
   feedbackButton.addEventListener("click", () => {
     if (snapshot?.mainChatManaged) { backToMain(); return; }
     if (snapshot?.phase !== "done" || snapshot.round >= snapshot.maxRounds) return;
     composingFeedback = true;
     newTaskSetup = false;
-    actionError = fileError = "";
-    $("team-setup-title").textContent = "Feedback for the team";
-    $("team-setup-description").textContent = "The same roles will continue from the latest changes in the shared workspace.";
-    brief.placeholder = "What should change in this result?";
-    submit.setAttribute("aria-label", "Send feedback");
-    setTooltip(submit, "Send feedback");
+    actionError = "";
+    form.clearFileError();
+    form.configure({
+      title: "Feedback for the team",
+      description: "The same roles will continue from the latest changes in the shared workspace.",
+      placeholder: "What should change in this result?",
+      action: "Send feedback",
+    });
     syncSetup();
-    brief.focus();
+    form.focus();
   });
   function syncDirection() {
     const role = snapshot?.roles.find(({ id }) => id === selected);
@@ -593,7 +535,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       if (revision === undefined || revision !== snapshot?.revision || disconnected) void refresh();
     },
     viewingTeam: () => Boolean(selected) || !setup.hidden || !resultView.hidden,
-    hasDraft: () => ((["idle", "starting", "done"].includes(snapshot?.phase) || (snapshot?.phase === "stopped" && newTaskSetup)) && Boolean(brief.value.trim() || attachments.length || readingFiles)) || Boolean(input.value.trim()) || [...drafts.values()].some((draft) => draft.trim()),
+    hasDraft: () => ((["idle", "starting", "done"].includes(snapshot?.phase) || (snapshot?.phase === "stopped" && newTaskSetup)) && form.hasDraft()) || Boolean(input.value.trim()) || [...drafts.values()].some((draft) => draft.trim()),
     setSavedView(value) {
       if (saved === value) return;
       saved = value;

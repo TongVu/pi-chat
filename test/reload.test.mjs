@@ -602,7 +602,14 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
         await turn;
         await session.waitForIdle();
       }
-      const idle = await terminalState();
+      // Pi can finish the turn before the owner publishes its queued idle marker.
+      let idle;
+      for (let attempt = 0; attempt < 60; attempt++) {
+        idle = await terminalState();
+        if (idle && idle.terminalWorking === undefined) break;
+        await delay(25);
+      }
+      assert.ok(idle, "The terminal session must still be listed on the dashboard");
       assert.equal(idle.status, "disconnected");
       assert.equal(idle.dashboardHost, true);
       assert.equal(idle.terminalWorking, undefined);

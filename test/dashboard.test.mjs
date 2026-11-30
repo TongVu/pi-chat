@@ -64,22 +64,24 @@ test("dashboard serves shared tooltips at the existing static asset URLs", async
   }
 });
 
-test("dashboard serves the native Git module only at its allowlisted GET path", async (t) => {
+test("Dashboard optional modules are served only at their allowlisted GET paths", async (t) => {
   const dashboard = await fixture(t);
-  const path = "/dashboard-git.js";
-  const asset = await fetch(dashboard.url.origin + path);
-  assert.equal(asset.status, 200);
-  assert.equal(asset.headers.get("content-type"), "text/javascript; charset=utf-8");
-  assert.equal(asset.headers.get("x-content-type-options"), "nosniff");
-  assert.match(asset.headers.get("content-security-policy"), /script-src 'self';/);
-  assert.deepEqual(Buffer.from(await asset.arrayBuffer()), await readFile(new URL("../web/dashboard-git.js", import.meta.url)));
+  for (const file of ["dashboard-git.js", "dashboard-directory-picker.js"]) {
+    const path = `/${file}`;
+    const asset = await fetch(dashboard.url.origin + path);
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.equal(asset.headers.get("x-content-type-options"), "nosniff");
+    assert.match(asset.headers.get("content-security-policy"), /script-src 'self';/);
+    assert.deepEqual(Buffer.from(await asset.arrayBuffer()), await readFile(new URL(`../web/${file}`, import.meta.url)));
 
-  const crossSite = await fetch(dashboard.url.origin + path, { headers: { "Sec-Fetch-Site": "cross-site" } });
-  assert.equal(crossSite.status, 403);
-  const wrongOrigin = await fetch(dashboard.url.origin + path, { headers: { Origin: "https://other.example" } });
-  assert.equal(wrongOrigin.status, 403);
-  assert.equal((await dashboard.request(path, {})).status, 404, "a POST cannot serve the module even with a token");
-  assert.equal((await dashboard.request(`/web${path}`)).status, 404, "the on-disk directory is not a public asset prefix");
+    const crossSite = await fetch(dashboard.url.origin + path, { headers: { "Sec-Fetch-Site": "cross-site" } });
+    assert.equal(crossSite.status, 403);
+    const wrongOrigin = await fetch(dashboard.url.origin + path, { headers: { Origin: "https://other.example" } });
+    assert.equal(wrongOrigin.status, 403);
+    assert.equal((await dashboard.request(path, {})).status, 404, "a POST cannot serve the module even with a token");
+    assert.equal((await dashboard.request(`/web${path}`)).status, 404, "the on-disk directory is not a public asset prefix");
+  }
 });
 
 test("Dashboard Git graph selects detached HEAD, connects pages, copies paths and numbers only hunk lines", async (t) => {
@@ -259,7 +261,7 @@ test("dashboard still loads sessions when an existing Pi listener serves unbundl
     assert.equal(headers.Authorization, "Bearer older-listener");
     return { ok: true, json: async () => ({ sessions: [{ ...saved, modified: +saved.modified, status: "saved", action: "resume" }] }) };
   };
-  // Model the old listener's unprefixed script and missing sibling Git module.
+  // Model the old listener's unprefixed script and missing optional sibling modules.
   new Script(script, {
     filename: fileURLToPath(new URL("./older-listener/dashboard.js", import.meta.url)),
     importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
@@ -276,7 +278,19 @@ test("dashboard still loads sessions when an existing Pi listener serves unbundl
   dom.window.document.getElementById("git-graph-open").click();
   await waitFor(() => dom.window.document.getElementById("message").textContent.includes("Reload Pi and reopen the dashboard"));
   assert.equal(dom.window.document.getElementById("git-graph-dialog").open, false);
-  assert.equal(dom.window.document.querySelector(".card h3").textContent, saved.name);
+  const { document } = dom.window;
+  document.getElementById("create-chat").click();
+  await waitFor(() => /directory picker.*Reload Pi/.test(document.getElementById("message").textContent));
+  assert.equal(document.getElementById("new-chat-dialog").open, false);
+  document.getElementById("layout-compact").click();
+  assert.equal(document.body.dataset.layout, "compact");
+  const filter = document.getElementById("session-filter");
+  filter.value = "no match";
+  filter.dispatchEvent(new dom.window.Event("input"));
+  assert.equal(document.querySelector(".card"), null);
+  filter.value = "";
+  filter.dispatchEvent(new dom.window.Event("input"));
+  assert.equal(document.querySelector(".card h3").textContent, saved.name);
 });
 
 test("dashboard joins only validated Teams summaries without changing Main status", async (t) => {
@@ -1365,6 +1379,13 @@ test("dashboard status cards filter the current session list without narrowing t
   assert.equal(all("#projects .session-link").length, 3);
   assert.equal(stat("disconnected").getAttribute("aria-pressed"), "true");
   assert.equal(dom.window.document.activeElement, stat("disconnected"));
+  for (const [layout, control] of [["compact", "compact"], ["stage", "pet-stage"]]) {
+    q(`#layout-${control}`).click();
+    assert.equal(dom.window.document.body.dataset.layout, layout);
+    assert.deepEqual(titles(), ["Draft", "Export"]);
+    assert.deepEqual(counts(), ["0", "1", "2", "0"]);
+    assert.equal(dom.window.document.activeElement, stat("disconnected"));
+  }
 
   sessions[2].status = "ready";
   q("#refresh").click();
@@ -1401,6 +1422,7 @@ test("dashboard status cards filter the current session list without narrowing t
   assert.equal(clear.hidden, true);
   q('[data-view="bookmarks"]').click();
   assert.equal(all("#stats button").length, 0);
+  assert.match(q("#sessions").textContent, /No bookmarks yet/);
   q('[data-view="all"]').click();
   assert.equal(titles().length, 3, "changing views clears the status filter");
 });
@@ -1412,19 +1434,22 @@ test("Create new chat completes known projects by name or path and submits only 
   t.after(() => dom.window.close());
   dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
-  const projects = ["/work/one", "/work/two", "/work/empty"];
+  let projects = ["/work/one", "/work/two", "/work/empty"];
   const sessions = ["/work/one", "/work/two", "/work/two", ""].map((cwd, id) => ({
     id: String(id), cwd, name: `Chat ${id}`, status: "saved", action: "resume", modified: null,
   }));
   const created = Promise.withResolvers();
   const requests = [];
   dom.window.fetch = async (path, init) => {
-    if (path === "/api/dashboard") return { ok: true, json: async () => ({ projects, sessions }) };
+    if (path.startsWith("/api/dashboard")) return { ok: true, json: async () => ({ projects, sessions }) };
     assert.equal(path, "/api/session/new");
     requests.push(JSON.parse(init.body));
     return created.promise;
   };
-  dom.window.eval(`${tooltipScript}\n${script}`);
+  new Script(`${tooltipScript}\n${script}`, {
+    filename: fileURLToPath(new URL("../web/dashboard.js", import.meta.url)),
+    importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+  }).runInContext(dom.getInternalVMContext());
   const q = (selector) => dom.window.document.querySelector(selector);
   const button = q("#create-chat");
   await waitFor(() => !button.disabled);
@@ -1437,7 +1462,8 @@ test("Create new chat completes known projects by name or path and submits only 
   const dialog = q("#new-chat-dialog");
   const field = q("#new-chat-project");
   button.click();
-  assert.equal(dialog.open, true);
+  button.click();
+  await waitFor(() => dialog.open);
   assert.equal(field.value, "", "a project must be chosen from All sessions");
   assert.equal(dom.window.document.activeElement, field);
   assert.equal(field.getAttribute("aria-expanded"), "true");
@@ -1456,12 +1482,23 @@ test("Create new chat completes known projects by name or path and submits only 
   assert.equal(field.value, "/work/empty", "mouse selection fills the known directory");
   assert.equal(q("#submit-new-chat").disabled, false);
   assert.equal(field.getAttribute("aria-expanded"), "false");
+  projects = ["/work/one", "/work/two"];
+  q("#refresh").click();
+  await waitFor(() => q("#message").textContent === "Dashboard refreshed.");
+  submit();
+  assert.match(q("#new-chat-error").textContent, /no longer available/);
+  assert.equal(dom.window.document.activeElement, field);
+  assert.deepEqual(requests, [], "a confirmed project removed by a refresh is not submitted");
   q("#cancel-new-chat").click();
   assert.equal(dialog.open, false);
   assert.deepEqual(requests, []);
   q('[data-project="/work/one"]').click();
   button.click();
+  await waitFor(() => dialog.open);
   assert.equal(field.value, "/work/one", "the project view preselects its project");
+  type("/work/two");
+  submit();
+  assert.deepEqual(requests, [], "typing an exact path does not confirm it");
   type("/work/unknown");
   assert.equal(q("#new-chat-no-projects").hidden, false);
   assert.equal(q("#submit-new-chat").disabled, true);
@@ -1525,7 +1562,10 @@ test("the dashboard sidebar timestamp action opens a fork picker, not the source
     return posts.length === 1 ? { ok: false, json: async () => ({ error: "That destination directory is unavailable." }) }
       : { ok: true, json: async () => ({ message: "Starting the fork" }) };
   };
-  dom.window.eval(`${tooltipScript}\n${script}`);
+  new Script(`${tooltipScript}\n${script}`, {
+    filename: fileURLToPath(new URL("../web/dashboard.js", import.meta.url)),
+    importModuleDynamically: vmConstants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+  }).runInContext(dom.getInternalVMContext());
   const { document } = dom.window;
   const q = (selector) => document.querySelector(selector);
   const action = await waitFor(() => q(`.sidebar-session .session-age button[data-id="${source.id}"]`));
@@ -1538,7 +1578,7 @@ test("the dashboard sidebar timestamp action opens a fork picker, not the source
   action.click();
   const dialog = q("#new-chat-dialog");
   const field = q("#new-chat-project");
-  assert.equal(dialog.open, true);
+  await waitFor(() => dialog.open);
   assert.equal(document.activeElement, field);
   assert.match(q("#directory-fork-description").textContent, /Saved work.*stays/);
   assert.deepEqual(posts, [], "clicking the icon does not open or fork immediately");
@@ -1548,6 +1588,9 @@ test("the dashboard sidebar timestamp action opens a fork picker, not the source
   submit();
   await waitFor(() => q("#new-chat-error").textContent);
   assert.equal(dialog.open, true);
+  assert.equal(q("#new-chat-error").textContent, "That destination directory is unavailable.");
+  assert.equal(document.activeElement, field);
+  assert.equal(field.value, "/work/known-destination");
   field.value = "/work/known";
   field.dispatchEvent(new dom.window.Event("input"));
   assert.equal(q("#new-chat-projects").childElementCount, 1);
@@ -1561,5 +1604,6 @@ test("the dashboard sidebar timestamp action opens a fork picker, not the source
   assert.deepEqual(posts, [{ id: source.id, cwd: "/work/known-destination" }, { id: source.id, cwd: field.value }]);
   assert.equal(q("#message").textContent, "Starting the fork");
   q("#create-chat").click();
+  await waitFor(() => dialog.open);
   assert.equal(q("#new-chat-heading").textContent, "Create new chat", "the shared picker returns to create mode");
 });

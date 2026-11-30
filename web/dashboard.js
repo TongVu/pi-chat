@@ -18,13 +18,6 @@ const bookmarkView = document.querySelector('[data-view="bookmarks"]');
 const archiveView = $("archive-view");
 const createChatButton = $("create-chat");
 const focusTerminalButton = $("focus-terminal");
-const newChatDialog = $("new-chat-dialog");
-const newChatProject = $("new-chat-project");
-const newChatProjects = $("new-chat-projects");
-const noProjectMatches = $("new-chat-no-projects");
-const newChatError = $("new-chat-error");
-const submitNewChat = $("submit-new-chat");
-const cancelNewChat = $("cancel-new-chat");
 const forkLabel = "Fork chat into another directory";
 const statuses = {
   working: "In progress",
@@ -54,7 +47,7 @@ const actions = {
   unavailable: "Unavailable",
 };
 const priority = ["ready", "error", "working", "connected", "disconnected", "saved"];
-const needsAttention = (session) => ["ready", "error"].includes(session.status);
+const overviewStatuses = ["working", "ready", "disconnected", "error"];
 const teamStatusLabels = {
   working: "Teams · Working",
   blocked: "Teams · Blocked",
@@ -75,10 +68,7 @@ let statusFilter;
 let lastData;
 let refreshInFlight;
 let connected = false;
-let startingChat = false;
-let forkSource;
-let chosenProject;
-let activeProjectOption;
+let directoryPickerModule, openingDirectoryPicker = false;
 const pending = new Set();
 const savingBookmarks = new Set();
 const archiving = new Set();
@@ -334,26 +324,13 @@ function render() {
   hideTooltip();
   const focused = document.activeElement?.dataset;
   const actionProject = ["archive", "stop"].includes(focused?.place) ? document.activeElement.closest(".project")?.querySelector(".project-heading")?.dataset.project : undefined;
+  const model = dashboardViewModel({ sessions, projects, view, project, statusFilter, search: filter.value });
+  view = model.view;
+  statusFilter = model.statusFilter;
   createChatButton.disabled = !projects.length;
-  if (view === "project" && !projects.includes(project) && !sessions.some(({ cwd }) => cwd === project)) {
-    view = "all";
-    statusFilter = undefined;
-  }
-  const query = filter.value.trim().toLowerCase();
-  const matches = sessions.filter(({ name, cwd, bookmarked }) =>
-    (view !== "bookmarks" || bookmarked) && (name.toLowerCase().includes(query) || cwd.toLowerCase().includes(query)));
-  const groups = new Map();
-  for (const session of matches.sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status) || b.modified - a.modified)) {
-    if (!groups.has(session.cwd)) groups.set(session.cwd, []);
-    groups.get(session.cwd).push(session);
-  }
-  for (const cwd of projects) {
-    if (view !== "bookmarks" && !groups.has(cwd) && cwd.toLowerCase().includes(query)) groups.set(cwd, []);
-  }
-  sidebar(groups);
-  $("heading").textContent = view === "project" ? projectName(project)
-    : view === "attention" ? "Needs attention" : view === "bookmarks" ? "Bookmarks" : "All sessions";
-  const path = view === "project" ? project ?? "" : "";
+  sidebar(model.sidebarGroups);
+  $("heading").textContent = model.heading;
+  const { path } = model;
   directory.hidden = !path;
   $("git-graph-open").hidden = !path;
   if (path !== gitProject) {
@@ -365,39 +342,21 @@ function render() {
     projectPath.textContent = path;
     projectPathStatus.textContent = "";
   }
-  // Needs attention filters the cards, not the status overview.
-  const scope = view === "project" ? groups.get(project) ?? [] : matches;
-  const counts = Object.fromEntries(Object.keys(statuses).map((state) => [state, 0]));
-  for (const session of scope) counts[session.status]++;
-  const total = `${scope.length} ${scope.length === 1 ? "session" : "sessions"}`;
-  const attention = counts.ready + counts.error;
-  $("summary").textContent = view === "attention" ? `${attention} of ${total} need attention`
-    : `${total} · ${attention} need attention · ${counts.saved} saved`;
-  const canFilterStatus = view === "all" || view === "project";
-  stats.replaceChildren(...["working", "ready", "disconnected", "error"].map((state) => {
-    const stat = el(canFilterStatus ? "button" : "div", "stat");
-    if (canFilterStatus) {
+  $("summary").textContent = model.summary;
+  stats.replaceChildren(...model.overview.map(({ state, count, selected }) => {
+    const stat = el(model.canFilterStatus ? "button" : "div", "stat");
+    if (model.canFilterStatus) {
       stat.type = "button";
       stat.dataset.statusFilter = state;
       stat.setAttribute("aria-controls", "sessions");
-      stat.setAttribute("aria-pressed", String(statusFilter === state));
+      stat.setAttribute("aria-pressed", String(selected));
     }
-    stat.append(pill(state, state === "error" ? "Errors" : statuses[state]), el("b", "", counts[state]));
+    stat.append(pill(state, state === "error" ? "Errors" : statuses[state]), el("b", "", count));
     return stat;
   }));
   clearStatus.hidden = !statusFilter;
-  const namesById = new Map(sessions.map(({ id, name }) => [id, name]));
-  const visible = [...groups].flatMap(([cwd, items]) => {
-    const selected = statusFilter ? items.filter(({ status }) => status === statusFilter)
-      : view === "attention" ? items.filter(needsAttention) : items;
-    return (view !== "project" || cwd === project) && selected.length ? [cards(cwd, selected, namesById)] : [];
-  });
-  const empty = statusFilter ? "No sessions match the status filter in the current view."
-    : query ? "No sessions match this filter in the current view."
-    : view === "attention" ? "No ready or failed chats right now."
-    : view === "bookmarks" ? "No bookmarks yet. Use the bookmark button on a session card to add one."
-    : projects.length ? "No sessions here yet. Use Create new chat to get started." : "No Pi sessions found.";
-  $("sessions").replaceChildren(...(visible.length ? visible : [el("p", "sub", empty)]));
+  const visible = model.cardGroups.map(([cwd, items]) => cards(cwd, items, model.namesById));
+  $("sessions").replaceChildren(...(model.empty ? [el("p", "sub", model.empty)] : visible));
   if (focused?.statusFilter) {
     stats.querySelector(`[data-status-filter="${focused.statusFilter}"]`)?.focus({ preventScroll: true });
   } else if (focused?.id !== undefined || focused?.project !== undefined) {
@@ -407,6 +366,59 @@ function render() {
     const fallback = actionProject === undefined ? undefined : [...document.querySelectorAll(".project-heading")].find(({ dataset }) => dataset.project === actionProject);
     (replacement ?? rowLink ?? fallback ?? (view === "bookmarks" ? bookmarkView : undefined))?.focus({ preventScroll: true });
   }
+}
+
+// Keep the required, DOM-free model in the classic entry so old listeners that
+// only serve dashboard.js can still render sessions without any sibling assets.
+function dashboardViewModel({ sessions, projects, view, project, statusFilter, search }) {
+  if (view === "project" && !projects.includes(project) && !sessions.some(({ cwd }) => cwd === project)) {
+    view = "all";
+    statusFilter = undefined;
+  }
+  const query = search.trim().toLowerCase();
+  const matches = sessions.filter(({ name, cwd, bookmarked }) =>
+    (view !== "bookmarks" || bookmarked) && (name.toLowerCase().includes(query) || cwd.toLowerCase().includes(query)));
+  matches.sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status) || b.modified - a.modified);
+  const sidebarGroups = new Map();
+  for (const session of matches) {
+    if (!sidebarGroups.has(session.cwd)) sidebarGroups.set(session.cwd, []);
+    sidebarGroups.get(session.cwd).push(session);
+  }
+  for (const cwd of projects) {
+    if (view !== "bookmarks" && !sidebarGroups.has(cwd) && cwd.toLowerCase().includes(query)) sidebarGroups.set(cwd, []);
+  }
+
+  // Search, bookmarks and project scope narrow the overview; the status and
+  // attention filters narrow only the cards.
+  const scope = view === "project" ? sidebarGroups.get(project) ?? [] : matches;
+  const counts = Object.fromEntries(Object.keys(statuses).map((state) => [state, 0]));
+  for (const session of scope) counts[session.status]++;
+  const total = `${scope.length} ${scope.length === 1 ? "session" : "sessions"}`;
+  const attention = counts.ready + counts.error;
+  const cardGroups = [];
+  for (const [cwd, items] of sidebarGroups) {
+    if (view === "project" && cwd !== project) continue;
+    const selected = statusFilter ? items.filter(({ status }) => status === statusFilter)
+      : view === "attention" ? items.filter(({ status }) => status === "ready" || status === "error") : items;
+    if (selected.length) cardGroups.push([cwd, selected]);
+  }
+  const empty = cardGroups.length ? ""
+    : statusFilter ? "No sessions match the status filter in the current view."
+    : query ? "No sessions match this filter in the current view."
+    : view === "attention" ? "No ready or failed chats right now."
+    : view === "bookmarks" ? "No bookmarks yet. Use the bookmark button on a session card to add one."
+    : projects.length ? "No sessions here yet. Use Create new chat to get started." : "No Pi sessions found.";
+  return {
+    view, statusFilter, sidebarGroups, cardGroups, empty,
+    namesById: new Map(sessions.map(({ id, name }) => [id, name])),
+    heading: view === "project" ? projectName(project)
+      : view === "attention" ? "Needs attention" : view === "bookmarks" ? "Bookmarks" : "All sessions",
+    path: view === "project" ? project ?? "" : "",
+    summary: view === "attention" ? `${attention} of ${total} need attention`
+      : `${total} · ${attention} need attention · ${counts.saved} saved`,
+    canFilterStatus: view === "all" || view === "project",
+    overview: overviewStatuses.map((state) => ({ state, count: counts[state], selected: statusFilter === state })),
+  };
 }
 
 async function api(path, data) {
@@ -593,132 +605,32 @@ async function openChat(id) {
   }
 }
 
-function highlightProject(option) {
-  activeProjectOption?.setAttribute("aria-selected", "false");
-  activeProjectOption = option;
-  if (option) {
-    option.setAttribute("aria-selected", "true");
-    newChatProject.setAttribute("aria-activedescendant", option.id);
-    option.scrollIntoView?.({ block: "nearest" });
-  } else newChatProject.removeAttribute("aria-activedescendant");
-}
-
-function hideProjectCompletions() {
-  highlightProject(undefined);
-  newChatProjects.hidden = noProjectMatches.hidden = true;
-  newChatProject.setAttribute("aria-expanded", "false");
-}
-
-function showProjectCompletions() {
-  const query = chosenProject ? "" : newChatProject.value.trim().toLowerCase();
-  const matches = projects.filter((cwd) => cwd.toLowerCase().includes(query))
-    .sort((a, b) => projectName(a).localeCompare(projectName(b)) || a.localeCompare(b));
-  highlightProject(undefined);
-  newChatProjects.replaceChildren(...matches.map((cwd, index) => {
-    const option = el("li");
-    option.id = `new-chat-option-${index}`;
-    option.dataset.cwd = cwd;
-    option.setAttribute("role", "option");
-    option.setAttribute("aria-selected", "false");
-    option.append(el("strong", "", projectName(cwd)), el("small", "", cwd));
-    return option;
-  }));
-  newChatProjects.hidden = !matches.length;
-  noProjectMatches.hidden = !!matches.length;
-  newChatProject.setAttribute("aria-expanded", String(!!matches.length));
-}
-
-function chooseProject(cwd) {
-  chosenProject = cwd;
-  newChatProject.value = cwd ?? "";
-  submitNewChat.disabled = !cwd;
-  newChatError.textContent = "";
-  hideProjectCompletions();
-}
-
-function openDirectoryDialog(source) {
+async function openDirectoryDialog(forkSource) {
+  if (openingDirectoryPicker) return;
+  openingDirectoryPicker = true;
   hideTooltip();
-  forkSource = source;
-  $("new-chat-heading").textContent = source ? forkLabel : "Create new chat";
-  const description = $("directory-fork-description");
-  description.hidden = !source;
-  description.textContent = source ? `“${source.name}” stays in its current directory. The fork starts a new chat with its history.` : "";
-  $("new-chat-project-label").textContent = source ? "Choose a project or paste an absolute directory path" : "Which project should the chat be in?";
-  noProjectMatches.textContent = source ? "No known projects match this path." : "No projects match your search.";
-  submitNewChat.textContent = source ? "Fork chat" : "Create chat";
-  chooseProject(!source && view === "project" && projects.includes(project) ? project : undefined);
-  newChatDialog.showModal();
-  newChatProject.focus();
-  if (!chosenProject) showProjectCompletions();
+  const currentProject = view === "project" ? project : undefined;
+  try {
+    // Older listeners can serve Dashboard without knowing this optional sibling asset.
+    directoryPickerModule ??= import("./dashboard-directory-picker.js").then(({ mountDashboardDirectoryPicker }) =>
+      mountDashboardDirectoryPicker(window, {
+        projects: () => projects, projectName, forkLabel,
+        async submit({ source, cwd }) {
+          const result = source ? await api("/api/session/fork-directory", { id: source.id, cwd }) : await api("/api/session/new", { cwd });
+          notice(result.message || (source ? "Opening the fork in another directory." : "Open a fresh Pi session in this project."), false, result.command);
+          void refresh();
+        },
+      }));
+    const picker = await directoryPickerModule;
+    picker.open({ forkSource, currentProject });
+  } catch {
+    notice("The directory picker could not load. Reload Pi and reopen the dashboard.", true);
+  } finally {
+    openingDirectoryPicker = false;
+  }
 }
 
-createChatButton.addEventListener("click", () => openDirectoryDialog());
-newChatProject.addEventListener("input", () => {
-  chosenProject = undefined;
-  submitNewChat.disabled = !forkSource || !newChatProject.value.trim();
-  newChatError.textContent = "";
-  showProjectCompletions();
-});
-newChatProject.addEventListener("click", showProjectCompletions);
-newChatProject.addEventListener("blur", hideProjectCompletions);
-// Keep focus on the combobox when an option is clicked.
-newChatProjects.addEventListener("mousedown", (event) => event.preventDefault());
-newChatProjects.addEventListener("click", (event) => {
-  const option = event.target.closest('[role="option"]');
-  if (option) chooseProject(option.dataset.cwd);
-});
-newChatProject.addEventListener("keydown", (event) => {
-  if (event.isComposing) return;
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    if (newChatProjects.hidden) showProjectCompletions();
-    const down = event.key === "ArrowDown";
-    const option = activeProjectOption ? (down ? activeProjectOption.nextElementSibling : activeProjectOption.previousElementSibling) ?? activeProjectOption
-      : down ? newChatProjects.firstElementChild : newChatProjects.lastElementChild;
-    highlightProject(option);
-  } else if (event.key === "Enter" && !newChatProjects.hidden) {
-    // In fork mode, Enter can submit a pasted path without selecting a fuzzy match.
-    const option = activeProjectOption ?? (!forkSource && newChatProjects.childElementCount === 1 ? newChatProjects.firstElementChild : null);
-    if (option) {
-      event.preventDefault();
-      chooseProject(option.dataset.cwd);
-    }
-  } else if (event.key === "Escape" && (!newChatProjects.hidden || !noProjectMatches.hidden)) {
-    event.preventDefault();
-    hideProjectCompletions();
-  }
-});
-cancelNewChat.addEventListener("click", () => newChatDialog.close());
-newChatDialog.addEventListener("cancel", (event) => { if (startingChat) event.preventDefault(); });
-$("new-chat-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const source = forkSource;
-  const cwd = newChatProject.value;
-  if (!newChatDialog.open || startingChat || !cwd.trim() || (!source && cwd !== chosenProject)) return;
-  if (!source && !projects.includes(cwd)) {
-    chooseProject(undefined);
-    newChatError.textContent = "That project is no longer available. Choose another project.";
-    newChatProject.focus();
-    showProjectCompletions();
-    return;
-  }
-  hideProjectCompletions();
-  startingChat = newChatProject.disabled = submitNewChat.disabled = cancelNewChat.disabled = true;
-  submitNewChat.textContent = "Starting…";
-  newChatError.textContent = "";
-  try {
-    const result = source ? await api("/api/session/fork-directory", { id: source.id, cwd }) : await api("/api/session/new", { cwd });
-    newChatDialog.close();
-    notice(result.message || (source ? "Opening the fork in another directory." : "Open a fresh Pi session in this project."), false, result.command);
-    void refresh();
-  } catch (error) {
-    newChatError.textContent = error.message;
-  } finally {
-    startingChat = newChatProject.disabled = submitNewChat.disabled = cancelNewChat.disabled = false;
-    submitNewChat.textContent = source ? "Fork chat" : "Create chat";
-    if (newChatDialog.open) newChatProject.focus();
-  }
-});
+createChatButton.addEventListener("click", () => void openDirectoryDialog());
 
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button");
@@ -740,7 +652,7 @@ document.addEventListener("click", (event) => {
   else if (place === "restore") void restoreChat(button);
   else if (place === "fork") {
     const source = sessions.find((item) => item.id === id && item.canForkDirectory);
-    if (source) openDirectoryDialog(source);
+    if (source) void openDirectoryDialog(source);
   } else if (id !== undefined) void openChat(id);
   else if (cwd !== undefined || next) {
     if (view !== (next || "project") || project !== cwd) statusFilter = undefined;

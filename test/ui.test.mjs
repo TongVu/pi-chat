@@ -206,7 +206,7 @@ test("a disposed task can be followed by a fresh round-one task in the same chat
   assert.equal(f.$("team-paths").textContent, "/tmp/task-B");
 });
 
-test("a failed asynchronous new-task preparation keeps its brief and attachments for a fresh-generation retry", async (t) => {
+test("Teams keeps the draft on failed preparation, clears it on acceptance, and starts feedback without old attachments", async (t) => {
   const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
   let snapshot = { phase: "stopped", revision: 1, taskId: "task-A", taskGeneration: 30, canStart: true, round: 1, maxRounds: 3,
     disposition: "discarded", brief: "Task A", workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] }, roles: [], autoDelegate: false };
@@ -217,7 +217,13 @@ test("a failed asynchronous new-task preparation keeps its brief and attachments
     if (!path.startsWith("/api/team")) assert.fail(`Unexpected request: ${path}`);
     if (!body) return json(snapshot);
     posts.push(body);
-    snapshot = { ...snapshot, phase: "starting", canStart: false, taskGeneration: snapshot.taskGeneration + 1, revision: snapshot.revision + 1, issue: "" };
+    if (body.action === "start") {
+      snapshot = { ...snapshot, phase: "starting", canStart: false, taskGeneration: snapshot.taskGeneration + 1, revision: snapshot.revision + 1, issue: "" };
+    } else {
+      assert.equal(body.action, "feedback");
+      if (posts.length === 3) return json({ error: "Feedback temporarily unavailable." }, 409);
+      snapshot = { ...snapshot, phase: "active", round: 2, feedback: body.brief, result: undefined, revision: snapshot.revision + 1 };
+    }
     return json({ ok: true }, 202);
   } });
   const toggle = f.$("team-view-toggle");
@@ -227,6 +233,9 @@ test("a failed asynchronous new-task preparation keeps its brief and attachments
   await tick();
   assert.equal(f.$("team-panel").hidden, false, "Teams sidebar opens");
   assert.equal(f.$("team-new-task").hidden, false, "new task is available");
+  const main = f.$("chat-input");
+  main.value = "An unsent Main chat draft";
+  main.dispatchEvent(new f.window.Event("input"));
   f.$("team-new-task").click();
   assert.equal(f.$("team-setup").hidden, false, "setup opens on New task");
   f.$("team-brief").value = "Implement the next task";
@@ -235,9 +244,29 @@ test("a failed asynchronous new-task preparation keeps its brief and attachments
   Object.defineProperty(f.$("team-files"), "files", { configurable: true, value: [file] });
   f.$("team-files").dispatchEvent(new f.window.Event("change"));
   for (let i = 0; i < 10; i++) await tick();
+  const fileEvent = (target, type, transfer, name) => {
+    const event = new f.window.Event(type, { cancelable: true });
+    const extra = new f.window.File([name], name, { type: "text/plain" });
+    Object.defineProperty(event, transfer, { value: { files: [extra], types: ["Files"] } });
+    assert.equal(target.dispatchEvent(event), false);
+  };
+  const list = f.$("team-attachments");
+  for (const [target, type, transfer, name] of [
+    [f.$("team-brief"), "paste", "clipboardData", "pasted.txt"],
+    [f.$("team-start"), "drop", "dataTransfer", "dropped.txt"],
+  ]) {
+    fileEvent(target, type, transfer, name);
+    const remove = () => list.querySelector(`[aria-label="Remove ${name}"]`);
+    for (let i = 0; !remove() && i < 20; i++) await tick();
+    assert.ok(remove(), `${type} adds an attachment`);
+    remove().click();
+    assert.equal(remove(), null);
+  }
   const retained = { name: "reference.txt", mimeType: "text/plain", data: Buffer.from("reference data").toString("base64") };
   assert.equal(f.$("team-setup").hidden, false, "setup is open before submit");
-  f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
+  const submit = () => f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
+  submit();
+  submit();
   for (let i = 0; i < 4; i++) await tick();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].attemptGeneration, 30);
@@ -253,12 +282,46 @@ test("a failed asynchronous new-task preparation keeps its brief and attachments
   assert.equal(f.$("team-attachments").hidden, false);
   assert.match(f.$("team-setup-status").textContent, /clean checkout/i);
 
-  f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
+  submit();
   for (let i = 0; i < 4; i++) await tick();
   assert.equal(posts.length, 2);
   assert.equal(posts[1].attemptGeneration, 31);
   assert.equal(posts[1].brief, "Implement the next task");
   assert.deepEqual(posts[1].attachments, [retained]);
+
+  snapshot = { ...snapshot, phase: "active", taskId: "task-B", brief: posts[1].brief,
+    round: 1, disposition: undefined, result: undefined, revision: snapshot.revision + 1 };
+  await f.poll();
+  await tick();
+  assert.equal(f.$("team-setup").hidden, true, "the accepted task closes setup");
+  assert.equal(f.$("team-brief").value, "");
+  assert.equal(list.hidden, true);
+  assert.equal(main.readOnly, false);
+  assert.equal(main.value, "An unsent Main chat draft");
+
+  snapshot = { ...snapshot, phase: "done", result: { files: "", diff: "", changedFiles: [] }, revision: snapshot.revision + 1 };
+  await f.poll();
+  await tick();
+  f.$("team-open-result").click();
+  assert.equal(f.$("team-result").hidden, false);
+  f.$("team-feedback").click();
+  assert.equal(f.$("team-result").hidden, true);
+  assert.equal(f.$("team-setup").hidden, false);
+  assert.equal(f.window.document.activeElement, f.$("team-brief"));
+  assert.equal(f.$("team-brief").value, "");
+  f.$("team-brief").value = "Please revise the result";
+  f.$("team-brief").dispatchEvent(new f.window.Event("input"));
+  submit();
+  await tick();
+  assert.deepEqual(posts[2], { action: "feedback", taskId: "task-B", brief: "Please revise the result" });
+  assert.equal(f.$("team-setup").hidden, false);
+  assert.equal(f.$("team-setup-status").textContent, "Feedback temporarily unavailable.");
+  assert.equal(f.$("team-brief").value, posts[2].brief);
+  submit();
+  await tick();
+  assert.deepEqual(posts[3], posts[2]);
+  assert.equal(f.$("team-setup").hidden, true);
+  assert.equal(main.value, "An unsent Main chat draft");
 });
 
 test("installing task B exits task A role transcript without changing the Main chat draft", async (t) => {

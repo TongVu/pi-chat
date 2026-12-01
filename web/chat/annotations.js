@@ -1,10 +1,12 @@
-export function mountAnnotationDraft(window, { sender, attachmentUi, status, setTooltip, isViewingLive, renderMarkdown }) {
+export function mountAnnotationDraft(window, { sender, attachmentUi, status, setTooltip, isViewingLive, renderMarkdown, addToNote }) {
   const { document, Node } = window;
   const $ = (id) => document.getElementById(id);
   const { renderAttachmentList, readAttachments, isImageFile } = attachmentUi;
   const responseElement = $("response");
   const dialog = $("comment-dialog");
+  const selectionActions = $("reply-selection-actions");
   const selectionAction = $("annotate-selection");
+  const noteAction = $("note-selection");
   const comment = $("comment");
   const form = $("comment-form");
   const save = $("save-annotation");
@@ -15,6 +17,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   let annotationFiles = [];
   let readingAnnotationFiles = false;
   let selectedPassage;
+  let selectedNoteText;
   let pending;
   let editing = -1;
 
@@ -140,8 +143,8 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   }
 
   function hideSelectionAction() {
-    selectionAction.hidden = true;
-    selectedPassage = undefined;
+    selectionActions.hidden = true;
+    selectedPassage = selectedNoteText = undefined;
   }
 
   function showSelectionAction() {
@@ -160,13 +163,14 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     if (!quote) return hideSelectionAction();
     const start = before.toString().length + text.length - text.trimStart().length;
     selectedPassage = { start, end: start + quote.length, quote, responseId: passage.dataset.responseId };
-    selectionAction.hidden = false;
+    selectedNoteText = selection.toString();
+    selectionActions.hidden = false;
     const rect = range.getBoundingClientRect();
-    const { offsetWidth: width, offsetHeight: height } = selectionAction;
+    const { offsetWidth: width, offsetHeight: height } = selectionActions;
     const gap = 8;
     const above = rect.top - height - gap;
-    selectionAction.style.left = `${Math.max(gap, Math.min(rect.left, window.innerWidth - width - gap))}px`;
-    selectionAction.style.top = `${Math.max(gap, Math.min(above >= gap ? above : rect.bottom + gap, window.innerHeight - height - gap))}px`;
+    selectionActions.style.left = `${Math.max(gap, Math.min(rect.left, window.innerWidth - width - gap))}px`;
+    selectionActions.style.top = `${Math.max(gap, Math.min(above >= gap ? above : rect.bottom + gap, window.innerHeight - height - gap))}px`;
   }
 
   // Leave native selection and copy alone. Clicking the action uses the captured quote.
@@ -175,7 +179,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
-        event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || selectionAction.hidden ||
+        event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || selectionActions.hidden ||
         window.getSelection()?.isCollapsed !== false || document.querySelector("dialog[open]")) return;
     if (event.target.closest?.("button, a[href], input, textarea, select, summary, [contenteditable]:not([contenteditable='false'])")) return;
     event.preventDefault();
@@ -186,14 +190,19 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     else if (event.key === "Escape") hideSelectionAction();
   });
   document.addEventListener("selectionchange", () => {
-    if (!selectionAction.hidden && document.activeElement !== selectionAction) showSelectionAction();
+    if (!selectionActions.hidden && !selectionActions.contains(document.activeElement)) showSelectionAction();
   });
   document.addEventListener("pointerdown", (event) => {
-    if (event.button === 0 && !selectionAction.contains(event.target)) hideSelectionAction();
+    if (event.button === 0 && !selectionActions.contains(event.target)) hideSelectionAction();
   });
   responseElement.addEventListener("scroll", hideSelectionAction, { passive: true });
   window.addEventListener("resize", hideSelectionAction);
-  selectionAction.addEventListener("mousedown", (event) => event.preventDefault());
+  selectionActions.addEventListener("mousedown", (event) => event.preventDefault());
+  noteAction.addEventListener("click", () => {
+    const text = selectedNoteText;
+    hideSelectionAction();
+    if (text && !dialog.open && isViewingLive()) addToNote(text);
+  });
   selectionAction.addEventListener("click", () => {
     const passage = selectedPassage;
     hideSelectionAction();
@@ -271,7 +280,8 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   });
 
   return {
-    start(imagesSupported) {
+    start(imagesSupported, notesSupported) {
+      noteAction.hidden = !notesSupported;
       annotationImagesSupported = imagesSupported;
       $("comment-images").hidden = $("comment-attach").hidden = !imagesSupported;
       $("empty").textContent = "Highlight text in a Pi reply to ask about it.";

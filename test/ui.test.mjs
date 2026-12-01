@@ -697,6 +697,50 @@ test("chat dots jump to user turns; failed questions are kept, accepted question
   assert.equal(posts[2].annotations[0].responseId, "a2");
 });
 
+test("Add to note appends selected reply text to the existing Markdown note", async (t) => {
+  let markdown = "Keep this checklist.\n";
+  const posts = [];
+  const f = await fixture(t, { async chatFetch(path, body) {
+    const json = (data) => ({ ok: true, json: async () => data });
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, sessionId: "live", cursor: "a1", busy: false,
+      messages: [{ id: "a1", role: "assistant", ...renderMarkdown("Read **this passage**.") }] });
+    if (path === "/api/markdown") return json(renderMarkdown(body.markdown));
+    if (path === "/api/note") {
+      if (body) posts.push(markdown = body.markdown);
+      return json({ markdown, attachments: [] });
+    }
+    assert.fail(`Unexpected request: ${path}`);
+  } });
+  await tick();
+  const input = f.$("chat-note-input");
+  assert.equal(input.value, markdown);
+  assert.deepEqual(posts, []);
+  f.$("chat-note-preview-toggle").click();
+  await tick();
+  assert.equal(input.hidden, true);
+  f.$("chat-tools-toggle").click();
+  f.select(5, 17, f.$("response").querySelector('[data-response-id="a1"]'));
+  const noteAction = f.$("note-selection");
+  assert.equal(noteAction.hidden, false);
+  noteAction.dispatchEvent(new f.window.MouseEvent("pointerdown", { bubbles: true }));
+  noteAction.click();
+  await tick();
+  assert.equal(f.$("chat-tools-toggle").getAttribute("aria-expanded"), "true");
+  assert.equal(f.$("reply-selection-actions").hidden, true);
+  assert.equal(f.$("comment-dialog").open, false);
+  assert.equal(input.hidden, false, "the editor shows the appended selection");
+  assert.deepEqual(posts, ["Keep this checklist.\n\nthis passage"]);
+
+  const fullNote = "x".repeat(input.maxLength);
+  input.value = fullNote;
+  f.select(5, 17, f.$("response").querySelector('[data-response-id="a1"]'));
+  noteAction.click();
+  await tick();
+  assert.equal(input.value, fullNote);
+  assert.match(f.$("chat-note-status").textContent, /32,000-character limit/);
+  assert.equal(posts.length, 1, "oversized additions do not save");
+});
+
 test("selecting a reply offers an annotation by click or Enter without blocking copy", async (t) => {
   const f = await fixture(t, { chatFetch: async () => ({ ok: true, json: async () => ({
     mode: "chat", protocol: 2, cursor: "a1", busy: false,
@@ -705,6 +749,7 @@ test("selecting a reply offers an annotation by click or Enter without blocking 
   const transcript = f.$("response");
   const reply = transcript.querySelector('[data-response-id="a1"]');
   const action = f.$("annotate-selection");
+  const actions = f.$("reply-selection-actions");
   const dialog = f.$("comment-dialog");
   const { document } = f.window;
   const selection = f.window.getSelection();
@@ -713,14 +758,15 @@ test("selecting a reply offers an annotation by click or Enter without blocking 
     target.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  assert.equal(action.hidden, true);
+  assert.equal(actions.hidden, true);
+  assert.equal(f.$("note-selection").hidden, true, "no note shortcut without a savable note");
   assert.equal(pressEnter(), false, "Enter without a selection is not intercepted");
   f.select(0, 4, transcript.querySelector(".user-turn"));
-  assert.equal(action.hidden, true, "user messages are not annotatable");
+  assert.equal(actions.hidden, true, "user messages are not annotatable");
   assert.equal(pressEnter(), false);
   f.select(5, 17, reply);
-  assert.equal(action.hidden, false);
-  assert.equal(action.style.left, "100px");
+  assert.equal(actions.hidden, false);
+  assert.equal(actions.style.left, "100px");
   assert.equal(dialog.open, false);
   assert.equal(selection.toString(), "this passage");
   const copy = new f.window.Event("copy", { bubbles: true, cancelable: true });
@@ -728,24 +774,24 @@ test("selecting a reply offers an annotation by click or Enter without blocking 
   assert.equal(copy.defaultPrevented, false);
   assert.equal(selection.toString(), "this passage");
   f.$("chat-input").dispatchEvent(new f.window.MouseEvent("pointerdown", { bubbles: true }));
-  assert.equal(action.hidden, true);
+  assert.equal(actions.hidden, true);
   assert.equal(dialog.open, false);
   f.window.document.dispatchEvent(new f.window.Event("selectionchange"));
-  assert.equal(action.hidden, true, "clicking away dismisses even if the selection is still present");
+  assert.equal(actions.hidden, true, "clicking away dismisses even if the selection is still present");
   f.select(5, 17, reply);
   selection.removeAllRanges();
   f.window.document.dispatchEvent(new f.window.Event("selectionchange"));
-  assert.equal(action.hidden, true, "clearing the selection also dismisses the action");
+  assert.equal(actions.hidden, true, "clearing the selection also dismisses the action");
   f.select(5, 17, reply);
   f.window.document.dispatchEvent(new f.window.KeyboardEvent("keyup", { key: "Escape" }));
-  assert.equal(action.hidden, true);
+  assert.equal(actions.hidden, true);
   f.window.document.dispatchEvent(new f.window.KeyboardEvent("keyup", { key: "Shift" }));
-  assert.equal(action.hidden, false, "keyboard selection can offer the action");
+  assert.equal(actions.hidden, false, "keyboard selection can offer the action");
   const down = new f.window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
   action.dispatchEvent(down);
   assert.equal(down.defaultPrevented, true, "pressing the action keeps the selection intact until activation");
   action.click();
-  assert.equal(action.hidden, true);
+  assert.equal(actions.hidden, true);
   assert.equal(dialog.open, true);
   assert.equal(f.$("selected-quote").textContent, "this passage");
   assert.equal(document.activeElement, f.$("comment"));
@@ -761,13 +807,13 @@ test("selecting a reply offers an annotation by click or Enter without blocking 
   const textarea = document.body.appendChild(document.createElement("textarea"));
   textarea.focus();
   f.select(5, 17, reply);
-  assert.equal(action.hidden, false);
+  assert.equal(actions.hidden, false);
   assert.equal(pressEnter(textarea), false, "Enter keeps its normal behavior in text fields");
   textarea.remove();
   assert.equal(dialog.open, false);
   f.select(5, 17, reply);
   assert.equal(pressEnter(), true);
-  assert.equal(action.hidden, true);
+  assert.equal(actions.hidden, true);
   assert.equal(dialog.open, true);
   assert.equal(f.$("selected-quote").textContent, "this passage");
   assert.equal(document.activeElement, f.$("comment"));

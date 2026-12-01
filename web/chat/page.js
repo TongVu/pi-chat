@@ -363,6 +363,10 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   const annotations = mountAnnotationDraft(window, {
     sender, attachmentUi, status, setTooltip, isViewingLive,
     renderMarkdown: (markdown) => api("/api/markdown", { markdown }),
+    addToNote(text) {
+      if (chatToolsToggle.getAttribute("aria-expanded") === "false") chatToolsToggle.click();
+      notes?.append?.(text);
+    },
   });
   const transcript = mountTranscript(window, {
     fetchImage: (query) => window.fetch(`/api/image?${query}`, { headers: { Authorization: `Bearer ${token}` } }),
@@ -437,7 +441,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     $("conversation").setAttribute("aria-label", "Conversation");
     $("conversation-label").hidden = true;
     for (const id of ["chat-rail", "turns", "chat-form", "chat-state"]) $(id).hidden = false;
-    annotations.start(data.annotationImages === true);
+    annotations.start(data.annotationImages === true, typeof notes?.append === "function" && Boolean(data.sessionId));
     window.addEventListener("pagehide", () => {
       stopPolling();
       // A closing tab can't wait for a reply. If the request is dropped, the idle timer reaps it.

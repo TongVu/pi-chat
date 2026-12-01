@@ -20,6 +20,7 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
   let updatingAttachments = false;
   const id = typeof sessionId === "string" && sessionId ? sessionId : undefined;
   let ready = !id;
+  let loaded = false;
   let saveTimer;
   let saveQueue = Promise.resolve();
   let previewing = false;
@@ -98,6 +99,7 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
         updateAttachmentControls();
       }
       try { window.localStorage.removeItem(legacyKey); } catch { /* Migration can be retried next time. */ }
+      loaded = true;
       status("");
     } catch (error) {
       input.value = legacyNote ?? "";
@@ -183,21 +185,47 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
     attachFiles(files);
   });
 
+  function showEditor() {
+    input.hidden = false;
+    preview.hidden = true;
+    previewing = false;
+    previewToggle.setAttribute("aria-label", "Preview note");
+    setTooltip(previewToggle, "Preview Markdown note");
+    previewToggle.setAttribute("aria-pressed", "false");
+  }
+
+  function append(text) {
+    if (!loaded) {
+      status(id ? "The saved note is not loaded. Reopen the chat if this persists." : noSession, true);
+      return;
+    }
+    const current = input.value;
+    const separator = !current || current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+    const next = current + separator + text;
+    if (next.length > input.maxLength) {
+      status("This would exceed the Markdown note’s 32,000-character limit.", true);
+      return;
+    }
+    input.value = next;
+    if (previewing) showEditor();
+    input.scrollTop = input.scrollHeight;
+    updateCopy();
+    status("Added to note. Saving…");
+    void save();
+  }
+
   previewToggle.addEventListener("click", async () => {
     if (previewing) {
-      input.hidden = false;
-      preview.hidden = true;
-      previewing = false;
-      previewToggle.setAttribute("aria-label", "Preview note");
-      setTooltip(previewToggle, "Preview Markdown note");
-      previewToggle.setAttribute("aria-pressed", "false");
+      showEditor();
       input.focus();
       return;
     }
     previewToggle.disabled = true;
     status("");
+    const markdown = input.value;
     try {
-      const { html } = await api("/api/markdown", { markdown: input.value });
+      const { html } = await api("/api/markdown", { markdown });
+      if (markdown !== input.value) return;
       preview.innerHTML = html || "<p>Nothing to preview yet.</p>";
       input.hidden = true;
       preview.hidden = false;
@@ -222,5 +250,5 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
 
   note.hidden = false;
   void load();
-  return { markdownForClose, hasPendingAttachments: () => updatingAttachments };
+  return { append, markdownForClose, hasPendingAttachments: () => updatingAttachments };
 }

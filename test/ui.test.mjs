@@ -600,7 +600,7 @@ test("chat dots jump to user turns; failed questions are kept, accepted question
   assert.equal(f.window.location.search, "?tab=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "keep the dashboard tab locator");
   assert.equal(f.$("turns").children.length, 1);
   assert.equal(f.$("send").parentElement.id, "annotation-heading");
-  assert.equal(f.$("send").dataset.tooltip, "Send questions");
+  assert.equal(f.$("send").dataset.tooltip, "Send questions (Ctrl+Enter)");
   assert.equal(f.$("send").getAttribute("aria-label"), "Send 0 questions");
   assert.equal(f.$("count").textContent, "0");
   assert.equal(f.$("send").classList.contains("chat-question-send"), true);
@@ -2021,6 +2021,47 @@ test("queued annotation questions render Markdown without changing their quote o
   await tick();
   assert.deepEqual(sent, [{ responseId: "a1", start: 0, end: quote.length, quote, comment: fallback }]);
   assert.equal(list.children.length, 0);
+});
+
+test("Ctrl/Cmd+Enter sends the annotation batch, saving an open annotation first", async (t) => {
+  const posts = [];
+  const reply = { id: "a1", role: "assistant", ...renderMarkdown("Some answer.") };
+  const f = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/markdown") return { ok: true, json: async () => renderMarkdown(body.markdown) };
+    if (body) posts.push(body);
+    return { ok: true, json: async () => body ? { ok: true } : {
+      mode: "chat", protocol: 2, cursor: reply.id, messages: path.includes("?") ? [] : [reply], busy: false,
+    } };
+  } });
+  const w = f.window;
+  const press = (target, modifiers) => target.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifiers }));
+  assert.equal(f.$("send").getAttribute("aria-keyshortcuts"), "Control+Enter Meta+Enter");
+  assert.equal(press(w.document.body, { ctrlKey: true }), true, "nothing to send");
+  f.select(0, 4, f.$("response").querySelector('[data-response-id="a1"]'));
+  f.$("annotate-selection").click();
+  f.$("comment").value = "Line one";
+  assert.equal(press(f.$("comment"), { shiftKey: true, ctrlKey: true }), true, "Shift stays a newline");
+  assert.equal(press(f.$("comment"), { ctrlKey: true, repeat: true }), true);
+  await tick();
+  assert.equal(posts.length, 0, "a held key does not send");
+  f.$("comment").value = "Line one";
+  press(f.$("comment"), { ctrlKey: true });
+  await tick();
+  assert.equal(f.$("comment-dialog").open, false);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].annotations[0].comment, "Line one");
+  assert.equal(f.$("annotations").children.length, 0);
+  await f.poll();
+  f.select(0, 4, f.$("response").querySelector('[data-response-id="a1"]'));
+  f.$("annotate-selection").click();
+  f.add("Second");
+  const input = f.$("chat-input");
+  assert.equal(press(input, { metaKey: true }), true, "text fields keep their own behavior");
+  assert.equal(posts.length, 1);
+  assert.equal(press(w.document.body, { metaKey: true }), false);
+  await tick();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].annotations[0].comment, "Second");
 });
 
 test("sending either draft leaves the other one unsent", async (t) => {

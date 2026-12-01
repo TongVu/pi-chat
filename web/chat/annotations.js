@@ -229,13 +229,32 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     event.preventDefault();
     void attachAnnotationImages(images);
   });
+  const isSendShortcut = (event) => event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey &&
+    !event.repeat && !event.isComposing && event.keyCode !== 229;
+  let sendAfterSave = false;
   comment.addEventListener("keydown", (event) => {
+    if (isSendShortcut(event)) {
+      event.preventDefault();
+      if (!save.disabled) {
+        sendAfterSave = true;
+        form.requestSubmit(save);
+      }
+      return;
+    }
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (!event.repeat && !save.disabled) form.requestSubmit(save);
   });
+  document.addEventListener("keydown", (event) => {
+    if (!isSendShortcut(event) || event.defaultPrevented || dialog.open || send.disabled) return;
+    if (event.target.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+    event.preventDefault();
+    send.click();
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    const sendNow = sendAfterSave;
+    sendAfterSave = false;
     if (!pending || !comment.value.trim() || readingAnnotationFiles || sender.sending) return;
     const annotation = { ...pending, comment: comment.value.trim() };
     if (annotationFiles.length) annotation.images = annotationFiles;
@@ -244,6 +263,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     dialog.close();
     setAnnotations(next);
     status("Question saved in Your annotations. Send when ready.");
+    if (sendNow && !send.disabled) send.click();
   });
 
   send.addEventListener("click", () => {
@@ -256,7 +276,8 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
       $("comment-images").hidden = $("comment-attach").hidden = !imagesSupported;
       $("empty").textContent = "Highlight text in a Pi reply to ask about it.";
       send.classList.add("chat-question-send");
-      setTooltip(send, "Send questions");
+      setTooltip(send, "Send questions (Ctrl+Enter)");
+      send.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
       send.setAttribute("aria-label", "Send 0 questions");
       send.replaceChildren();
       send.innerHTML = '<span class="send-icon" aria-hidden="true">🚀</span><span id="count" class="send-count">0</span>';

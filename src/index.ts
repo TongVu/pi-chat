@@ -331,7 +331,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
     const modelKey = (model: NonNullable<ExtensionContext["model"]>) => JSON.stringify([model.provider, model.id]);
     const availableModels = () => ctx.scopedModels.length
       ? ctx.scopedModels.map(({ model }) => model) : ctx.modelRegistry.getAvailable();
-    const describeModel = (model: NonNullable<ExtensionContext["model"]>) => ({ key: modelKey(model), label: `${model.name || model.id} (${model.provider})` });
+    const describeModel = (model: NonNullable<ExtensionContext["model"]>) => ({ key: modelKey(model), provider: model.provider, label: `${model.name || model.id} (${model.provider})` });
     const getModelSettings = async () => {
       const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
       const model = ctx.model;

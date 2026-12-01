@@ -39,6 +39,12 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
       : "Context usage is unavailable.";
   }
 
+  const PROVIDER_NAMES = { openai: "OpenAI", "github-copilot": "GitHub Copilot" };
+  function providerOf({ provider, key, label }) {
+    if (provider) return provider;
+    try { return JSON.parse(key)[0]; } catch { return /\(([^()]*)\)$/.exec(label)?.[1] ?? "other"; }
+  }
+
   function highlightModel(option) {
     activeModelOption?.setAttribute("aria-selected", "false");
     activeModelOption = option;
@@ -62,14 +68,27 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
     const matches = modelSettings.models.filter(({ key, label }) =>
       label.toLowerCase().includes(query) || key.toLowerCase().includes(query));
     highlightModel(undefined);
-    modelOptions.replaceChildren(...matches.map(({ key, label }, index) => {
-      const option = document.createElement("li");
-      option.id = `chat-model-option-${index}`;
-      option.dataset.key = key;
-      option.setAttribute("role", "option");
-      option.setAttribute("aria-selected", "false");
-      option.textContent = label;
-      return option;
+    // Group by provider, in order of first appearance; headers are not options.
+    const groups = new Map();
+    for (const model of matches) {
+      const provider = providerOf(model);
+      groups.set(provider, [...(groups.get(provider) ?? []), model]);
+    }
+    let index = 0;
+    modelOptions.replaceChildren(...[...groups].flatMap(([provider, models]) => {
+      const heading = document.createElement("li");
+      heading.className = "model-group";
+      heading.setAttribute("role", "presentation");
+      heading.textContent = PROVIDER_NAMES[provider] ?? provider;
+      return [heading, ...models.map(({ key, label }) => {
+        const option = document.createElement("li");
+        option.id = `chat-model-option-${index++}`;
+        option.dataset.key = key;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.textContent = label.replace(` (${provider})`, "");
+        return option;
+      })];
     }));
     modelOptions.hidden = !matches.length;
     noModelMatches.hidden = !!matches.length;
@@ -178,13 +197,13 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
       if (modelOptions.hidden) showModelOptions();
       if (modelOptions.hidden) return;
       const down = event.key === "ArrowDown";
-      const option = activeModelOption ? (down ? activeModelOption.nextElementSibling : activeModelOption.previousElementSibling) ?? activeModelOption
-        : down ? modelOptions.firstElementChild : modelOptions.lastElementChild;
-      highlightModel(option);
+      const items = [...modelOptions.querySelectorAll('[role="option"]')];
+      const at = items.indexOf(activeModelOption);
+      highlightModel(at < 0 ? (down ? items[0] : items.at(-1)) : items[Math.min(items.length - 1, Math.max(0, at + (down ? 1 : -1)))]);
     } else if (event.key === "Enter") {
       // This input is inside the chat form; Enter must never send the draft.
       event.preventDefault();
-      chooseModel(activeModelOption ?? (modelOptions.childElementCount === 1 ? modelOptions.firstElementChild : null));
+      chooseModel(activeModelOption ?? (modelOptions.querySelectorAll('[role="option"]').length === 1 ? modelOptions.querySelector('[role="option"]') : null));
     } else if (event.key === "Escape" && (!modelOptions.hidden || !noModelMatches.hidden)) {
       event.preventDefault();
       hideModelOptions();

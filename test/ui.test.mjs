@@ -390,8 +390,8 @@ test("Auto-delegate to Teams sits beside Teams and reflects the chat preference"
 });
 
 test("the composer model picker shows supported efforts and only allows changes while idle", async (t) => {
-  const sol = { key: "openai/sol", label: "Sol" };
-  const luna = { key: "openai/luna", label: "Luna" };
+  const sol = { key: "openai/sol", provider: "openai", label: "Sol" };
+  const luna = { key: "openai/luna", provider: "openai", label: "Luna" };
   const models = [sol, luna];
   let current = { model: sol, models, effort: "medium", efforts: ["low", "medium", "high"] };
   let busy = true;
@@ -452,7 +452,7 @@ test("the composer model picker shows supported efforts and only allows changes 
   model.focus();
   assert.equal(model.selectionEnd, "Sol".length);
   model.click();
-  assert.deepEqual([...options.children].map(({ textContent }) => textContent), ["Sol", "Luna"]);
+  assert.deepEqual([...options.children].map(({ textContent }) => textContent), ["OpenAI", "Sol", "Luna"]);
   type("missing");
   assert.equal(noMatches.hidden, false);
   assert.equal(key("Enter"), true, "Enter with no results must not submit the chat form");
@@ -496,8 +496,8 @@ test("the composer model picker shows supported efforts and only allows changes 
   assert.equal(model.value, "Luna", "leaving without choosing restores the active model");
   model.focus();
   type("so");
-  assert.deepEqual([...options.children].map(({ textContent }) => textContent), ["Sol"]);
-  options.firstElementChild.click();
+  assert.deepEqual([...options.children].map(({ textContent }) => textContent), ["OpenAI", "Sol"]);
+  options.lastElementChild.click();
   await tick();
   assert.equal(model.value, "Luna", "failed changes restore the active model");
   assert.equal(f.$("chat-model-error").textContent, "Pi is busy");

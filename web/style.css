@@ -271,6 +271,8 @@ textarea { width: 100%; resize: vertical; background: var(--bg); color: var(--te
 #chat-model-panel:has(#chat-effort[hidden]) .chat-model-icon { display: none; }
 #chat-model-options { max-height: min(180px, 25dvh); overflow: auto; margin: 6px 0 0; padding: 4px; list-style: none; border: 1px solid var(--border); border-radius: 8px; }
 #chat-model-options [role="option"] { padding: 6px 8px; border-radius: 5px; cursor: pointer; overflow-wrap: anywhere; }
+#chat-model-options .model-group { padding: 6px 8px 2px; font-size: 0.75em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.65; }
+#chat-model-options .model-group:not(:first-child) { margin-top: 4px; border-top: 1px solid var(--border); }
 #chat-model-options [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--border); }
 #chat-model-no-matches { color: var(--muted); }
 #chat-model-panel p { grid-column: 1 / -1; margin: 0; color: var(--muted); }

@@ -467,6 +467,43 @@ test("worktrees search/select loads categorized local changes and a category-spe
   assert.equal(detail.querySelectorAll(".git-change-group").length, 3, "clean checkout still shows each category");
 });
 
+test("worktree diff command copies the selected shell-quoted path or shows it when clipboard access fails", async t => {
+  const { $, take, open, window, pending, showWorktrees } = fixture(t);
+  const path = "/work/O'Brien checkout";
+  const command = "cd -- '/work/O'\\''Brien checkout' && git diff HEAD --";
+  let copied;
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async value => { copied = value; } }, configurable: true });
+  await open();
+  take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Main tip"));
+  await flush();
+  showWorktrees();
+  take("worktrees").resolve({ state: "ready", worktrees: [{ path, branch: "topic" }, { path: "/work/new\nline", branch: "other" }] });
+  await flush();
+  const choices = $("git-worktrees-list").querySelectorAll("button");
+  const detail = $("git-worktree-detail");
+  choices[0].click();
+  const status = take("worktree-status", { worktree: path });
+  const action = detail.querySelector(".git-worktree-diff-command");
+  assert.equal(action.querySelector("code").hidden, true);
+  action.querySelector("button").click();
+  await flush();
+  assert.equal(copied, command);
+  assert.match(action.querySelector('[role="status"]').textContent, /Copied/);
+  status.reject(new Error("Inspection unavailable"));
+  await flush();
+  assert.match(detail.textContent, /Inspection unavailable/);
+  Object.defineProperty(window.navigator, "clipboard", { value: undefined });
+  action.querySelector("button").click();
+  await flush();
+  assert.equal(action.querySelector("code").hidden, false);
+  assert.equal(action.querySelector("code").textContent, command);
+  assert.equal(pending.length, 0, "copying the command doesn't call the server");
+  choices[1].click();
+  take("worktree-status", { worktree: "/work/new\nline" }).resolve({ state: "ready", view: "other-view", files: [] });
+  await flush();
+  assert.equal(detail.querySelector(".git-worktree-diff-command"), null, "no pasteable command for paths containing control characters");
+});
+
 test("returning to Graph invalidates Worktrees settlements without resetting history", async t => {
   const { $, take, open, subjects, document, visible, showWorktrees } = fixture(t);
   await open();

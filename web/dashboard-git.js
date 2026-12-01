@@ -273,16 +273,35 @@ export function mountDashboardGit(window, { api, chatScope }) {
     const current = () => isCurrent(generation) && request === worktreeSelection && selectedWorktree === item && !worktreesView.hidden;
     renderWorktreeChoices();
     const description = item.description ? el("p", "git-worktree-purpose", item.description) : null;
-    worktreeDetail.replaceChildren(el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), ...(description ? [description] : []), el("p", "git-state", "Loading local changes…"));
+    const header = [el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), ...(description ? [description] : [])];
+    // Don't offer a command containing terminal control characters for paste.
+    if (item.path.startsWith("/") && !/[\x00-\x1f\x7f-\x9f]/.test(item.path)) {
+      const command = `cd -- '${item.path.replace(/'/g, "'\\''")}' && git diff HEAD --`;
+      const actions = el("div", "git-worktree-diff-command");
+      const copyCommand = button("Copy worktree diff command", "git-copy-path");
+      const status = el("p", "meta"); status.setAttribute("role", "status");
+      const manual = el("code", "git-worktree-path", command); manual.hidden = true;
+      copyCommand.addEventListener("click", async () => {
+        if (!current() || copyCommand.disabled) return;
+        copyCommand.disabled = true;
+        try {
+          await navigator.clipboard.writeText(command);
+          status.textContent = "Copied. Paste into your terminal and run.";
+          manual.hidden = true;
+        } catch {
+          status.textContent = "Clipboard unavailable. Copy the command below.";
+          manual.hidden = false;
+        } finally { copyCommand.disabled = false; }
+      });
+      actions.append(copyCommand, status, manual); header.push(actions);
+    }
+    const loading = el("p", "git-state", "Loading local changes…");
+    worktreeDetail.replaceChildren(...header, loading);
     try {
       const result = await call("worktree-status", { worktree: item.path });
       if (!current()) return;
       if (result.state !== "ready") throw new Error("Worktree changes are unavailable.");
       worktreeView = result.view;
-      const heading = worktreeDetail.querySelector(".git-detail-title");
-      const branch = worktreeDetail.querySelectorAll(".meta")[0];
-      const context = worktreeDetail.querySelector(".git-worktree-path");
-      const descriptionContext = worktreeDetail.querySelector(".git-worktree-purpose");
       const groups = ["staged", "unstaged", "untracked"];
       const sections = groups.map(kind => {
         const files = result.files.filter(file => file.kind === kind);
@@ -304,10 +323,10 @@ export function mountDashboardGit(window, { api, chatScope }) {
         }
         return section;
       });
-      worktreeDetail.replaceChildren(heading, branch, context, ...(descriptionContext ? [descriptionContext] : []), ...sections);
+      loading.replaceWith(...sections);
       if (!result.files.length) worktreeDetail.append(el("p", "git-state", "Working tree is clean."));
       if (result.limited) worktreeDetail.append(el("p", "meta", "Change list limit reached; additional paths are not shown."));
-    } catch (e) { if (current()) worktreeDetail.replaceChildren(el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), ...(item.description ? [el("p", "git-worktree-purpose", item.description)] : []), el("p", "git-error-inline", e.message)); }
+    } catch (e) { if (current()) loading.replaceWith(el("p", "git-error-inline", e.message)); }
   }
   async function loadWorktreeSelection(file, kind, item, viewId, generation, request, mode) {
     worktreeDetail.querySelector(".git-diff-panel")?.remove();

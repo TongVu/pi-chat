@@ -44,7 +44,10 @@ not shown.
 
 Switch to **Worktrees** to search registered checkouts by branch, folder, or path.
 Selecting a checkout loads its local changes on demand; nothing is scanned until
-selection. This view is read-only. **Staged** shows changes from HEAD to the
+selection. Use **Copy worktree diff command** and paste it into your terminal
+for Git’s net tracked diff against HEAD (staged and unstaged combined, no
+untracked files). The dashboard does not run the command for you.
+This view is read-only. **Staged** shows changes from HEAD to the
 index, **Unstaged** shows changes from the index to the working tree, and
 **Untracked** shows new files. A path changed in both the index and working tree
 appears separately in Staged and Unstaged. Select an entry to open its

@@ -97,6 +97,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   let cursor = null;
   let notes;
   let team;
+  let helpers;
   const appTitle = "Pi Chat";
   let liveTitle = appTitle;
   let chatTitleStatus = "⚪";
@@ -391,11 +392,19 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   });
 
   function placeChatHeading() {
-    // Saved sessions hide the live composer, but still need the chat toolbar.
-    const next = explorer.isSaved() ? $("chat-rail") : $("chat-form");
-    if (next.previousElementSibling === chatHeading) return;
+    const controls = $("conversation-controls");
+    if (!explorer.isSaved()) {
+      // Keep live controls together in the transcript's dedicated middle grid row.
+      controls.hidden = false;
+      if (chatHeading.parentElement !== controls) controls.prepend(chatHeading);
+      return;
+    }
+    // Saved sessions retain the prior toolbar destination and never show live helpers.
+    controls.hidden = true;
+    const rail = $("chat-rail");
+    if (rail.previousElementSibling === chatHeading) return;
     const focused = document.activeElement;
-    next.before(chatHeading);
+    rail.before(chatHeading);
     if (chatHeading.contains(focused)) focused.focus({ preventScroll: true });
   }
 
@@ -451,6 +460,9 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     }, { once: true });
     updateChat(data);
     status("");
+    if (Number.isInteger(data.helpersRevision)) {
+      void import("./helpers.js").then(({ mountHelpers }) => { helpers = mountHelpers(window, { api }); }).catch(() => {});
+    }
     if (data.team === true) void import("./team.js").then(({ mountAgentTeam }) => {
       team = mountAgentTeam(window, { api, attachmentUi, setTooltip, status, focusMain: composer.focus, onViewChange() {
         annotations.hideSelectionAction();
@@ -495,6 +507,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
         explorer.pollActivity();
         teamActive = data.teamPolling?.active;
         team?.refreshIfChanged(data.teamPolling?.revision);
+        if (Number.isInteger(data.helpersRevision)) void helpers?.refresh(data.helpersRevision);
       } catch (error) {
         if (stopped) return;
         const wasConnected = connected;

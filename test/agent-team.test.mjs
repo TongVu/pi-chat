@@ -8,6 +8,7 @@ import { setImmediate as turn, setTimeout as delay } from "node:timers/promises"
 import { JSDOM } from "jsdom";
 import { assistTeamStaleEdit, createAgentTeam, inspectTeamWorkspace, prepareTeamWorkspace, resolveTeamModel, teamModelChoices, teamRoleDefaults, teamThinkingLevel, teamWritePath } from "../src/agent-team.ts";
 import { teamHandoffType, teamReportType } from "../src/chat-transcript.ts";
+import { createHelpers } from "../src/helpers.ts";
 import { startChatServer } from "../src/server.ts";
 import { renderMarkdown } from "../src/markdown.ts";
 import { startChatPage } from "../web/app.js";
@@ -670,10 +671,13 @@ test("served Teams view sends attachments, shows the combined result, and gives 
     return options.workspace ?? paths;
   } });
   const branch = [{ id: "main-user", type: "message", message: { role: "user", content: "Private unrelated Main chat text" } }];
-  const opened = await startChatServer({ chat: { getBranch: () => branch, isIdle: () => true, team } });
+  const helperStarts = [];
+  const helpers = createHelpers({ cwd: "/tmp", models: () => [{ key: JSON.stringify(["openai", "gpt-6-luna"]), label: "Luna (openai)", efforts: ["high"] }],
+    resolveModel: async () => ({ provider: "openai", id: "gpt-6-luna" }), openWorker: async () => { helperStarts.push(true); throw new Error("unexpected worker startup"); } });
+  const opened = await startChatServer({ chat: { getBranch: () => branch, isIdle: () => true, team, helpers } });
   t.after(opened.close);
   const url = new URL(opened.url);
-  for (const asset of ["/app.js", "/chat/page.js", "/chat/team.js", "/chat/team-pets.js", "/chat/team.css"]) {
+  for (const asset of ["/app.js", "/chat/page.js", "/chat/team.js", "/chat/team-pets.js", "/chat/team.css", "/chat/helpers.js", "/chat/helpers.css"]) {
     assert.equal((await fetch(url.origin + asset)).status, 200, `${asset} must be served`);
   }
   const dom = new JSDOM(await (await fetch(opened.url)).text(), { url: opened.url });
@@ -709,14 +713,25 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   };
   await startChatPage(window, { loadNotes: async () => undefined });
   const $ = (id) => window.document.getElementById(id);
-  await until(() => !$("team-view-toggle").hidden, "Teams toggle not ready");
+  await until(() => !$("team-view-toggle").hidden && !$("helpers-monitor").hidden, "Teams and helper controls not ready");
+  const helperToggle = $("helpers-enabled");
+  assert.equal($("conversation-controls").contains($("helpers-monitor")), true);
+  assert.equal($("helpers-cards").contains(helperToggle), false, "permission remains outside the scrollable pet list");
+  assert.equal($("helpers-cards").contains($("helpers-stop")), false, "Stop remains outside the scrollable pet list");
+  assert.equal(helperToggle.checked, false, "helper permission starts off");
+  helperToggle.click();
+  await until(() => helpers.snapshot().enabled, "helper permission was not saved");
+  assert.deepEqual(helperStarts, [], "enabling helpers does not launch work");
   const toggle = $("team-view-toggle");
   const composer = $("chat-input");
   composer.value = "Unsent main draft";
   assert.ok($("chat-form").contains(toggle));
   assert.equal(toggle.previousElementSibling, $("status"));
-  const heading = $("chat-form").previousElementSibling;
-  assert.ok(heading.matches(".chat-heading"));
+  const controls = $("conversation-controls");
+  const heading = controls.querySelector(".chat-heading");
+  assert.ok(heading, "live heading is inside its controls row");
+  assert.equal(heading.parentElement, controls);
+  assert.equal($("response").parentElement, $("conversation"));
   assert.equal($("session-title-status").textContent, "Ready");
   assert.equal(toggle.getAttribute("aria-label"), "Open Teams");
   for (const id of ["team-toggle", "team-back", "team-setup-back"]) assert.equal($(id), null);
@@ -730,8 +745,8 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal(toggle.getAttribute("aria-label"), "Hide Teams");
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
   assert.equal($("team-setup").hidden, false);
-  assert.equal($("chat-form").previousElementSibling, heading, "Teams keeps the session toolbar beside the same composer");
-  assert.equal(heading.parentElement.id, "conversation");
+  assert.equal(heading.parentElement, controls, "Teams keeps the session toolbar inside the conversation controls wrapper");
+  assert.equal(controls.parentElement, $("conversation"));
   assert.equal($("chat-tools-content").hidden, false);
   assert.equal($("team-panel").parentElement, window.document.body, "the team sidebar is outside the notes and the conversation");
   assert.equal(composer.readOnly, true);
@@ -760,7 +775,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
   assert.equal($("team-setup").hidden, true);
   assert.equal($("team-panel").hidden, true);
-  assert.equal($("chat-form").previousElementSibling, heading);
+  assert.equal(heading.parentElement, controls);
   assert.equal($("chat-input"), composer, "the same main composer remains mounted");
   assert.equal(composer.value, "Unsent main draft");
   toggle.click();
@@ -836,7 +851,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   }
   $("team-open-result").click();
   assert.equal($("team-result").hidden, false);
-  assert.equal(heading.parentElement.id, "conversation");
+  assert.equal(heading.parentElement, controls);
   assert.match($("team-result-workspace").textContent, /shared-team/);
   const copied = [];
   const clipboard = { writeText: async (text) => { copied.push(text); } };

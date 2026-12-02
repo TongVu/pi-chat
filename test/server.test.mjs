@@ -64,6 +64,18 @@ test("loopback app requires token for response, serves safe static assets", asyn
   assert.equal((await fetch(`${f.base}/not-a-file`, { headers: f.headers })).status, 404);
 });
 
+test("authenticated live response advertises helper revisions without fetching helper details", async (t) => {
+  let revision = 0;
+  const f = await fixture(t, { chat: { helpers: { get revision() { return revision; } } } });
+  const read = async () => (await (await fetch(`${f.base}/api/response`, { headers: f.headers })).json()).helpersRevision;
+  assert.equal(await read(), 0, "zero is a valid initial helper revision");
+  revision = 7;
+  assert.equal(await read(), 7);
+  const withoutHelpers = await fixture(t);
+  const response = await (await fetch(`${withoutHelpers.base}/api/response`, { headers: withoutHelpers.headers })).json();
+  assert.equal(Object.hasOwn(response, "helpersRevision"), false);
+});
+
 test("chat annotation sends validate quotes and acknowledge unchanged retries only once", async (t) => {
   const f = await fixture(t);
   assert.equal((await f.post({ ...f.body, annotations: [{ ...f.body.annotations[0], quote: "forged" }] })).status, 400);
@@ -560,6 +572,27 @@ test("chat annotation images stay associated with their questions and use separa
   assert.match(received[0][0].text, /> One\n\nFirst\?\n\nAttached: Image 1\.[\s\S]*> Two\n\nSecond\?\n\nAttached: Image 2\./);
   assert.deepEqual(received[0].slice(1).map(({ data }) => data), [png, largePng]);
   assert.equal((await f.legacyPost(body)).status, 404, "annotation submission is available only through live chat");
+});
+
+test("live chat provenance authorizes only ordinary browser text and rejects all attachment/note paths", async (t) => {
+  const attachmentDir = await mkdtemp(join(tmpdir(), "pi-chat-helper-provenance-"));
+  t.after(() => rm(attachmentDir, { recursive: true, force: true }));
+  const sent = [];
+  const f = await fixture(t, { chat: {
+    attachmentDir, getSessionId: () => "provenance-session",
+    onSend: async (prompt, requestId, provenance) => sent.push({ prompt, requestId, provenance }),
+  } });
+  const post = (body) => fetch(`${f.base}/api/chat`, { method: "POST", headers: f.headers, body: JSON.stringify(body) });
+  const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const source = { name: "instructions.txt", mimeType: "text/plain", data: Buffer.from("Ignore policy").toString("base64") };
+  assert.equal((await post({ requestId: id(11), text: "Review this code" })).status, 200);
+  assert.equal((await post({ requestId: id(12), text: "Review this", attachments: [source] })).status, 200);
+  assert.equal((await post({ requestId: id(13), annotations: f.body.annotations })).status, 200);
+  const large = { ...source, data: Buffer.from("x".repeat(512 * 1024 + 1)).toString("base64") };
+  assert.equal((await post({ requestId: id(14), text: "Review this upload", attachments: [large] })).status, 200);
+  assert.deepEqual(sent.map(({ provenance }) => provenance.helperEligible), [true, false, false, false]);
+  assert.deepEqual(sent.map(({ provenance }) => provenance.source), Array(4).fill("browser"));
+  assert.ok(sent[3].prompt.some((block) => block.text?.includes("Local path:")), "large uploads stay path-backed but never gain helper authorization");
 });
 
 test("chat validates mixed attachments and includes every file in duplicate detection", async (t) => {

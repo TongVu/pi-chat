@@ -14,6 +14,8 @@ const implementer = {
 const pets = {
   po: ["#e0a030", "#b77816", { 10: "...TVVVVVVVVVVT.c.", 11: "....TTTTTTTTTT.CCC", 12: "..TTTTTTTTTTTTTCAC", 13: "....TTTATTATTT.CAC", 14: ".....tt....tt..CCC" }],
   backend: ["#4fae74", "#2e6f49", implementer],
+  scout: ["#55bd78", "#2e8050", implementer],
+  verifier: ["#9879dd", "#5946a8", implementer],
   frontend: ["#5ca0dc", "#386f99", implementer],
   architect: ["#827de0", "#4b58b0", {
     2: "......AAAAAA......", 3: "....AAAAAAAAAA....", 4: "....AAAAAAAAAA....", 5: "....aaaaaaaaaa....",
@@ -32,4 +34,8 @@ export function teamPet(id) {
     return `<rect x="${x}" y="${y}" width="1" height="1" fill="${colors[pixel]}" ${cls}/>`;
   })).join("");
   return `<svg class="team-pet" viewBox="0 -1 18 17" aria-hidden="true" shape-rendering="crispEdges"><g>${pixels}</g></svg>`;
+}
+
+export function helperPet(id) {
+  return teamPet(id);
 }

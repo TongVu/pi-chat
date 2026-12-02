@@ -7,6 +7,7 @@
   <link id="app-favicon" rel="icon" href="/favicon.ico" type="image/x-icon">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/chat/team.css">
+  <link rel="stylesheet" href="/chat/helpers.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -92,6 +93,16 @@
     <article id="conversation" aria-label="Assistant response">
       <div class="label" id="conversation-label">ASSISTANT RESPONSE <span>· Rendered Markdown</span></div>
       <div id="response" tabindex="0"></div>
+      <div id="conversation-controls" hidden>
+        <section id="helpers-monitor" aria-labelledby="helpers-title" hidden>
+          <div class="helpers-heading"><div><p class="helpers-eyebrow">READ-ONLY HELPERS</p><h2 id="helpers-title">Your helpers</h2></div>
+            <label class="helpers-permission"><input id="helpers-enabled" type="checkbox"> Let Main use helpers</label>
+            <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
+          </div>
+          <p id="helpers-status" role="status"></p>
+          <div id="helpers-cards" class="helpers-cards" tabindex="0" aria-label="Helper cards; scroll to inspect details"></div>
+        </section>
+      </div>
       <div id="reply-selection-actions" role="group" aria-label="Selected reply text" hidden>
         <button id="annotate-selection" type="button" aria-haspopup="dialog" aria-keyshortcuts="Enter">Add annotation <kbd aria-hidden="true">Enter</kbd></button>
         <button id="note-selection" type="button" class="secondary" hidden>Add to note</button>

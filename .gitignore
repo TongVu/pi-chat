@@ -3,3 +3,6 @@ node_modules/
 .reload-test-*/
 /src/native/.build-*/
 /src/native/dashboard-git-read-darwin
+/src/native/.helper-build-*/
+/src/native/helper-files-reader-darwin
+/src/native/helper-files-reader-linux

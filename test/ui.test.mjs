@@ -90,6 +90,8 @@ test("chat polls slowly when idle or hidden and only fetches changed Teams detai
   const toggle = f.$("team-view-toggle");
   for (let i = 0; toggle.hidden && i < 50; i++) await tick();
   assert.equal(toggle.hidden, false);
+  assert.equal(f.$("conversation-controls").hidden, false, "live heading has its controls row even without helper support");
+  assert.equal(f.$("helpers-monitor").hidden, true, "no helpersRevision means no helper monitor mount");
   assert.deepEqual(requests.splice(0), ["/api/response", "/api/team?"]);
   assert.deepEqual(f.pollDelays(), [5000]);
   await f.poll();
@@ -1514,6 +1516,7 @@ test("explorer groups chat branches and filters chats, then opens a saved transc
   assert.equal(copied.at(-1), "**Saved reply**");
   assert.equal(f.$("saved-status").textContent, "Response copied.");
   assert.equal(f.$("conversation").hidden, true);
+  assert.equal(f.$("conversation-controls").hidden, true, "saved chats hide live helper controls");
   assert.equal(f.$("chat-tools").hidden, true);
   const heading = f.$("session-title-pill").parentElement;
   assert.equal(f.$("session-title-pill").hidden, false);
@@ -1540,7 +1543,8 @@ test("explorer groups chat branches and filters chats, then opens a saved transc
   assert.equal(f.window.document.querySelector("main").classList.contains("chat-tools-collapsed"), true);
   assert.equal(f.$("saved-conversation").hidden, true);
   assert.equal(f.$("saved-title").hidden, true);
-  assert.equal(f.$("chat-form").previousElementSibling, heading, "the live controls return to the message side of the composer divider");
+  assert.equal(f.$("conversation-controls").hidden, false, "live controls return to the message side of the composer divider");
+  assert.equal(f.$("conversation-controls").contains(heading), true);
   for (const id of ["session-title-text", "focus-terminal", "chat-tools-toggle"]) assert.equal(f.$(id).hidden, false);
   assert.equal(input.value, "Unsent live draft");
   assert.equal(f.$("chat-send").disabled, false);

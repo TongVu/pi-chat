@@ -23,9 +23,11 @@ const assets = {
   "/chat/team.js": ["chat/team.js", "text/javascript; charset=utf-8"],
   "/chat/team-form.js": ["chat/team-form.js", "text/javascript; charset=utf-8"],
   "/chat/team-pets.js": ["chat/team-pets.js", "text/javascript; charset=utf-8"],
+  "/chat/helpers.js": ["chat/helpers.js", "text/javascript; charset=utf-8"],
   "/chat/team-result-viewer.js": ["chat/team-result-viewer.js", "text/javascript; charset=utf-8"],
   "/chat/team-role-settings.js": ["chat/team-role-settings.js", "text/javascript; charset=utf-8"],
   "/chat/team.css": ["chat/team.css", "text/css; charset=utf-8"],
+  "/chat/helpers.css": ["chat/helpers.css", "text/css; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8", "tooltips.css"],
   "/favicon.ico": ["favicon.ico", "image/x-icon"],
   "/logo.png": ["logo.png", "image/png"],
@@ -92,6 +94,27 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
         return;
       }
       const url = new URL(req.url, origin);
+      if (chat.helpers && url.pathname === "/api/helpers") {
+        if (req.method === "GET") {
+          reply(200, chat.helpers.snapshot());
+          return;
+        }
+        if (req.method === "POST") {
+          if (!isSameOriginJson(req.headers, origin)) return reply(403, { error: "Expected a same-origin JSON request." });
+          const body = JSON.parse((await readBody(req, 4096)).toString("utf8"));
+          if (!checkCurrent()) return;
+          if (body?.action === "toggle" && typeof body.enabled === "boolean" && Object.keys(body).sort().join(",") === "action,enabled") chat.helpers.setEnabled(body.enabled);
+          else if (body?.action === "profile" && Object.keys(body).sort().join(",") === "action,effort,id,model") chat.helpers.updateProfile(body.id, { model: body.model, effort: body.effort });
+          else if (body?.action === "stop" && typeof body.requestId === "string" && Object.keys(body).sort().join(",") === "action,requestId") {
+            const stopped = chat.helpers.stop(body.requestId);
+            reply(200, { ...chat.helpers.snapshot(), stopAccepted: stopped });
+            return;
+          }
+          else throw new Error("Unknown helpers action.");
+          reply(200, chat.helpers.snapshot());
+          return;
+        }
+      }
       if (chat.team && url.pathname === "/api/team") {
         if (req.method === "GET") {
           const role = url.searchParams.get("role") ?? undefined;

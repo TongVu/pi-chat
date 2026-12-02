@@ -1,15 +1,18 @@
-export function mountTeamForm(window, { attachmentUi, onSubmit, onReadFiles, setTooltip }) {
+export function mountTeamForm(window, { attachmentUi, onSubmit, onReadFiles, onShapingChange, setTooltip }) {
   const { document } = window;
   const $ = (id) => document.getElementById(id);
   const form = $("team-start"), brief = $("team-brief"), submit = $("team-submit");
   const pick = $("team-attach"), files = $("team-files"), list = $("team-attachments");
   const status = $("team-setup-status");
+  const shapingChoice = $("team-shaping-choice"), productOwner = $("team-include-product-owner");
   let attachments = [], reading = false, submitting = false, fileError = "", generation = 0;
   let state = {};
 
   function update() {
-    const { locked, preparing, problem } = state;
+    const { locked, preparing, problem, feedback } = state;
     const disabled = Boolean(locked || preparing || reading || submitting);
+    shapingChoice.hidden = Boolean(feedback);
+    productOwner.disabled = disabled || Boolean(feedback);
     brief.readOnly = pick.disabled = files.disabled = disabled;
     submit.hidden = Boolean(preparing);
     submit.disabled = disabled || (!brief.value.trim() && !attachments.length);
@@ -54,6 +57,7 @@ export function mountTeamForm(window, { attachmentUi, onSubmit, onReadFiles, set
     files.value = "";
     void addFiles(selected);
   });
+  productOwner.addEventListener("change", onShapingChange);
   brief.addEventListener("input", update);
   brief.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
@@ -97,6 +101,7 @@ export function mountTeamForm(window, { attachmentUi, onSubmit, onReadFiles, set
     reset() {
       generation++;
       brief.value = files.value = fileError = "";
+      productOwner.checked = false;
       attachments = [];
       renderAttachments();
       update();
@@ -109,6 +114,7 @@ export function mountTeamForm(window, { attachmentUi, onSubmit, onReadFiles, set
       setTooltip(submit, action);
     },
     focus: () => brief.focus(),
-    hasDraft: () => Boolean(brief.value.trim() || attachments.length || reading),
+    includesProductOwner: () => productOwner.checked,
+    hasDraft: () => Boolean(brief.value.trim() || attachments.length || reading || (!state.feedback && productOwner.checked)),
   };
 }

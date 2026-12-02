@@ -19,7 +19,8 @@ export function renderChatEntry(entry) {
     if (typeof draft?.brief === "string" && Array.isArray(draft.attachments) && draft.attachments.every((name) => typeof name === "string")) {
       const started = draft.started === true;
       const files = draft.attachments.length ? draft.attachments.join("\n") : "None";
-      const text = `${draft.brief}\n\nAttachments:\n${files}${started ? "" : "\n\nReply ‘Start team’ to send this brief and these attachments."}`;
+      const mode = draft.includeProductOwner === true ? "Product Owner shaping included; Test Lead verification required." : "Default team; Product Owner shaping off; Test Lead verification required.";
+      const text = `${draft.brief}\n\n${mode}\n\nAttachments:\n${files}${started ? "" : "\n\nReply ‘Start team’ to send this brief and these attachments."}`;
       return { id: entry.id, role: "team-delegation", started, text };
     }
   }

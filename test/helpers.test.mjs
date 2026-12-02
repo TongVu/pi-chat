@@ -1,6 +1,6 @@
 import test from "node:test";
 import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -237,11 +237,22 @@ test("the platform reader either proves rooted live access or fails closed with 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("authenticated helpers API exposes profiles and explicit settings without starting a job", async (t) => {
+test("authenticated helpers API settings do not launch jobs; Stop preserves an already completed sibling", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-chat-helpers-"));
   try {
-    const controller = createHelpers({ cwd: root, models: () => models, resolveModel, createFileTools, openWorker: async () => { throw new Error("unexpected worker start"); } });
-    const server = await startChatServer({ chat: { helpers: controller, getBranch: () => [], isIdle: () => true } });
+    const slow = deferred(), pending = deferred();
+    let starts = 0;
+    const candidate = process.env.PI_CHAT_VERIFICATION_CANDIDATE;
+    const makeHelpers = candidate ? (await import(pathToFileURL(join(candidate, "src/helpers.ts")))).createHelpers : createHelpers;
+    const startServer = candidate ? (await import(pathToFileURL(join(candidate, "src/server.ts")))).startChatServer : startChatServer;
+    const controller = makeHelpers({ cwd: root, models: () => models, resolveModel, createFileTools, openWorker: async () => {
+      starts++;
+      return fakeWorker(async (brief) => {
+        if (brief === "slow") { pending.resolve(); return slow.promise; }
+        return "completed finding";
+      });
+    } });
+    const server = await startServer({ chat: { helpers: controller, getBranch: () => [], isIdle: () => true } });
     t.after(server.close);
     const url = new URL(server.url);
     const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
@@ -259,12 +270,28 @@ test("authenticated helpers API exposes profiles and explicit settings without s
     response = await fetch(`${url.origin}/api/helpers`, { method: "POST", headers, body: JSON.stringify({ action: "profile", id: "scout", model: models[0].key, effort: "high" }) });
     assert.equal(response.status, 200);
     assert.equal(controller.snapshot().profiles.scout.effort, "high");
+    assert.equal(starts, 0);
     controller.arm("api-request", 42);
+    const input = { requestId: "api-request", branch: 42 };
+    await controller.dispatch([{ id: "scout", brief: "fast" }], input);
+    const run = controller.dispatch([{ id: "verifier", brief: "slow" }], input);
+    await pending.promise;
     response = await fetch(`${url.origin}/api/helpers`, { method: "POST", headers, body: JSON.stringify({ action: "stop", requestId: "stale-request" }) });
     assert.equal((await response.json()).stopAccepted, false);
     assert.equal(controller.snapshot().requestId, "api-request");
     response = await fetch(`${url.origin}/api/helpers`, { method: "POST", headers, body: JSON.stringify({ action: "stop", requestId: "api-request" }) });
-    assert.equal((await response.json()).stopAccepted, true);
+    state = await response.json();
+    assert.equal(state.stopAccepted, true);
+    assert.equal(state.cards.scout.status, "done");
+    assert.equal(state.cards.scout.finding, "completed finding");
+    assert.equal(state.cards.verifier.status, "stopped");
+    assert.equal((await run)[0].status, "stopped");
+    slow.resolve("late result must be ignored");
+    await new Promise((resolve) => setImmediate(resolve));
+    state = await (await fetch(`${url.origin}/api/helpers`, { headers })).json();
+    assert.equal(state.cards.scout.finding, "completed finding");
+    assert.equal(state.cards.verifier.status, "stopped");
+    assert.equal(state.cards.verifier.finding, undefined);
     assert.equal((await fetch(`${url.origin}/api/helpers`, { method: "POST", headers: { ...headers, Origin: "https://evil.example" }, body: JSON.stringify({ action: "toggle", enabled: false }) })).status, 403);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

@@ -11,11 +11,13 @@ const implementer = {
   9: "...TVVVVVVVVVVT...", 12: "....TTTTTTTTTT....", 13: "..TTTTTATTATTTTT..",
   14: "..KKKKKKKKKKKKKK..", 15: "..KkKkKkKkKkKkKk..",
 };
+const clipboard = { 10: "...TVVVVVVVVVVT.c.", 11: "....TTTTTTTTTT.CCC", 12: "..TTTTTTTTTTTTTCAC", 13: "....TTTATTATTT.CAC", 14: ".....tt....tt..CCC" };
 const pets = {
-  po: ["#e0a030", "#b77816", { 10: "...TVVVVVVVVVVT.c.", 11: "....TTTTTTTTTT.CCC", 12: "..TTTTTTTTTTTTTCAC", 13: "....TTTATTATTT.CAC", 14: ".....tt....tt..CCC" }],
+  po: ["#e0a030", "#b77816", clipboard],
   backend: ["#4fae74", "#2e6f49", implementer],
   scout: ["#55bd78", "#2e8050", implementer],
   verifier: ["#9879dd", "#5946a8", implementer],
+  testLead: ["#9879dd", "#5946a8", clipboard],
   frontend: ["#5ca0dc", "#386f99", implementer],
   architect: ["#827de0", "#4b58b0", {
     2: "......AAAAAA......", 3: "....AAAAAAAAAA....", 4: "....AAAAAAAAAA....", 5: "....aaaaaaaaaa....",

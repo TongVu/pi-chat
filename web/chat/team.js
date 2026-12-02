@@ -3,7 +3,16 @@ import { mountTeamResultViewer } from "./team-result-viewer.js";
 import { mountTeamRoleSettings } from "./team-role-settings.js";
 import { mountTeamForm } from "./team-form.js";
 
-const labels = { queued: "Queued", working: "Working", paused: "Needs you", done: "Done", stopped: "Stopped" };
+const labels = { queued: "Queued", working: "Working", paused: "Needs you", done: "Done", stopped: "Stopped", inactive: "Not selected" };
+const verificationLabels = {
+  planned: "Checks planned",
+  awaiting: "Awaiting Main verification",
+  failed: "Checks failed",
+  "not-run": "Required checks not run",
+  changed: "Candidate changed · re-review required",
+  verified: "Verified by Main",
+};
+const observedLabels = { pass: "Pass", fail: "Fail", "not run": "Not run" };
 
 export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
   const { document } = window;
@@ -23,7 +32,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   let autoDelegate, savingAutoDelegate = false;
   let transcriptRole, renderedMessages = [];
   const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
-  let renderedContext;
+  let renderedContext, renderedChecks;
   const resultViewer = mountTeamResultViewer(window);
   const form = mountTeamForm(window, {
     attachmentUi, setTooltip,
@@ -31,10 +40,15 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       actionError = "";
       syncSetup();
     },
+    onShapingChange() {
+      roleSettings.close();
+      render();
+    },
     onSubmit(draft) {
       return act(composingFeedback
         ? { action: "feedback", taskId: snapshot?.taskId, ...draft }
-        : { action: "start", attemptGeneration: snapshot?.taskGeneration, ...draft });
+        : { action: "start", attemptGeneration: snapshot?.taskGeneration, ...draft,
+          ...(form.includesProductOwner() ? { includeProductOwner: true } : {}) });
     },
   });
   const roleSettings = mountTeamRoleSettings(window, {
@@ -46,8 +60,9 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
 
   function renderRoleSettings() {
     if (!snapshot) return;
-    const { roles, settings, modelChoices, phase } = snapshot;
-    roleSettings.render({ roles, settings, modelChoices, phase, pending, disconnected, actionError });
+    const { roles, settings, modelChoices, phase, canStart } = snapshot;
+    const beforeStart = phase === "idle" || (newTaskSetup && phase === "stopped" && canStart);
+    roleSettings.render({ roles, settings, modelChoices, beforeStart, pending, disconnected, actionError });
   }
 
   function renderTeamMarkdown(target, html, text) {
@@ -75,13 +90,40 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     planSection.hidden = !plan.length;
   }
 
+  function renderVerification(checks = [], verification, label) {
+    const key = JSON.stringify([checks, verification?.results, label]);
+    if (key === renderedChecks) return;
+    renderedChecks = key;
+    const observations = new Map((verification?.results ?? []).map((result) => [result.id, result]));
+    for (const prefix of ["team-task", "team-result"]) {
+      $(`${prefix}-checks`).hidden = !checks.length && !label;
+      $(`${prefix}-checks-status`).textContent = label ?? "";
+      $(`${prefix}-checks-list`).replaceChildren(...checks.map(({ id, observe, expected }) => {
+        const item = document.createElement("li");
+        const title = document.createElement("strong");
+        title.textContent = id;
+        item.append(title);
+        const lines = [`Observe: ${observe}`, `Expected: ${expected}`];
+        const result = observations.get(id);
+        if (result) lines.push(`Observed (${observedLabels[result.status]}): ${result.details}`);
+        for (const line of lines) {
+          const detail = document.createElement("div");
+          detail.textContent = line;
+          item.append(detail);
+        }
+        return item;
+      }));
+    }
+  }
+
   function updateAutoDelegate() {
     if (!autoDelegateToggle) return;
     autoDelegateToggle.hidden = saved || typeof autoDelegate !== "boolean";
     autoDelegateToggle.disabled = savingAutoDelegate || disconnected || !snapshot?.canStart;
     autoDelegateToggle.setAttribute("aria-checked", String(autoDelegate === true));
-    setTooltip(autoDelegateToggle, autoDelegate ? "Auto-delegate to Teams is on. Main chat can start Teams when a request benefits from multiple roles." :
-      "Auto-delegate to Teams is off. Ask Main chat to delegate and review the brief before it starts.");
+    const autoDelegateHint = autoDelegate ? "Auto-delegate to Teams is on. Main chat can start Teams when a request benefits from multiple roles." :
+      "Auto-delegate to Teams is off. Ask Main chat to delegate and review the brief before it starts.";
+    setTooltip(autoDelegateToggle, `${autoDelegateHint} To add Product Owner shaping, begin your Main request with its own line: Include Product Owner for shaping.`);
   }
   autoDelegateToggle?.addEventListener("click", async () => {
     if (autoDelegateToggle.hidden || autoDelegateToggle.disabled) return;
@@ -188,7 +230,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     const dialog = $("team-apply-dialog"), confirm = $("team-apply-confirm");
     if (applyInFlight) return;
     const taskId = dialog.dataset.taskId, round = Number(dialog.dataset.round), applyToken = dialog.dataset.token;
-    if (!snapshot || snapshot.phase !== "done" || taskId !== snapshot.taskId || round !== snapshot.round || applyToken !== snapshot.applyToken) {
+    if (!snapshot || applyButton.hidden || snapshot.phase !== "done" || taskId !== snapshot.taskId || round !== snapshot.round || applyToken !== snapshot.applyToken) {
       $("team-apply-status").textContent = "This confirmation is stale. Close it and review the current result.";
       return;
     }
@@ -261,7 +303,8 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     const visible = opened && !saved;
     const disposed = phase === "stopped" && Boolean(snapshot.disposition);
     const show = visible && (phase === "starting" || (phase === "idle" && !disposed) || (phase === "done" && composingFeedback) || (disposed && newTaskSetup));
-    const hasResult = ["done", "finishing", "stopped"].includes(phase) && !!snapshot.result;
+    const hasResult = ["done", "finishing", "stopped"].includes(phase) && !!snapshot.result &&
+      (snapshot.verification?.status === "verified" || (snapshot.acceptanceChecks === undefined && snapshot.verification === undefined));
     const showResult = visible && hasResult && showingResult && !show;
     const changed = setup.hidden === show || resultView.hidden === showResult;
     const restoreFocus = !setup.hidden && !show && !saved && setup.contains(document.activeElement);
@@ -271,7 +314,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     resultButton.hidden = !hasResult;
     newTaskButton.hidden = !(disposed && snapshot.canStart);
     newTaskButton.disabled = pending || disconnected;
-    applyButton.hidden = !(phase === "done" && snapshot.applyToken);
+    applyButton.hidden = !(hasResult && phase === "done" && snapshot.applyToken);
     applyButton.disabled = pending || applyInFlight;
     if (changed) onViewChange();
     if (restoreFocus) {
@@ -284,6 +327,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     form.render({
       locked: pending || (phase === "done" && !composingFeedback) || (disposed && !newTaskSetup),
       preparing: phase === "starting",
+      feedback: composingFeedback,
       problem: actionError || snapshot?.issue,
     });
     syncDirection();
@@ -291,20 +335,27 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
 
   function render() {
     if (!snapshot) return;
-    const { phase, round, maxRounds, issue, workspace, result, messages, mainChatManaged, disposition, feedback } = snapshot;
+    const { phase, round, maxRounds, issue, workspace, result, messages, mainChatManaged, disposition, feedback, acceptanceChecks, verification, includeProductOwner } = snapshot;
+    const checkStatus = verificationLabels[verification?.status ?? (acceptanceChecks?.length ? "planned" : "")];
     const disposedTask = phase === "stopped" && Boolean(disposition);
     const requirement = snapshot.brief ?? "";
     const firstLine = requirement.split("\n").find((line) => line.trim())?.trim().replace(/^[-*#]+\s+/, "") ?? "";
     const title = firstLine.length > 88 ? `${firstLine.slice(0, 87)}…` : firstLine;
     const workingRole = snapshot.roles.find(({ status }) => status === "working");
-    const progress = phase === "done" ? "Reviewed · awaiting your decision" : phase === "finishing" ? "Applying reviewed result" : phase === "stopped" ?
+    const progress = phase === "done" ? (verification ? "Verified · awaiting your decision" : "Reviewed · awaiting your decision") : phase === "finishing" ? "Applying reviewed result" : phase === "stopped" ?
       (disposition === "applied" ? "Applied · team stopped" : disposition === "discarded" ? "Not applied · team stopped" : "Stopped") :
+      phase === "active" && verification ? checkStatus ?? "Paused · see Main chat" :
       snapshot.roles.some(({ status }) => status === "paused") ? "Paused · see Main chat" :
       workingRole ? `${workingRole.name} working` : "Preparing";
     const roundLabel = `Round ${round}${maxRounds ? ` of ${maxRounds}` : ""}`;
     $("team-task-progress").textContent = phase === "idle" ? "Not started" : `${progress} · ${roundLabel}`;
     renderContext(requirement || (round ? "Requirement supplied as attachments." : "No requirement sent yet."),
       snapshot.taskBrief, Array.isArray(snapshot.plannedChanges) ? snapshot.plannedChanges : [], feedback);
+    const shapingMode = $("team-shaping-mode");
+    shapingMode.hidden = !round || typeof includeProductOwner !== "boolean";
+    shapingMode.textContent = includeProductOwner ? "Product Owner shaping included" : "Default team · Product Owner shaping off";
+    renderVerification(acceptanceChecks, verification, checkStatus);
+    $("team-task-checks-approval").hidden = !(mainChatManaged && phase === "active" && verification?.status === "awaiting");
     if (mainChatManaged) {
       feedbackButton.setAttribute("aria-label", "Discuss the result in Main chat");
       setTooltip(feedbackButton, "Discuss the result in Main chat");
@@ -341,6 +392,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       $("team-round").textContent = `${progress} · ${roundLabel}`;
       $("team-result-title").textContent = title || "Team result";
       $("team-result-note").textContent = disposition === "applied" ? "Applied to the original checkout, unstaged." : disposition === "discarded" ? "The reviewed result was discarded; the original checkout was not changed." : phase === "stopped" ? "The team workspace was retained; nothing was applied." :
+        phase === "done" && verification && !snapshot.applyToken ? "The acceptance checks passed, but Apply is unavailable without a complete checked patch. See Main chat. Nothing has been applied." :
         round >= maxRounds ? "Round limit reached. Review in Main chat, then apply here or in Main chat, or discard the result." :
           "See Main chat for the review and recommendation. Apply here or in Main chat, or discard. Nothing has been applied.";
       const path = workspace?.cwd ?? "";
@@ -350,15 +402,14 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       }
       copyWorkspace.disabled = !path;
       resultViewer.render(result);
-      applyButton.hidden = !(phase === "done" && snapshot.applyToken);
-      applyButton.disabled = pending || applyInFlight;
     }
     const waiting = snapshot.roles.filter(({ status }) => status === "paused").length;
     const attention = !waiting ? "" : mainChatManaged ? "Blocked · see Main chat" : `${waiting} ${waiting === 1 ? "role needs" : "roles need"} your input`;
     const roleLabel = (status) => status === "paused" && mainChatManaged ? "Paused" : labels[status];
     if ($("team-attention").textContent !== attention) $("team-attention").textContent = attention;
     $("team-attention-dot").hidden = !waiting;
-    const preStart = phase === "idle" || phase === "starting";
+    const freshSetup = phase === "idle" || (newTaskSetup && (phase === "stopped" || phase === "starting"));
+    const preStart = freshSetup || phase === "starting";
     roles.hidden = false;
     stop.hidden = phase !== "active";
     stop.setAttribute("aria-label", "Discard unfinished team task");
@@ -375,15 +426,21 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     lead.setAttribute("aria-current", String(!preStart && !selected && !showingResult));
     for (const role of snapshot.roles) {
       const button = card(role.id, role.name);
-      button.disabled = preStart;
-      button.setAttribute("aria-current", String(!preStart && role.id === selected));
+      const inactive = role.id === "po" && freshSetup && typeof role.active === "boolean"
+        ? !form.includesProductOwner() : role.active === false;
+      const wrapper = button.parentElement;
+      if (inactive && !wrapper.hidden && wrapper.contains(document.activeElement)) roleSettings.close();
+      wrapper.hidden = button.hidden = inactive;
+      button.disabled = preStart || inactive;
+      button.setAttribute("aria-current", String(!button.disabled && role.id === selected));
       button.dataset.state = preStart ? "not-started" : role.status;
-      button.querySelector(".team-card-state").textContent = preStart ? "Not started" : roleLabel(role.status);
+      button.querySelector(".team-card-state").textContent = preStart ? "Not started"
+        : (role.id === "testLead" && checkStatus && (verification || role.status === "done") ? checkStatus : roleLabel(role.status));
     }
     renderRoleSettings();
     const role = snapshot.roles.find(({ id }) => id === selected);
     if (!role) return;
-    $("team-role-title").textContent = `${role.name} · ${roleLabel(role.status)}`;
+    $("team-role-title").textContent = `${role.name} · ${cards.get(role.id).querySelector(".team-card-state").textContent}`;
     direction.hidden = mainChatManaged || role.status !== "paused";
     const blocker = $("team-blocker-note");
     const showBlocker = role.status === "paused" && role.report && !messages?.some(({ who, text }) => who === "Agent" && text === role.report);
@@ -468,7 +525,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     if (newTaskButton.hidden || !snapshot?.canStart) return;
     newTaskSetup = true;
     composingFeedback = false;
-    showingResult = false;
+    setView(undefined);
     actionError = "";
     form.reset();
     form.configure({

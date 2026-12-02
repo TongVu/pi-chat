@@ -6,13 +6,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setImmediate as turn, setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
-import { assistTeamStaleEdit, createAgentTeam, inspectTeamWorkspace, prepareTeamWorkspace, resolveTeamModel, teamModelChoices, teamRoleDefaults, teamThinkingLevel, teamWritePath } from "../src/agent-team.ts";
+import { assistTeamStaleEdit, createAgentTeam, identifyTeamCandidate, inspectTeamWorkspace, prepareTeamWorkspace, resolveTeamModel, teamModelChoices, teamRoleDefaults, teamThinkingLevel, teamWritePath } from "../src/agent-team.ts";
 import { teamHandoffType, teamReportType } from "../src/chat-transcript.ts";
 import { createHelpers } from "../src/helpers.ts";
 import { startChatServer } from "../src/server.ts";
 import { renderMarkdown } from "../src/markdown.ts";
 import { startChatPage } from "../web/app.js";
 import { mountAgentTeam } from "../web/chat/team.js";
+import { mountAttachmentUi } from "../web/chat/attachments.js";
 import { mountTranscript } from "../web/chat/transcript.js";
 
 test("the model resolver validates exact model and effort pairs without substituting a model", () => {
@@ -23,6 +24,7 @@ test("the model resolver validates exact model and effort pairs without substitu
     architect: { model: "openai/gpt-6.2-sol", effort: "medium" },
     backend: { model: "openai/gpt-6-luna", effort: "high" },
     frontend: { model: "openai/gpt-6-luna", effort: "high" },
+    testLead: { model: "openai/gpt-6.2-sol", effort: "medium" },
   });
   assert.deepEqual(teamModelChoices([sol, luna], (model) => model === sol ? ["low", "medium"] : ["medium", "high"]), [
     { key: "openai/gpt-6.2-sol", label: "gpt-6.2-sol (openai)", efforts: ["low", "medium"] },
@@ -53,7 +55,7 @@ test("role settings can change only before start and are applied to that role's 
   team.updateSettings("po", { model: "openai/gpt-6-luna", effort: "high" });
   assert.deepEqual(team.snapshot().roles.find(({ id }) => id === "po").model, "openai/gpt-6-luna");
   assert.equal(team.snapshot().roles.find(({ id }) => id === "po").settingsFallback, undefined);
-  team.start("Run the task");
+  team.start("Run the task", undefined, false, { includeProductOwner: true });
   await turn();
   assert.equal(calls[0].model.id, "gpt-6-luna");
   assert.equal(calls[0].thinkingLevel, "high");
@@ -63,21 +65,22 @@ test("role settings can change only before start and are applied to that role's 
 
 test("start revalidates role defaults and never substitutes an arbitrary model", async (t) => {
   const unavailable = new Set();
-  const { team, calls } = mockTeam({ resolveRoleSettings: (_role, { model, effort }) => {
-    if (unavailable.has(model)) throw new Error(`${model} unavailable`);
+  const { team, calls } = mockTeam({ resolveRoleSettings: (role, { model, effort }) => {
+    if (role === "po" && unavailable.has(model)) throw new Error(`${model} unavailable`);
     return { model: { id: model }, thinkingLevel: effort };
   } });
   t.after(team.close);
   team.updateSettings("po", { model: "custom/custom-model", effort: "medium" });
   unavailable.add("custom/custom-model");
   unavailable.add(teamRoleDefaults.po.model);
-  assert.throws(() => team.start("Test unavailable defaults"), /Product owner settings and defaults are unavailable/);
+  assert.throws(() => team.start("Test unavailable defaults", undefined, false, { includeProductOwner: true }), /Product owner settings and defaults are unavailable/);
   assert.equal(team.snapshot().phase, "idle");
-  unavailable.delete(teamRoleDefaults.po.model);
-  team.start("Use the validated default");
+  team.start("Use the default team even if PO settings are unavailable");
   await until(() => calls.length === 1, "worker did not start");
-  assert.equal(calls[0].model.id, teamRoleDefaults.po.model);
-  assert.match(team.snapshot().roles[0].settingsFallback, /Using role defaults/);
+  assert.equal(calls[0].model.id, teamRoleDefaults.architect.model);
+  assert.equal(team.snapshot().roles.filter(({ active }) => active).length, 4);
+  assert.equal(team.snapshot().roles.find(({ id }) => id === "po").status, "inactive");
+  assert.equal(team.snapshot().settings.po.model, "custom/custom-model");
 });
 
 const paths = { cwd: "/tmp/shared-team", head: "base" };
@@ -85,16 +88,23 @@ const apiPatch = "diff --git a/api.js b/api.js\nindex 1..2 100644\n--- a/api.js\
 const uiPatch = "diff --git a/ui.js b/ui.js\nnew file mode 100644\n--- /dev/null\n+++ b/ui.js\n@@ -0,0 +1 @@\n+UI file content\n";
 const emptyPatch = "diff --git a/dev/null b/empty.txt\nnew file mode 100644\nindex 0000000..e69de29\n";
 const exampleDiff = apiPatch + uiPatch + emptyPatch;
-const exampleChanges = { files: " M api.js\n?? ui.js\n?? empty.txt", diff: exampleDiff, truncated: false, changedFiles: [
+const exampleChanges = { files: " M api.js\n?? ui.js\n?? empty.txt", diff: exampleDiff, truncated: false, patchCheck: { status: "passed" }, changedFiles: [
   { key: "api", path: "api.js", status: "M", start: 0, end: apiPatch.length },
   { key: "ui", path: "ui.js", status: "?", start: apiPatch.length, end: apiPatch.length + uiPatch.length },
   { key: "empty", path: "empty.txt", status: "?", start: apiPatch.length + uiPatch.length, end: exampleDiff.length },
 ] };
-function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveAttachments, inspectWorkspace = async () => exampleChanges, modelChoices, resolveRoleSettings, captureHandoff, assistStaleEdit } = {}) {
+const { po: ignoredDefaultPO, ...defaultActiveSettings } = teamRoleDefaults;
+const checks = [{ id: "result", observe: "Open the result panel and inspect its status", expected: "The required status is shown exactly once" }];
+const passing = [{ id: "result", status: "pass", details: "Opened the fixture result panel: the required status appeared once." }];
+async function verifyFixture(team) {
+  await until(() => team.snapshot().verification?.status === "awaiting", "verification pause did not open");
+  await team.submitEvidence(team.snapshot().verification.binding, passing, () => true);
+}
+function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveAttachments, inspectWorkspace = async () => exampleChanges, identifyCandidate = async () => "mock-candidate", modelChoices, resolveRoleSettings, captureHandoff, captureBlocker, assistStaleEdit } = {}) {
   const calls = [];
   const disposed = [];
   let openedWorkers = 0;
-  const team = createAgentTeam({ prepare, saveAttachments, inspectWorkspace, modelChoices, resolveRoleSettings, captureHandoff, assistStaleEdit, openWorker: async (opts) => {
+  const team = createAgentTeam({ prepare, saveAttachments, inspectWorkspace, identifyCandidate, modelChoices, resolveRoleSettings, captureHandoff, captureBlocker, assistStaleEdit, openWorker: async (opts) => {
     const worker = ++openedWorkers;
     let listener, resolve;
     const abort = () => { resolve?.(); return Promise.resolve(); };
@@ -107,8 +117,9 @@ function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveA
           resolve = done;
           calls.push({ ...opts, worker, text, options,
             event: (event) => listener(event),
-            finish(status, report, plannedChanges = status === "done" && text.includes('also include "plannedChanges"') ? ["Implement the agreed change."] : undefined) {
-              listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status, report, plannedChanges }) }] } });
+            finish(status, report, plannedChanges = status === "done" && text.includes('also include "plannedChanges"') ? ["Implement the agreed change."] : undefined,
+              acceptanceChecks = status === "done" && text.includes('include "acceptanceChecks"') ? checks : undefined) {
+              listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status, report, plannedChanges, acceptanceChecks }) }] } });
               resolve();
             },
           });
@@ -123,8 +134,9 @@ test("scoping requires a valid ordered plan and passes it to the next role", asy
   const { team, calls } = mockTeam();
   t.after(team.close);
   const brief = "Add **compact mode**.\n\n<img src=x onerror=alert(1)>";
-  team.start(brief);
+  team.start(brief, undefined, false, { includeProductOwner: true });
   await turn();
+  assert.equal(team.snapshot().roles.filter(({ active }) => active).length, 5);
   assert.deepEqual(team.snapshot().taskBrief, { markdown: brief, html: renderMarkdown(brief).html });
   assert.match(team.snapshot().taskBrief.html, /<strong>compact mode<\/strong>/);
   assert.doesNotMatch(team.snapshot().taskBrief.html, /<img/);
@@ -141,12 +153,83 @@ test("scoping requires a valid ordered plan and passes it to the next role", asy
   assert.deepEqual(team.snapshot().plannedChanges.map(({ markdown }) => markdown), plan);
   assert.match(team.snapshot().plannedChanges[1].html, /<code>layout<\/code>/);
   assert.match(calls[2].text, /1\. Add a \*\*Compact\*\* toggle\.\n2\. Remember the `layout`\./);
-  for (let i = 2; i < 6; i++) { calls[i].finish("done", "Stage complete"); await turn(); }
+  for (let i = 2; i < 7; i++) { calls[i].finish("done", "Stage complete"); await turn(); }
+  await verifyFixture(team);
   assert.equal(team.snapshot().phase, "done");
   team.start("Use the compact label", undefined, true);
   await turn();
+  assert.equal(team.snapshot().includeProductOwner, true);
+  assert.match(calls[7].text, /Product owner/);
   assert.deepEqual(team.snapshot().plannedChanges, [], "the next round starts without a stale plan");
   assert.equal(team.snapshot().taskBrief.markdown, brief, "feedback preserves the original brief");
+});
+
+test("invalid plans block before edits; failed and not-run evidence require fresh review in the same round", async (t) => {
+  let candidate = "integrated-a";
+  const blockers = [], handoffs = [];
+  const { team, calls } = mockTeam({ identifyCandidate: async () => candidate,
+    captureBlocker: () => (item) => !!blockers.push(item), captureHandoff: () => (item) => !!handoffs.push(item) });
+  t.after(team.close);
+  const finish = async (index, report, acceptanceChecks) => {
+    await until(() => calls.length > index, `stage ${index} did not start`);
+    calls[index].finish("done", report, undefined, acceptanceChecks);
+  };
+  team.start("Exercise the helper acceptance checks");
+  await finish(0, "Designed");
+  await finish(1, "Ideas, not checks", []);
+  await finish(2, "Duplicate IDs", [...checks, ...checks]);
+  await until(() => blockers.length === 1);
+  assert.equal(blockers[0].stage, "checks");
+  assert.ok(calls.every(({ writable }) => !writable));
+  team.resume("testLead", blockers[0].pause, "Use the observable success criterion.");
+  await finish(3, "Concrete checks");
+  await finish(4, "Backend edited");
+  await finish(5, "Frontend integrated");
+  await finish(6, "Architectural review complete");
+  assert.ok(calls.slice(4, 6).every(({ text }) => text.includes(JSON.stringify(checks))));
+  await until(() => blockers.length === 2);
+  const nextBinding = () => team.snapshot().verification.binding;
+  const first = nextBinding();
+  const submit = (binding, observations, current = () => true) => team.submitEvidence(binding, observations, current);
+  assert.deepEqual(blockers[1].acceptanceChecks, checks);
+  assert.deepEqual(blockers[1].verification.binding, first);
+  for (const broken of [{ taskId: "other" }, { round: 2 }, { pause: first.pause + 1 }, { stage: "review" }, { candidateId: "other" }]) {
+    await assert.rejects(submit({ ...first, ...broken }, passing), /stale/);
+  }
+  await assert.rejects(submit(first, passing, () => false), /stale/);
+  await assert.rejects(submit(first, []), /every acceptance check/);
+  await assert.rejects(submit(first, [{ id: "result", status: "pass", details: " " }]), /nonempty observed details/);
+  assert.throws(() => team.resume("testLead", first.pause, "Looks good"), /Direction alone/);
+  assert.equal(team.snapshot().result, undefined);
+  assert.equal(team.snapshot().applyToken, undefined);
+  await submit(first, [{ id: "result", status: "not run", details: "No trusted runner available" }]);
+  assert.equal(team.snapshot().verification.status, "not-run");
+  await assert.rejects(submit(first, passing), /already supplied/);
+  await assert.rejects(team.finish("apply", paths.cwd, () => true), /Wait for the verified/);
+  team.resume("testLead", first.pause, "Trusted runner is now available; re-review.");
+  await finish(7, "Architectural review repeated");
+  await until(() => team.snapshot().verification?.status === "awaiting");
+  const second = nextBinding();
+  await submit(second, [{ id: "result", status: "fail", details: "Opened panel but expected status was missing" }]);
+  assert.equal(team.snapshot().verification.status, "failed");
+  assert.equal(team.snapshot().result, undefined);
+  assert.equal(handoffs.length, 0);
+  team.resume("testLead", second.pause, "Fix the UI status without changing API.", "frontend");
+  candidate = "integrated-b";
+  await finish(8, "Frontend fixed");
+  assert.match(calls[8].text, /Frontend implementer/);
+  await finish(9, "Architect reviewed the repair");
+  await until(() => team.snapshot().verification?.status === "awaiting");
+  const third = nextBinding();
+  assert.equal(third.round, first.round);
+  assert.notEqual(third.candidateId, second.candidateId);
+  assert.deepEqual(team.snapshot().acceptanceChecks, checks);
+  await assert.rejects(submit(second, passing), /already supplied/);
+  await submit(third, passing);
+  assert.equal(team.snapshot().verification.status, "verified");
+  assert.equal(handoffs.length, 1);
+  assert.deepEqual(handoffs[0].verification.results, passing);
+  assert.ok(team.snapshot().applyToken);
 });
 
 test("dashboard status stays absent when initial workspace preparation fails", async () => {
@@ -165,10 +248,10 @@ test("hands off one shared workspace, pauses after two attempts, and resumes bef
   await turn();
   assert.equal(calls[0].writable, false);
   assert.equal(calls.length, 1);
-  calls[0].finish("done", "Acceptance criteria");
+  calls[0].finish("done", "Backend owns API; frontend owns the panel.");
   await turn();
-  assert.match(calls[1].text, /Acceptance criteria/);
-  calls[1].finish("done", "Backend owns API; frontend owns the panel.");
+  assert.match(calls[1].text, /Backend owns API/);
+  calls[1].finish("done", "Acceptance checks ready.");
   await turn();
   assert.deepEqual(calls.map(({ cwd, writable }) => [cwd, writable]), [[paths.cwd, false], [paths.cwd, false], [paths.cwd, true]]);
   assert.match(calls[2].text, /Backend owns API/);
@@ -196,7 +279,7 @@ test("hands off one shared workspace, pauses after two attempts, and resumes bef
   assert.match(calls[6].text, /frontend: Panel is ready/);
   assert.equal(team.snapshot().result, undefined, "the combined result is not ready without review");
   calls[6].finish("done", "Tests still need to run");
-  await turn();
+  await verifyFixture(team);
   assert.equal(team.snapshot().phase, "done");
   assert.equal(team.dashboardStatus, "review-ready");
   assert.deepEqual(team.snapshot().result, exampleChanges);
@@ -215,7 +298,7 @@ test("two identical tool errors pause without making another model turn", async 
   }
   await turn();
   assert.equal(calls.length, 1);
-  assert.match(team.snapshot().roles[0].report, /read failed twice.*Missing file/);
+  assert.match(team.snapshot().roles.find(({ id }) => id === "architect").report, /read failed twice.*Missing file/);
   team.close();
 });
 
@@ -338,7 +421,7 @@ test("team retains the requirement, caps feedback at three reviews, and stops on
       await turn();
       calls[index * 5 + stage].finish("done", "Reviewed work");
     }
-    await turn();
+    await verifyFixture(team);
     assert.equal(team.snapshot().phase, "done");
     assert.equal(team.snapshot().round, index + 1);
     assert.equal(team.snapshot().brief, "Original requirement");
@@ -363,7 +446,7 @@ test("a disposed task remains inspectable until a fresh task starts, then the ne
     await turn();
     calls[stage].finish("done", "Task A stage complete");
   }
-  await turn();
+  await verifyFixture(team);
   assert.equal(team.snapshot().phase, "done");
   await team.finish("discard", paths.cwd, () => true);
   const retained = team.snapshot();
@@ -383,7 +466,7 @@ test("a disposed task remains inspectable until a fresh task starts, then the ne
   for (const { id, pause } of next.roles) {
     assert.equal(pause, 0);
     const messages = team.snapshot(id).messages;
-    if (id === "po") {
+    if (id === "architect") {
       assert.deepEqual(messages.map(({ who }) => who), ["Assignment"]);
       assert.match(messages[0].text, /Task B/);
       assert.doesNotMatch(messages[0].text, /Task A/);
@@ -446,18 +529,30 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
     if (currentWorkspace) return currentWorkspace;
     if (nextWorkspace) { const prepared = nextWorkspace; nextWorkspace = undefined; return prepared; }
     return prepareTeamWorkspace(repo);
-  }, inspectWorkspace: inspectTeamWorkspace });
+  }, inspectWorkspace: inspectTeamWorkspace, identifyCandidate: identifyTeamCandidate });
   t.after(team.close);
+  const largeEdit = "team edit\n" + "a bounded line in the integrated patch\n".repeat(2600);
   team.start("Edit the fixture");
   for (let stage = 0; stage < 5; stage++) {
     await until(() => calls.length > stage, "worker did not start");
-    if (stage === 2) await writeFile(join(workspace.cwd, "app.txt"), "team edit\n");
+    if (stage === 2) await writeFile(join(workspace.cwd, "app.txt"), largeEdit);
     if (stage === 3) await writeFile(join(workspace.cwd, "new.txt"), "new file\n");
     calls[stage].finish("done", "Reviewed work");
   }
-  await until(() => team.snapshot().phase === "done", "review did not finish");
+  await until(() => team.snapshot().verification?.status === "awaiting");
+  const pending = team.snapshot().verification.binding;
+  await writeFile(join(workspace.cwd, "new.txt"), "different bytes, same status\n");
+  await assert.rejects(team.submitEvidence(pending, passing, () => true), /candidate changed/);
+  assert.equal(team.snapshot().result, undefined);
+  assert.equal(team.snapshot().verification.status, "changed");
+  await writeFile(join(workspace.cwd, "new.txt"), "new file\n");
+  team.resume("testLead", team.snapshot().verification.binding.pause, "Repeat architecture review.");
+  await until(() => calls.length === 6);
+  calls[5].finish("done", "Reviewed restored work");
+  await verifyFixture(team);
   const confirmation = team.snapshot();
   assert.equal(typeof confirmation.applyToken, "string");
+  assert.ok(confirmation.result.diff.length > 80_000, "a complete review patch over the old preview limit is applicable");
   assert.equal(team.dashboardStatus, "review-ready");
   assert.equal(team.validateApplyToken(confirmation.applyToken), true);
   assert.equal(team.validateApplyToken(`${confirmation.applyToken}stale`), false);
@@ -468,9 +563,14 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
   ]);
   await writeFile(join(workspace.cwd, "app.txt"), "not reviewed\n");
   await assert.rejects(team.finish("apply", repo, () => true), /changed after review/);
-  assert.equal(team.dashboardStatus, "review-ready", "failed apply rollback keeps the pending result visible");
-  assert.equal(team.validateApplyToken(originalToken), false, "failed confirmation receives a fresh token");
-  await writeFile(join(workspace.cwd, "app.txt"), "team edit\n");
+  assert.equal(team.dashboardStatus, "blocked", "a changed candidate revokes verification");
+  assert.equal(team.validateApplyToken(originalToken), false);
+  assert.equal(team.snapshot().result, undefined);
+  await writeFile(join(workspace.cwd, "app.txt"), largeEdit);
+  team.resume("testLead", team.snapshot().verification.binding.pause, "Repeat architectural review and collect fresh observations.");
+  await until(() => calls.length === 7, "re-review did not start");
+  calls[6].finish("done", "Review repeated");
+  await verifyFixture(team);
   await writeFile(join(repo, "app.txt"), "user edit\n");
   const dirtyCheckoutToken = team.snapshot().applyToken;
   await assert.rejects(team.finish("apply", repo, () => true), /clean checkout/);
@@ -479,13 +579,14 @@ test("apply checks the reviewed Git patch and leaves the result unstaged", async
   assert.notEqual(team.snapshot().applyToken, dirtyCheckoutToken);
   assert.equal(await readFile(join(repo, "app.txt"), "utf8"), "user edit\n");
   await writeFile(join(repo, "app.txt"), "base\n");
-  await assert.rejects(team.finish("apply", repo, () => false), /changed/);
+  await assert.rejects(team.finish("apply", repo, () => false), /Wait for the verified/);
   await team.finish("apply", repo, () => true);
   assert.equal(team.snapshot().disposition, "applied");
   assert.equal(team.dashboardStatus, undefined, "successful apply clears the summary");
   assert.equal(git("rev-parse", "HEAD").trim(), workspace.head);
   assert.match(git("status", "--porcelain"), / M app\.txt\n\?\? new\.txt/);
   assert.equal(await readFile(join(repo, "new.txt"), "utf8"), "new file\n");
+  assert.equal(await readFile(join(repo, "app.txt"), "utf8"), largeEdit);
   await assert.rejects(prepareTeamWorkspace(repo), /clean checkout/);
   git("reset", "--hard", workspace.head);
   git("clean", "-fd");
@@ -631,7 +732,7 @@ test("closing and reopening the browser view keeps the running team and workspac
   assert.equal((await first("/api/team", { action: "start", attemptGeneration, brief: "One task" })).status, 202);
   assert.equal((await first("/api/close", {})).status, 200);
   const second = await open();
-  const snapshot = await (await second("/api/team?role=po")).json();
+  const snapshot = await (await second("/api/team?role=architect")).json();
   assert.equal(snapshot.phase, "active");
   assert.equal(snapshot.round, 1);
   assert.deepEqual(snapshot.workspace, paths);
@@ -655,13 +756,50 @@ function assertPreStartRoster(document) {
   assert.equal(roster.closest("#team-panel").hidden, false);
   assert.equal(roster.hidden, false);
   assert.deepEqual(cards.map((card) => card.querySelector("strong").textContent), [
-    "Main conversation", "Product owner", "Backend implementer", "Frontend implementer", "Software architect",
+    "Main conversation", "Backend implementer", "Frontend implementer", "Software architect", "Test Lead",
   ]);
   for (const card of cards) {
     if (card.dataset.role !== "lead") assert.equal(card.querySelector(".team-card-state").textContent, "Not started");
     assert.equal(card.disabled, true, "there is no role transcript to open yet");
   }
 }
+
+test("served Teams setup opts into Product Owner explicitly without replacing Test Lead", async (t) => {
+  const { team, calls } = mockTeam();
+  t.after(team.close);
+  const opened = await startChatServer({ chat: { getBranch: () => [], isIdle: () => true, team } });
+  t.after(opened.close);
+  const url = new URL(opened.url);
+  const dom = new JSDOM(await (await fetch(opened.url)).text(), { url: opened.url });
+  const { window } = dom;
+  t.after(() => window.close());
+  const $ = (id) => window.document.getElementById(id);
+  const posts = [];
+  const ui = mountAgentTeam(window, { attachmentUi: mountAttachmentUi(window, () => {}), onViewChange() {}, async api(path, body) {
+    if (body) posts.push(body);
+    const response = await fetch(url.origin + path, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
+      ...(body && { method: "POST", body: JSON.stringify(body) }),
+    });
+    assert.ok(response.ok, `Teams request returned ${response.status}`);
+    return response.json();
+  } });
+  await ui.refresh();
+  $("team-view-toggle").click();
+  const visibleRoles = () => [...$("team-roles").querySelectorAll(".team-card:not([hidden])")].map(({ dataset }) => dataset.role);
+  assert.deepEqual(visibleRoles(), ["lead", "backend", "frontend", "architect", "testLead"]);
+  $("team-include-product-owner").click();
+  assert.deepEqual(visibleRoles(), ["lead", "po", "backend", "frontend", "architect", "testLead"]);
+  $("team-brief").value = "Shape this brief first";
+  $("team-brief").dispatchEvent(new window.Event("input"));
+  $("team-submit").click();
+  await until(() => calls.length === 1 && $("team-setup").hidden, "the opt-in brief did not start");
+  assert.equal(posts[0].includeProductOwner, true);
+  assert.equal(team.snapshot().includeProductOwner, true);
+  assert.equal(team.snapshot().roles.filter(({ active }) => active).length, 5);
+  assert.match(calls[0].text, /You are the Product owner/);
+  assert.match($("team-shaping-mode").textContent, /shaping included/);
+});
 
 test("served Teams view sends attachments, shows the combined result, and gives feedback to the same workers", async (t) => {
   const prepared = [];
@@ -795,10 +933,10 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal(calls.length, 0);
   assert.equal(key({}), false);
   await until(() => calls.length === 1 && $("team-setup").hidden, "Start did not reach the runner and show team status");
-  assert.deepEqual(prepared, Array.from({ length: 2 }, () => ({ hasImages: true, workspace: undefined, settings: teamRoleDefaults })));
+  assert.deepEqual(prepared, Array.from({ length: 2 }, () => ({ hasImages: true, workspace: undefined, settings: defaultActiveSettings })));
   assert.equal($("team-panel").hidden, false);
   assert.deepEqual([...$("team-roles").querySelectorAll(".team-card:not([hidden]):not(:disabled) strong")].map((name) => name.textContent), [
-    "Main conversation", "Product owner", "Backend implementer", "Frontend implementer", "Software architect",
+    "Main conversation", "Backend implementer", "Frontend implementer", "Software architect", "Test Lead",
   ]);
   assert.equal(composer.value, "Unsent main draft");
   assert.equal(composer.readOnly, false);
@@ -815,13 +953,14 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal($("team-roster-view").hidden, true);
   assert.equal($("team-context").hidden, false);
   assert.equal($("team-task-brief").querySelector("p").textContent, "Build the status screen");
-  assert.match($("team-context").textContent, /coordinates the team/);
+  assert.match($("team-context").textContent, /Architect owns design and review/);
+  assert.match($("team-shaping-mode").textContent, /Product Owner shaping off/);
   $("team-roster-tab").click();
   assert.equal($("team-roster-view").hidden, false);
   assert.equal($("team-context").hidden, true);
-  calls[0].finish("done", "Scope approved");
+  calls[0].finish("done", "Design ready");
   await turn();
-  calls[1].finish("done", "Design ready");
+  calls[1].finish("done", "Checks ready");
   await turn();
   assert.equal(calls.length, 3);
   calls[2].finish("done", "Backend edited");
@@ -838,7 +977,12 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   calls[3].finish("done", "Frontend wired");
   await turn();
   calls[4].finish("done", "Reviewed both changes");
-  await turn();
+  await until(() => team.snapshot().verification?.status === "awaiting");
+  await runPoll();
+  await until(() => $("team-task-checks-status").textContent === "Awaiting Main verification", "verification pause did not render");
+  assert.equal($("team-open-result").hidden, true);
+  assert.equal($("team-apply-result").hidden, true);
+  await verifyFixture(team);
   await runPoll();
   await until(() => !$("team-open-result").hidden, "Combined result did not become available");
   assert.equal(stop.hidden, true, "discard unfinished control is hidden when review is complete");
@@ -865,7 +1009,9 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   await until(() => $("team-workspace-copy-status").textContent.includes("copy manually"));
   assert.equal($("team-result-title").textContent, "Build the status screen");
   assert.equal($("team-result-brief").querySelector("p").textContent, "Build the status screen");
-  assert.match($("team-round").textContent, /Reviewed.*Round 1 of 3/);
+  assert.match($("team-round").textContent, /Verified.*Round 1 of 3/);
+  assert.equal($("team-result-checks-status").textContent, "Verified by Main");
+  assert.match($("team-result-checks-list").textContent, /Expected:.*Observed \(Pass\):/s);
   assert.match($("team-result-files").textContent, /api\.js[\s\S]+ui\.js/);
   assert.equal($("team-result-file-count").textContent, "3 files");
   const resultFiles = [...$("team-result-files").querySelectorAll('[role="option"]')];
@@ -925,11 +1071,11 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   $("team-brief").dispatchEvent(new window.Event("input"));
   $("team-submit").click();
   await until(() => calls.length === 6 && $("team-setup").hidden, "Feedback did not reach the runner");
-  assert.deepEqual(prepared[2], { hasImages: false, workspace: paths, settings: teamRoleDefaults });
+  assert.deepEqual(prepared[2], { hasImages: false, workspace: paths, settings: defaultActiveSettings });
   assert.equal(calls[5].worker, calls[0].worker);
   assert.match(calls[5].text, /Build the status screen[\s\S]+User feedback for round 2:\nMake the status easier to read/);
   assert.equal(calls[5].options.images, undefined, "do not resend past round attachments");
-  assert.match(JSON.stringify(team.snapshot("po").messages), /Scope approved/, "the role transcript is retained");
+  assert.match(JSON.stringify(team.snapshot("architect").messages), /Design ready/, "the role transcript is retained");
 });
 
 test("team result distinguishes binary, unavailable, truncated, and empty previews", async (t) => {
@@ -1070,7 +1216,7 @@ test("the Main conversation discard control discards unfinished work without nav
   await until(() => calls.length === 1);
   await ui.refresh();
   $("team-view-toggle").click();
-  window.document.querySelector('.team-card[data-role="po"]').click();
+  window.document.querySelector('.team-card[data-role="architect"]').click();
   assert.equal($("team-conversation").hidden, false);
   const before = mainFocus;
   $("team-stop").click();
@@ -1142,11 +1288,12 @@ test("team role controls support keyboard selection and dismissal, update one ro
     { key: "openai/gpt-6.2-sol", label: "Sol", efforts: ["medium", "high"] },
     { key: "openai/gpt-6-luna", label: "Luna", efforts: ["high"] },
   ];
-  const settings = { po: { model: modelChoices[0].key, effort: "medium" }, architect: { model: modelChoices[0].key, effort: "medium" }, backend: { model: modelChoices[1].key, effort: "high" }, frontend: { model: modelChoices[1].key, effort: "high" } };
+  const settings = { po: { model: modelChoices[0].key, effort: "medium" }, architect: { model: modelChoices[0].key, effort: "medium" }, backend: { model: modelChoices[1].key, effort: "high" }, frontend: { model: modelChoices[1].key, effort: "high" }, testLead: { model: modelChoices[0].key, effort: "medium" } };
   let phase = "idle";
-  const roles = [{ id: "po", name: "Product owner" }, { id: "architect", name: "Software architect" }, { id: "backend", name: "Backend implementer" }, { id: "frontend", name: "Frontend implementer" }];
+  const roles = [{ id: "po", name: "Product owner" }, { id: "architect", name: "Software architect" }, { id: "backend", name: "Backend implementer" }, { id: "frontend", name: "Frontend implementer" }, { id: "testLead", name: "Test Lead" }];
   const posts = [];
-  const current = () => ({ phase, canStart: phase === "idle", revision: 1, modelChoices, settings, roles: roles.map((role) => ({ ...role, ...settings[role.id], status: "queued" })) });
+  const current = () => ({ phase, canStart: phase === "idle", revision: 1, modelChoices, settings,
+    roles: roles.map((role) => ({ ...role, ...settings[role.id], active: role.id !== "po" || phase === "active", status: "queued" })) });
   const ui = mountAgentTeam(dom.window, { onViewChange() {}, api: async (_path, body) => {
     if (body?.action === "settings") { posts.push(body); Object.assign(settings[body.role], body.settings); return current(); }
     return current();
@@ -1154,6 +1301,19 @@ test("team role controls support keyboard selection and dismissal, update one ro
   await ui.refresh();
   d.getElementById("team-view-toggle").click();
   const poCard = d.querySelector('.team-card[data-role="po"]').parentElement;
+  const testLeadCard = d.querySelector('.team-card[data-role="testLead"]').parentElement;
+  const optIn = d.getElementById("team-include-product-owner");
+  assert.equal(optIn.checked, false);
+  assert.equal(poCard.hidden, true);
+  assert.equal(testLeadCard.hidden, false);
+  const testLeadGear = testLeadCard.querySelector(".team-agent-gear");
+  testLeadGear.click();
+  assert.match(testLeadGear.getAttribute("aria-label"), /Configure Test Lead/);
+  assert.match(testLeadCard.querySelector(".team-agent-settings-status").textContent, /Sol · medium effort/);
+  optIn.click();
+  assert.equal(poCard.hidden, false);
+  assert.equal(testLeadCard.hidden, false, "opt-in adds a shaping role, not a replacement");
+  assert.deepEqual(posts, [], "selecting shaping only updates the unsent brief");
   const poGear = poCard.querySelector(".team-agent-gear");
   const poPopover = poCard.querySelector(".team-agent-settings");
   const measurePopover = (popover) => Object.defineProperties(popover, {

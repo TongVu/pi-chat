@@ -210,6 +210,10 @@
           <p id="team-setup-description">Give the team a goal and add any reference files. After you send it, Pi coordinates from Main chat.</p>
         </div>
         <form id="team-start">
+          <div id="team-shaping-choice">
+            <label><input id="team-include-product-owner" type="checkbox" aria-describedby="team-shaping-hint"> Include Product Owner for shaping</label>
+            <p id="team-shaping-hint" class="team-setup-hint">The default team is Architect, Backend, Frontend, and Test Lead. Product Owner adds a shaping step before design; Test Lead still verifies the result with Main.</p>
+          </div>
           <label for="team-brief">What should the team work on?</label>
           <div class="chat-composer team-start-composer">
             <textarea id="team-brief" rows="10" maxlength="32000" placeholder="Describe the task and what a good result looks like…"></textarea>
@@ -230,7 +234,7 @@
               </div>
             </div>
           </div>
-          <p class="team-setup-hint">Defaults: Product owner and architect use Sol · medium; implementers use Luna · high. Configure each role with its gear before starting. Up to 10 text files or PNG, JPEG, GIF, and WebP images. The team sees only what you send in Teams; edits stay in a separate retained workspace. After applying, clean or commit the original checkout before starting another task.</p>
+          <p class="team-setup-hint">Defaults: Architect, Test Lead, and optional Product Owner use Sol · medium; implementers use Luna · high. Configure each role with its gear before starting. Up to 10 text files or PNG, JPEG, GIF, and WebP images. The team sees only what you send in Teams; edits stay in a separate retained workspace. After applying, clean or commit the original checkout before starting another task.</p>
           <p id="team-setup-status" role="status"></p>
         </form>
       </div>
@@ -255,6 +259,10 @@
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>
           </button>
         </div>
+        <section id="team-result-checks" class="team-checks" aria-labelledby="team-result-checks-title" hidden>
+          <h2 id="team-result-checks-title">Test Lead acceptance checks</h2>
+          <p id="team-result-checks-status"></p><ol id="team-result-checks-list"></ol>
+        </section>
         <p id="team-result-truncated" class="team-result-note" hidden>The preview is limited. Open the workspace for the full changes.</p>
         <section class="team-diff-card" aria-labelledby="team-files-heading">
           <header class="team-diff-header"><h2 id="team-files-heading">Changed files</h2><span id="team-result-file-count"></span></header>
@@ -375,9 +383,16 @@
     <section id="team-context" aria-label="Team context" hidden>
       <div id="team-context-content">
         <h3>Task brief</h3><div id="team-task-brief" class="team-markdown"></div>
+        <p id="team-shaping-mode" class="team-setup-hint" hidden></p>
         <section id="team-planned-changes" hidden><h3>Planned changes</h3><ol id="team-planned-changes-list"></ol></section>
         <section hidden><h3>Latest feedback</h3><p id="team-task-feedback"></p></section>
-        <h3>Working agreement</h3><p>You send the initial requirement. Pi coordinates the team and brings questions and results back to Main chat.</p>
+        <section id="team-task-checks" class="team-checks" aria-labelledby="team-task-checks-title" hidden>
+          <h3 id="team-task-checks-title">Test Lead acceptance checks</h3>
+          <p id="team-task-checks-status"></p>
+          <p id="team-task-checks-approval" hidden>See Main chat for the candidate review. If Pi asks for approval in the terminal, review the workspace, the selected tests, and what each test is expected to verify. The tests run locally, not in a sandbox.</p>
+          <ol id="team-task-checks-list"></ol>
+        </section>
+        <h3>Working agreement</h3><p>You and Main own the brief and product decisions. Architect owns design and review. Test Lead plans checks before edits; Main runs trusted checks on the reviewed workspace.</p>
         <details id="team-workspace" hidden><summary>Shared workspace</summary><div id="team-paths"></div></details>
       </div>
     </section>

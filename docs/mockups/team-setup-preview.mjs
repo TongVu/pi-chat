@@ -19,9 +19,15 @@ git("add", "api.js");
 git("-c", "user.name=Preview", "-c", "user.email=preview@example.invalid", "commit", "-m", "chore: seed preview fixture");
 const branch = [];
 const addMessage = (role, content) => branch.push({ id: `preview-${branch.length + 1}`, type: "message", message: { role, content } });
-addMessage("assistant", "**Teams preview · simulated workers.** Open **Teams** in the Main chat composer. Send one requirement and you’ll return here automatically. The roster stays on the right; **Context** shows the Markdown brief and planned changes after the Product Owner scopes the task. No model requests or changes to your repository.");
+addMessage("assistant", "**Teams preview · simulated workers.** Open **Teams** in the Main chat composer. The roster stays on the right; **Context** shows the brief, Test Lead checks, and planned changes if you opted into Product Owner shaping. No model requests or changes to your repository.");
+const fixtureCheck = { id: "status-source", observe: "Read the fixture’s API and view source.", expected: "The API exports Ready and the view uses both status.label and status.round from that API." };
 const team = createAgentTeam({
-  captureBlocker: () => () => { addMessage("assistant", "The simulated team needs a decision. In the live app, I would ask for it here in Main chat."); return true; },
+  captureBlocker: () => (blocker) => {
+    addMessage("assistant", blocker.verification?.status === "awaiting"
+      ? "The fixture awaits verification. Type **Verify preview candidate** to check the two fixture files without executing their code."
+      : "The simulated team is blocked. Check Teams Context; in the live app Main would investigate or ask for direction.");
+    return true;
+  },
   captureHandoff: () => () => { addMessage("assistant", "The simulated team finished. **View team result** in the sidebar to inspect the combined changes. Type exactly **Discard team result** to retain this fixture workspace and start another task, or use sidebar Apply to apply only to the disposable fixture checkout."); return true; },
   modelChoices: [
     { key: "openai/gpt-6.2-astra", label: "GPT-6.2 Astra (openai)", efforts: ["low", "medium", "high", "xhigh", "max"] },
@@ -53,7 +59,8 @@ const team = createAgentTeam({
         }
         const report = `${role}: simulated handoff. Received ${files} text file(s) and ${images.length} image(s) this turn.`;
         const plannedChanges = role === "Product owner" ? ["Show the **status label** and round number together in the preview."] : undefined;
-        listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report, plannedChanges }) }] } });
+        const acceptanceChecks = role === "Test Lead" ? [fixtureCheck] : undefined;
+        listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report, plannedChanges, acceptanceChecks }) }] } });
       },
     };
   },
@@ -74,6 +81,30 @@ const server = await startChatServer({
     onSend: async (prompt) => {
       addMessage("user", prompt);
       const command = prompt.trim().toLowerCase();
+      if (command === "verify preview candidate") {
+        const { verification, workspace } = team.snapshot();
+        if (verification?.status !== "awaiting" || !workspace) {
+          addMessage("assistant", "There is no current fixture awaiting verification.");
+          return;
+        }
+        let observation;
+        try {
+          const [api, view] = await Promise.all(["api.js", "view.js"].map((file) => readFile(join(workspace.cwd, file), "utf8")));
+          const pass = api.includes('export const status = { label: "Ready"') && view.includes('import { status } from "./api.js"') &&
+            view.includes("${status.label} · round ${status.round}");
+          observation = { status: pass ? "pass" : "fail", details: pass
+            ? "Read both fixture source files: the API exports Ready, and the view references its label and round. No runtime or browser test."
+            : "Read both fixture source files: the expected export, import, or label/round reference was missing." };
+        } catch {
+          observation = { status: "not run", details: "Could not read both fixture source files." };
+        }
+        try {
+          await team.submitEvidence(verification.binding, [{ id: fixtureCheck.id, ...observation }], () => true);
+        } catch (error) {
+          addMessage("assistant", `Could not record fixture verification: ${error.message}`);
+        }
+        return;
+      }
       if (command === "discard team result" && team.snapshot().phase === "done") {
         await team.finish("discard", repo, () => true);
         addMessage("assistant", "Discarded. The simulated workspace is retained. Click **New task** in Teams to begin another task in a separate temporary worktree.");

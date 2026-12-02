@@ -164,17 +164,18 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           }
           if (body?.action === "start") {
             const snapshot = chat.team.snapshot();
-            if (Object.keys(body).some((key) => !["action", "brief", "attachments", "attemptGeneration"].includes(key)) ||
+            if (Object.keys(body).some((key) => !["action", "brief", "attachments", "attemptGeneration", "includeProductOwner"].includes(key)) ||
+                (body.includeProductOwner !== undefined && typeof body.includeProductOwner !== "boolean") ||
                 body.attemptGeneration !== snapshot.taskGeneration || !snapshot.canStart) {
               throw new Error("This new-task setup is stale or a Teams task is still unresolved. Refresh Teams and finish the current task first.");
             }
-            chat.team.start(body.brief, body.attachments);
+            chat.team.start(body.brief, body.attachments, false, { includeProductOwner: body.includeProductOwner });
           } else if (body?.action === "feedback") {
             if (body.taskId !== chat.team.snapshot().taskId) throw new Error("This feedback belongs to an older Teams task. Refresh Teams before continuing.");
             chat.team.start(body.brief, body.attachments, true);
           } else if (body?.action === "resume") {
             if (body.taskId !== chat.team.snapshot().taskId) throw new Error("This direction belongs to an older Teams task. Refresh Teams before continuing.");
-            chat.team.resume(body.role, body.pause, body.direction);
+            chat.team.resume(body.role, body.pause, body.direction, body.returnTo);
           }
           else if (body?.action === "settings") {
             if (typeof body.role !== "string" || !body.settings || typeof body.settings !== "object" || Array.isArray(body.settings)) throw new Error("Choose a role, model, and thinking effort.");

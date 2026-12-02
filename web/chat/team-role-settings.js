@@ -159,10 +159,9 @@ export function mountTeamRoleSettings(window, { save }) {
     wrapper.append(gear, popover);
   }
 
-  function render({ roles, settings, modelChoices: choices, phase, pending, disconnected, actionError }) {
+  function render({ roles, settings, modelChoices: choices, beforeStart, pending, disconnected, actionError }) {
     if (!settings || !Array.isArray(choices)) return;
     modelChoices = choices;
-    const beforeStart = phase === "idle";
     const editable = beforeStart && !pending && !disconnected;
     for (const role of roles ?? []) {
       const control = controls.get(role.id);

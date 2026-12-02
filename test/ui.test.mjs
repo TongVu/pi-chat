@@ -126,14 +126,15 @@ test("chat polls slowly when idle or hidden and only fetches changed Teams detai
 });
 
 test("Teams Context can expand without losing live content or the sidebar position", async (t) => {
-  let revision = 1, feedback;
+  let revision = 1, feedback, verification;
+  const acceptanceChecks = [{ id: "helper-stop", observe: "Stop after one helper finishes", expected: "Keep its completed finding <img src=x>" }];
   const json = (data) => ({ ok: true, json: async () => data });
   const f = await fixture(t, { async chatFetch(path) {
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false,
       team: true, teamPolling: { revision, active: true } });
-    if (path.startsWith("/api/team?")) return json({ phase: "active", round: 1, revision, roles: [],
+    if (path.startsWith("/api/team?")) return json({ phase: "active", round: 1, revision, roles: [], mainChatManaged: true,
       taskBrief: { html: "<p>A <strong>long</strong> brief</p>" }, plannedChanges: [{ markdown: "Keep Context readable" }],
-      feedback, workspace: { cwd: "/tmp/team-workspace" } });
+      feedback, acceptanceChecks, verification, workspace: { cwd: "/tmp/team-workspace" } });
     assert.fail(`Unexpected request: ${path}`);
   } });
   const { $, window } = f;
@@ -158,11 +159,31 @@ test("Teams Context can expand without losing live content or the sidebar positi
   assert.equal(brief.querySelector("strong").textContent, "long");
   assert.equal(dialog.querySelector("#team-planned-changes-list li").textContent, "Keep Context readable");
   assert.ok(dialog.contains(workspace));
+  assert.equal($("team-task-checks-status").textContent, "Checks planned");
+  assert.equal($("team-task-checks-approval").hidden, true);
+  assert.match($("team-task-checks-approval").textContent, /approval in the terminal.*selected tests.*not in a sandbox/);
+  assert.match($("team-task-checks-list").textContent, /helper-stopObserve: Stop after one helper finishesExpected: Keep its completed finding <img src=x>/);
+  assert.equal($("team-task-checks-list").querySelector("img"), null, "acceptance checks are rendered as text");
 
-  revision++;
   feedback = "Reviewed while the dialog was open.";
-  await f.poll();
-  await tick();
+  for (const [status, label, results] of [
+    ["awaiting", "Awaiting Main verification", []],
+    ["failed", "Checks failed", [{ id: "helper-stop", status: "fail", details: "The finding disappeared." }]],
+    ["not-run", "Required checks not run", [{ id: "helper-stop", status: "not run", details: "Trusted transport unavailable." }]],
+    ["changed", "Candidate changed · re-review required", []],
+  ]) {
+    revision++;
+    verification = { status, results };
+    await f.poll();
+    await tick();
+    assert.equal($("team-task-checks-status").textContent, label);
+    assert.equal(dialog.contains($("team-task-checks-status")), true);
+    assert.equal($("team-task-checks-approval").hidden, status !== "awaiting");
+    if (results.length) assert.ok($("team-task-checks-list").textContent.includes(results[0].details));
+    else assert.doesNotMatch($("team-task-checks-list").textContent, /Observed/);
+    assert.equal($("team-open-result").hidden, true);
+    assert.equal($("team-apply-result").hidden, true);
+  }
   assert.equal(dialog.querySelector("#team-task-feedback").textContent, feedback);
   panel.scrollTop = 0;
   $("team-close-context").click();
@@ -183,7 +204,8 @@ test("Teams Context can expand without losing live content or the sidebar positi
 test("a disposed task can be followed by a fresh round-one task in the same chat", async (t) => {
   const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
   let snapshot = { phase: "stopped", revision: 1, taskId: "task-A", taskGeneration: 4, canStart: true, round: 1, maxRounds: 3,
-    disposition: "discarded", brief: "Task A", workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] }, roles: [], autoDelegate: false };
+    disposition: "discarded", brief: "Task A", includeProductOwner: true, workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] },
+    roles: [{ id: "po", name: "Product owner", status: "stopped", active: true }], autoDelegate: false };
   const posts = [];
   const f = await fixture(t, { chatFetch: async (path, body) => {
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
@@ -192,12 +214,18 @@ test("a disposed task can be followed by a fresh round-one task in the same chat
     if (!body) return json(snapshot);
     posts.push(body);
     snapshot = { ...snapshot, phase: "active", taskId: "task-B", taskGeneration: 5, canStart: false, disposition: undefined,
-      revision: snapshot.revision + 1, round: 1, brief: "Task B", workspace: { cwd: "/tmp/task-B" }, result: undefined };
+      revision: snapshot.revision + 1, round: 1, brief: "Task B", includeProductOwner: false,
+      roles: [{ id: "po", name: "Product owner", status: "inactive", active: false }], workspace: { cwd: "/tmp/task-B" }, result: undefined };
     return json({ ok: true }, 202);
   } });
   f.$("team-view-toggle").click();
   await tick();
+  const poCard = f.window.document.querySelector('[data-role="po"]');
+  assert.equal(poCard.hidden, false, "the finished opt-in team retains its roster");
   f.$("team-new-task").click();
+  assert.equal(f.$("team-shaping-choice").hidden, false);
+  assert.equal(f.$("team-include-product-owner").checked, false);
+  assert.equal(poCard.hidden, true, "new setup does not inherit the last roster choice");
   f.$("team-brief").value = "Task B";
   f.$("team-brief").dispatchEvent(new f.window.Event("input"));
   f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
@@ -242,6 +270,9 @@ test("Teams keeps the draft on failed preparation, clears it on acceptance, and 
   assert.equal(f.$("team-setup").hidden, false, "setup opens on New task");
   f.$("team-brief").value = "Implement the next task";
   f.$("team-brief").dispatchEvent(new f.window.Event("input"));
+  const optIn = f.$("team-include-product-owner");
+  assert.equal(optIn.checked, false);
+  optIn.click();
   const file = new f.window.File(["reference data"], "reference.txt", { type: "text/plain" });
   Object.defineProperty(f.$("team-files"), "files", { configurable: true, value: [file] });
   f.$("team-files").dispatchEvent(new f.window.Event("change"));
@@ -272,6 +303,8 @@ test("Teams keeps the draft on failed preparation, clears it on acceptance, and 
   for (let i = 0; i < 4; i++) await tick();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].attemptGeneration, 30);
+  assert.equal(posts[0].includeProductOwner, true);
+  assert.equal(optIn.disabled, true, "the choice cannot change during preparation");
   assert.deepEqual(posts[0].attachments, [retained]);
   assert.equal(f.$("team-setup").hidden, false, "HTTP 202 leaves setup open");
   assert.equal(f.$("team-brief").value, "Implement the next task");
@@ -282,6 +315,8 @@ test("Teams keeps the draft on failed preparation, clears it on acceptance, and 
   assert.equal(f.$("team-setup").hidden, false);
   assert.equal(f.$("team-brief").value, "Implement the next task");
   assert.equal(f.$("team-attachments").hidden, false);
+  assert.equal(optIn.checked, true, "a rejected start keeps the choice with the rest of the brief");
+  assert.equal(optIn.disabled, false);
   assert.match(f.$("team-setup-status").textContent, /clean checkout/i);
 
   submit();
@@ -289,9 +324,10 @@ test("Teams keeps the draft on failed preparation, clears it on acceptance, and 
   assert.equal(posts.length, 2);
   assert.equal(posts[1].attemptGeneration, 31);
   assert.equal(posts[1].brief, "Implement the next task");
+  assert.equal(posts[1].includeProductOwner, true);
   assert.deepEqual(posts[1].attachments, [retained]);
 
-  snapshot = { ...snapshot, phase: "active", taskId: "task-B", brief: posts[1].brief,
+  snapshot = { ...snapshot, phase: "active", taskId: "task-B", brief: posts[1].brief, includeProductOwner: posts[1].includeProductOwner,
     round: 1, disposition: undefined, result: undefined, revision: snapshot.revision + 1 };
   await f.poll();
   await tick();
@@ -311,6 +347,9 @@ test("Teams keeps the draft on failed preparation, clears it on acceptance, and 
   assert.equal(f.$("team-setup").hidden, false);
   assert.equal(f.window.document.activeElement, f.$("team-brief"));
   assert.equal(f.$("team-brief").value, "");
+  assert.equal(optIn.checked, false, "the prior draft was cleared when accepted");
+  assert.equal(optIn.disabled, true);
+  assert.equal(f.$("team-shaping-choice").hidden, true, "feedback cannot pick a new roster");
   f.$("team-brief").value = "Please revise the result";
   f.$("team-brief").dispatchEvent(new f.window.Event("input"));
   submit();

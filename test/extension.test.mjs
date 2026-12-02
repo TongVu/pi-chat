@@ -1,24 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createAgentTeam } from "../src/agent-team.ts";
+import { createHelperWorker } from "../src/helper-worker.ts";
+import { executeTeamTest, observedTeamTest, prepareTeamTest, registeredAcceptanceChecks } from "../src/team-checks.ts";
 import { teamHandoffType } from "../src/chat-transcript.ts";
 import { listTeamStatuses } from "../src/chat-presence.ts";
 import { registerChatExtension } from "../src/index.ts";
 import { AUTO_CHAT_SESSION, NEW_CHAT_TARGET } from "../src/resume-chat.ts";
 
-function fixture(t, { dashboard = false, launchPage = async () => {}, sendUserMessage = () => {}, sendMessage = () => {}, ...options } = {}) {
+function fixture(t, { dashboard = false, launchPage = async () => {}, sendUserMessage = () => {}, sendMessage = () => {}, registerExtension = registerChatExtension, ...options } = {}) {
   const handlers = new Map();
   const commands = new Map();
   const flags = new Map();
   const tools = new Map();
   const notices = [];
   const statuses = new Map();
-  registerChatExtension({
+  registerExtension({
     on: (event, callback) => handlers.set(event, callback),
     registerCommand: (name, options) => commands.set(name, options),
     registerFlag: (name, options) => flags.set(name, options),
@@ -98,17 +101,37 @@ test("live browser send provenance allows plain text but denies attachment turns
 test("registered helper tool binds the accepted user entry and launches the exact Luna/High profile", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-helper-extension-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const branch = [];
-  const launches = [];
-  const model = { provider: "openai", id: "gpt-6-luna", name: "Luna", input: ["text"] };
+  const branch = [], launches = [], transport = [];
+  const candidate = process.env.PI_CHAT_VERIFICATION_CANDIDATE;
+  const registerExtension = candidate ? (await import(pathToFileURL(join(candidate, "src/index.ts")))).registerChatExtension : registerChatExtension;
+  const workerFactory = candidate ? (await import(pathToFileURL(join(candidate, "src/helper-worker.ts")))).createHelperWorker : createHelperWorker;
+  const sdk = await import("@earendil-works/pi-coding-agent");
+  const ai = await import("@earendil-works/pi-ai");
+  const model = { provider: "openai", id: "gpt-6-luna", name: "Luna", api: "openai-responses", baseUrl: "https://offline.invalid",
+    type: "chat", input: ["text"], reasoning: true, contextWindow: 128_000, maxTokens: 16_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  const usage = { input: 4, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const modelRuntime = await sdk.ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: join(dir, "models.json") });
+  await modelRuntime.setRuntimeApiKey("openai", "offline-test-value");
+  t.mock.method(modelRuntime, "streamSimple", (selected, context, options) => {
+    transport.push({ selected, context, options });
+    const message = { role: "assistant", api: selected.api, provider: selected.provider, model: selected.id, timestamp: Date.now(),
+      stopReason: "stop", content: [{ type: "text", text: "found: find a path" }], usage };
+    const stream = ai.createAssistantMessageEventStream();
+    stream.push({ type: "start", partial: message });
+    stream.push({ type: "done", reason: "stop", message });
+    stream.end();
+    return stream;
+  });
   const f = fixture(t, {
     getAgentDir: async () => dir,
-    getHelperCatalog: async () => ({ getSupportedThinkingLevels: () => ["low", "medium", "high"] }),
     createHelperFiles: async () => ({ read: async () => ({ path: "src/a.ts", text: "evidence" }), list: async () => [], search: async () => [] }),
-    openHelperWorker: async ({ model, thinkingLevel }) => {
-      launches.push({ model, thinkingLevel });
-      return { model, thinkingLevel, run: async (brief) => ({ report: `found: ${brief}`, usage: { input: 4, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }), dispose() {} };
-    },
+    // Run the candidate worker, resource loader, and real SDK session. Stub only provider transport.
+    registerExtension,
+    openHelperWorker: (options) => workerFactory({ ...options, sdk: { ...sdk, async createAgentSession(options) {
+      const created = await sdk.createAgentSession({ ...options, modelRuntime });
+      launches.push([created.session.model.provider, created.session.model.id, created.session.thinkingLevel]);
+      return created;
+    } } }),
   });
   f.ctx.scopedModels = [{ model }];
   f.ctx.sessionManager.getBranch = () => branch;
@@ -134,7 +157,10 @@ test("registered helper tool binds the accepted user entry and launches the exac
   assert.match(result.content[0].text, /found: find a path/);
   assert.deepEqual(result.usage, { input: 4, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
   assert.equal(launches.length, 1);
-  assert.deepEqual([launches[0].model.provider, launches[0].model.id, launches[0].thinkingLevel], ["openai", "gpt-6-luna", "high"]);
+  assert.deepEqual(launches[0], ["openai", "gpt-6-luna", "high"]);
+  assert.equal(transport.length, 1);
+  assert.equal(transport[0].selected.id, "gpt-6-luna");
+  assert.match(JSON.stringify(transport[0].context), /find a path/);
 
   const sections2 = {};
   f.handlers.get("before_agent_start")({ messageType: "user", prompt: "Second request", systemPromptOptions: { sections: sections2 } }, f.ctx);
@@ -206,7 +232,7 @@ test("Main chat can prepare and confirm a note brief without forwarding unrelate
     return response.json();
   };
   const original = { name: "reference.txt", mimeType: "text/plain", data: Buffer.from("Apply a muted blue border.").toString("base64") };
-  await api("/api/note", { markdown: "## Requirement\nChange the borders." });
+  await api("/api/note", { markdown: "Include Product Owner for shaping.\n## Requirement\nChange the borders." });
   await api("/api/note/attachments", { attachments: [original] });
   user("private", "Unrelated private conversation");
   await assert.rejects(delegate({ action: "read_note" }), /must specify the Markdown note/);
@@ -215,21 +241,23 @@ test("Main chat can prepare and confirm a note brief without forwarding unrelate
   const note = await delegate({ action: "read_note" });
   assert.match(note.content[0].text, /Change the borders/);
   const brief = "Update the **panel border**. Keep `<img>` as literal text.";
+  await assert.rejects(delegate({ action: "prepare", brief, includeNoteAttachments: true, includeProductOwner: true }), /current direct request/);
   const draft = await delegate({ action: "prepare", brief, includeNoteAttachments: true });
-  assert.deepEqual(draft.details.delegation, { started: false, brief, attachments: ["reference.txt"] });
+  assert.deepEqual(draft.details.delegation, { started: false, brief, attachments: ["reference.txt"], includeProductOwner: false });
   assert.deepEqual(starts, []);
   branch.push({ id: "draft", type: "message", message: { role: "toolResult", toolName: "pi_chat_delegate", ...draft } });
   const card = (await api("/api/response")).messages.at(-1);
   assert.equal(card.role, "team-delegation");
   assert.equal(card.html, undefined, "the brief is shown as literal text");
-  assert.equal(card.text, `${brief}\n\nAttachments:\nreference.txt\n\nReply ‘Start team’ to send this brief and these attachments.`);
+  assert.equal(card.text, `${brief}\n\nDefault team; Product Owner shaping off; Test Lead verification required.\n\nAttachments:\nreference.txt\n\nReply ‘Start team’ to send this brief and these attachments.`);
   await assert.rejects(delegate({ action: "confirm" }), /reply ‘Start team’/);
   await api("/api/note", { markdown: "Do not send this later change." });
   await api("/api/note/attachments", { attachments: [] });
   user("confirm", "Start team");
   await assert.rejects(delegate({ action: "prepare", brief: "Different work" }), /existing brief/);
+  await assert.rejects(delegate({ action: "confirm", includeProductOwner: true }), /not when confirming/);
   await delegate({ action: "confirm" });
-  assert.deepEqual(starts, [[brief, [original]]]);
+  assert.deepEqual(starts, [[brief, [original], false, { includeProductOwner: false }]]);
   await assert.rejects(delegate({ action: "confirm" }), /unresolved team task/);
 });
 
@@ -255,13 +283,15 @@ test("manual and auto delegation both reserve a fresh task slot after dispositio
   const api = async (body) => fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
     ...(body && { method: "POST", body: JSON.stringify(body) }) });
 
-  user("prepare-B", "Please delegate this implementation request to Teams");
+  user("prepare-B", "Include Product Owner for shaping.\nPlease delegate this implementation request to Teams");
   const brief = "Task B prepared with a freshly reviewed brief.";
-  const prepared = await delegate({ action: "prepare", brief });
+  const prepared = await delegate({ action: "prepare", brief, includeProductOwner: true });
+  assert.equal(prepared.details.delegation.includeProductOwner, true);
   branch.push({ id: "draft-B", type: "message", message: { role: "toolResult", toolName: "pi_chat_delegate", ...prepared } });
   user("confirm-B", "Start team");
-  await delegate({ action: "confirm" });
-  assert.deepEqual(starts[0], [brief, undefined]);
+  const confirmed = await delegate({ action: "confirm" });
+  assert.equal(confirmed.details.delegation.includeProductOwner, true);
+  assert.deepEqual(starts[0], [brief, undefined, false, { includeProductOwner: true }]);
 
   // Simulate explicit disposition of B; the chat-level preference survives the task boundary.
   snapshot = { ...snapshot, phase: "stopped", taskId: "task-B", taskGeneration: snapshot.taskGeneration + 1,
@@ -272,8 +302,8 @@ test("manual and auto delegation both reserve a fresh task slot after dispositio
   assert.match(sections.pi_chat_auto_delegation, /Auto-delegate to Teams is ON/);
   user("auto-C", "Implement another clear request");
   const automaticallyStarted = await delegate({ action: "start", brief: "Task C is a separate request." });
-  assert.deepEqual(automaticallyStarted.details.delegation, { started: true, brief: "Task C is a separate request.", attachments: [] });
-  assert.deepEqual(starts[1], ["Task C is a separate request.", undefined], "auto start sends no attachments");
+  assert.deepEqual(automaticallyStarted.details.delegation, { started: true, brief: "Task C is a separate request.", attachments: [], includeProductOwner: false });
+  assert.deepEqual(starts[1], ["Task C is a separate request.", undefined, false, { includeProductOwner: false }], "auto start sends no attachments");
 });
 
 test("Auto-delegate grants a scoped start only to a new user run and can be revoked", async (t) => {
@@ -338,9 +368,14 @@ test("Auto-delegate grants a scoped start only to a new user run and can be revo
   user("normal", requirement);
   await assert.rejects(auto({ includeNoteAttachments: true }), /brief for review/);
   assert.deepEqual(starts, []);
+  await assert.rejects(auto({ includeProductOwner: true }), /current direct request/);
   const result = await auto();
-  assert.deepEqual(result.details.delegation, { started: true, brief, attachments: [] });
-  assert.deepEqual(starts, [[brief, undefined]]);
+  assert.deepEqual(result.details.delegation, { started: true, brief, attachments: [], includeProductOwner: false });
+  assert.deepEqual(starts, [[brief, undefined, false, { includeProductOwner: false }]]);
+  end();
+  begin();
+  user("explicit-po", `Include Product Owner for shaping.\n${requirement}`);
+  assert.equal((await auto({ includeProductOwner: true })).details.delegation.includeProductOwner, true);
   await assert.rejects(auto(), /already prepared or started/);
 
   f.handlers.get("session_before_tree")({}, f.ctx);
@@ -353,7 +388,42 @@ test("Auto-delegate grants a scoped start only to a new user run and can be revo
   assert.equal((await (await request()).json()).autoDelegate, false);
 });
 
-test("completed Teams rounds hand off once to their Main chat, independent of the browser", async (t) => {
+const acceptanceChecks = [{ id: "panel", observe: "Open the panel", expected: "Shows the status" }];
+const observedPass = [{ id: "panel", status: "pass", details: "Opened the fixture panel; the status was visible." }];
+const fixtureCandidate = async () => "fixture-candidate";
+const evidenceBody = (snapshot) => ({ action: "verify", attested: true, binding: snapshot.verification.binding, results: observedPass });
+async function waitForVerification(read) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const snapshot = await read();
+    if (snapshot.verification?.status === "awaiting") return snapshot;
+    await delay(10);
+  }
+  assert.fail("Timed out waiting for the verification pause");
+}
+
+test("Teams verification rejects unrelated output, missing and skipped tests, and non-test commands", async (t) => {
+  const counts = "# pass 1\n# fail 0\n# cancelled 0\n# todo 0\n";
+  assert.equal(observedTeamTest(`ok 1 - the exact check\n${counts}`, 0, "the exact check"), "pass");
+  for (const output of ["", counts, `ok 1 - unrelated\n${counts}`, `ok 1 - the exact check # SKIP\n${counts}`,
+    `ok 1 - the exact check\nok 2 - unrelated\n${counts}`, `# ok 1 - the exact check\n${counts}`]) {
+    assert.equal(observedTeamTest(output, 0, "the exact check"), "not run");
+  }
+  assert.equal(await prepareTeamTest({ ...registeredAcceptanceChecks[0], expected: "Different expectation" }, "/no such checkout"), undefined);
+  const dir = await mkdtemp(join(tmpdir(), "pi-team-selected-test-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const check = { id: "selected", observe: "Run the selected probe", expected: "The assertion is exercised" };
+  await writeFile(join(dir, "probe.test.mjs"), 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("different real check", () => assert.equal(2 + 2, 4));\ntest.skip("skipped check", () => assert.fail("should be skipped"));\n');
+  for (const name of ["not present", "skipped check"]) {
+    const plan = await prepareTeamTest(check, dir, { id: check.id, file: "probe.test.mjs", name });
+    assert.equal((await executeTeamTest(plan)).status, "not run");
+  }
+  for (const file of ["../probe.test.mjs", "*.test.mjs", "-e", "/bin/true"]) {
+    await assert.rejects(prepareTeamTest(check, dir, { id: check.id, file, name: "different real check" }), /relative .test.mjs/);
+  }
+});
+
+test("completed Teams rounds hand off once to originating Main after evidence", async (t) => {
+  let team;
   const delivered = [];
   const assignments = [];
   const reviews = [];
@@ -365,8 +435,8 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
       delivered.push({ message, options });
       branch.push({ ...message, id: `handoff-${delivered.length}`, type: "custom_message" });
     },
-    createTeam: ({ captureHandoff }) => createAgentTeam({
-      captureHandoff,
+    createTeam: ({ captureHandoff }) => team = createAgentTeam({
+      captureHandoff, identifyCandidate: fixtureCandidate,
       prepare: async ({ workspace }) => workspace ?? { cwd: "/tmp/team-result", head: "base" },
       inspectWorkspace: async () => ({ files: " M ui.js", diff: "Raw patch content", truncated: false }),
       async openWorker() {
@@ -376,12 +446,12 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
           dispose() {},
           async prompt(text) {
             assignments.push(text);
-            const review = text.includes("Read the combined changes");
+            const review = text.includes("Architecturally review the combined changes");
             if (review) await new Promise((resolve) => reviews.push(resolve));
             const decision = text.includes("Define the smallest viable design") && !text.includes("\n\nUser direction:");
             const report = review ? "Review notes: preview not run" : decision ? "Choose the smaller UI" : "Stage handoff";
             listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: decision ? "blocked" : "done", report,
-              plannedChanges: text.includes('also include "plannedChanges"') ? ["Implement the agreed UI."] : undefined }) }] } });
+              acceptanceChecks: text.includes('include "acceptanceChecks"') ? acceptanceChecks : undefined }) }] } });
           },
         };
       },
@@ -427,6 +497,13 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
   assert.equal(delivered.length, 0, "nothing is sent before review");
   await f.run("close");
   reviews[0]();
+  await f.run();
+  request = connect();
+  const awaiting = await waitForVerification(() => request("/api/team"));
+  assert.equal(delivered.length, 0);
+  assert.equal(awaiting.result, undefined);
+  assert.equal(awaiting.applyToken, undefined);
+  await team.submitEvidence(awaiting.verification.binding, observedPass, () => true);
   await waitFor(() => delivered.length === 1);
   assert.deepEqual(delivered[0].options, { triggerTurn: true, deliverAs: "followUp" });
   assert.match(delivered[0].message.content, /report back to the user now; do not wait/);
@@ -436,7 +513,9 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
   assert.deepEqual(info(delivered[0]), {
     taskId: info(delivered[0]).taskId, round: 1, brief: "Show the role conversation", feedback: "", directions: [{ role: "Software architect", text: "Keep only the reply composer" }],
     earlierDirectionsOmitted: false, workspace: { cwd: "/tmp/team-result", head: "base" }, changedFiles: " M ui.js", changesTruncated: false,
-    reports: { scope: "Stage handoff", design: "Stage handoff", backend: "Stage handoff", frontend: "Stage handoff", review: "Review notes: preview not run" },
+    reports: { design: "Stage handoff", checks: "Stage handoff", backend: "Stage handoff", frontend: "Stage handoff", review: "Review notes: preview not run",
+      verify: "Main recorded observed passes for every acceptance check on this candidate." },
+    includeProductOwner: false, acceptanceChecks, verification: { binding: awaiting.verification.binding, status: "verified", results: observedPass },
   });
   assert.match(assignments[0], /Attachment payload/);
   assert.doesNotMatch(delivered[0].message.content, /Attachment payload|Private Main chat text|Raw patch content/);
@@ -455,6 +534,7 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
   await direct(request, "Use a label");
   await waitFor(() => reviews.length === 2);
   reviews[1]();
+  await team.submitEvidence((await waitForVerification(() => request("/api/team"))).verification.binding, observedPass, () => true);
   await waitFor(() => delivered.length === 2);
   assert.equal(info(delivered[1]).round, 2);
   assert.equal(info(delivered[1]).brief, "Show the role conversation");
@@ -469,12 +549,9 @@ test("completed Teams rounds hand off once to their Main chat, independent of th
   reviews[2]();
   await f.run();
   request = connect();
-  const result = await waitFor(async () => {
-    const snapshot = await request("/api/team");
-    return snapshot.phase === "done" && snapshot;
-  });
-  assert.match(result.issue, /Main chat changed.*available in Teams/);
-  assert.ok(result.result);
+  const pending = await waitForVerification(() => request("/api/team"));
+  await assert.rejects(request("/api/team", evidenceBody(pending)), /400/);
+  assert.equal(pending.result, undefined);
   assert.deepEqual(branch, []);
   assert.equal(delivered.length, 2);
 });
@@ -483,12 +560,33 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
   const delivered = [], assignments = [];
   const user = (id, content) => ({ id, type: "message", message: { role: "user", content } });
   const branch = [user("private", "Unrelated private conversation")];
-  let attempts = 0;
+  let attempts = 0, team;
+  const candidateWorkspace = await mkdtemp(join(tmpdir(), "pi-chat-check-candidate-"));
+  t.after(() => rm(candidateWorkspace, { force: true, recursive: true }));
+  const source = fileURLToPath(new URL("../", import.meta.url));
+  const markdownCheck = { id: "safe-markdown", observe: "Render Markdown containing script HTML and a strong element.", expected: "The strong element renders and the script tag is not emitted." };
+  const allChecks = [...registeredAcceptanceChecks, markdownCheck];
+  const chosenTest = { id: markdownCheck.id, file: "markdown.test.mjs", name: "renders strong text without executing raw script HTML" };
+  const testPath = join(candidateWorkspace, chosenTest.file);
+  const testSource = `import test from "node:test";
+import assert from "node:assert/strict";
+import { renderMarkdown } from "./src/markdown.ts";
+test(${JSON.stringify(chosenTest.name)}, () => {
+  const { html } = renderMarkdown("**strong text**\\n\\n<script>alert(1)</script>");
+  assert.match(html, /<strong>strong text<\\/strong>/);
+  assert.doesNotMatch(html, /<script>/);
+});
+`;
+  await writeFile(testPath, testSource);
+  const identifyFixture = async () => createHash("sha256").update(await readFile(testPath)).digest("hex");
+  await Promise.all([cp(join(source, "src"), join(candidateWorkspace, "src"), { recursive: true }),
+    cp(join(source, "web"), join(candidateWorkspace, "web"), { recursive: true }),
+    writeFile(join(candidateWorkspace, "package.json"), JSON.stringify({ name: "pi-chat", type: "module" }))]);
   const f = fixture(t, {
     sendMessage(message, options) { delivered.push({ message, options }); },
-    createTeam: ({ captureBlocker, captureHandoff }) => createAgentTeam({
-      captureBlocker, captureHandoff,
-      prepare: async ({ workspace }) => workspace ?? { cwd: "/tmp/team-result", head: "base" },
+    createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
+      captureBlocker, captureHandoff, identifyCandidate: identifyFixture,
+      prepare: async ({ workspace }) => workspace ?? { cwd: candidateWorkspace, head: "base" },
       inspectWorkspace: async () => ({ files: " M ui.js", diff: "patch", truncated: false }),
       async openWorker() {
         let listener;
@@ -500,7 +598,7 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
             const blocked = text.includes("Define the smallest viable design") && ++attempts < 3;
             listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
               status: blocked ? "blocked" : "done", report: blocked ? "Which view should be the default?" : "Completed stage",
-              plannedChanges: text.includes('also include "plannedChanges"') ? ["Implement the agreed view."] : undefined,
+              acceptanceChecks: text.includes('include "acceptanceChecks"') ? allChecks : undefined,
             }) }] } });
           },
         };
@@ -548,15 +646,64 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
   await assert.rejects(() => coordinate({ ...second, text: "Try indefinitely" }), /already tried/);
   branch.push(user("answer", "Use the list view. Other private text."));
   await coordinate({ ...second, text: "Use the list view" });
-  const completion = await waitFor(3);
+  const verificationHandoff = await waitFor(3);
+  assert.equal(verificationHandoff.message.customType, "pi-chat-team-blocker");
+  await f.run();
+  const verifyUrl = openedUrl(f.notices);
+  const currentVerification = () => waitForVerification(async () => (await request(verifyUrl)).json());
+  const pending = await currentVerification();
+  const verificationRequest = ({ taskId, round, pause, stage, candidateId }, extras = {}) => ({ taskId, round, pause, verify: { stage, candidateId, ...extras } });
+  const prior = verificationRequest(pending.verification.binding);
+  await assert.rejects(() => coordinate(prior), /authentic current Main/);
+  const custom = { ...verificationHandoff.message, role: "custom" };
+  f.handlers.get("message_end")({ message: { ...custom, details: undefined } }, f.ctx);
+  await assert.rejects(() => coordinate(prior), /authentic current Main/);
+  await coordinate(verificationRequest(pending.verification.binding, { reissue: true }));
+  const freshMessage = await waitFor(4);
+  const fresh = await currentVerification();
+  const verify = verificationRequest(fresh.verification.binding, { tests: [chosenTest] });
+  assert.notEqual(verify.pause, prior.pause);
+  assert.equal(fresh.verification.binding.candidateId, pending.verification.binding.candidateId);
+  assert.equal(fresh.result, undefined);
+  await assert.rejects(() => coordinate(prior), /stale/);
+  await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { reissue: true })), /already reissued/);
+  f.handlers.get("message_end")({ message: { ...freshMessage.message, role: "custom" } }, f.ctx);
+  await assert.rejects(() => coordinate({ ...verify, evidence: { receipts: ["arbitrary-command"] } }), /Supplied evidence is not accepted/);
+  await assert.rejects(() => coordinate({ ...verify, verify: { ...verify.verify, candidateId: "stale-candidate" } }), /stale/);
+  assert.equal((await request(verifyUrl, evidenceBody(fresh))).status, 400, "browser cannot attest arbitrary evidence");
+  f.ctx.isProjectTrusted = () => true;
+  f.ctx.hasUI = true;
+  f.ctx.ui.confirm = async (_title, description) => {
+    for (const expected of [candidateWorkspace, fresh.verification.binding.candidateId, markdownCheck.expected, process.execPath,
+      await realpath(testPath), "--test-name-pattern=^", chosenTest.name, "not a sandbox"]) assert.ok(description.includes(expected), expected);
+    return true;
+  };
+  await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /distinct required check/);
+  assert.match((await coordinate(verify)).content[0].text, /verified/);
+  await assert.rejects(() => coordinate(verify), /stale|authentic current Main/);
+  assert.deepEqual(team.snapshot().verification.results.map(({ id, status }) => [id, status]), allChecks.map(({ id }) => [id, "pass"]));
+  assert.match(team.snapshot().verification.results.at(-1).details, /Approved candidate Node test: one selected test passed/);
+  const completion = await waitFor(5);
   assert.equal(completion.message.customType, teamHandoffType);
   assert.match(completion.message.content, /Completed stage/);
   await assert.rejects(() => coordinate({ round: 1, text: "Invented feedback" }), /explicit new user request/);
-  await f.run();
-  assert.equal((await request(openedUrl(f.notices), { action: "feedback", brief: "Bypass Main chat" })).status, 400);
+  assert.equal((await request(verifyUrl, { action: "feedback", brief: "Bypass Main chat" })).status, 400);
   branch.push(user("feedback", "Team feedback: make the list more compact"));
   await coordinate({ round: 1, text: "Make the list more compact" });
-  await waitFor(4);
+  const roundTwoHandoff = await waitFor(6);
+  const roundTwo = await currentVerification();
+  f.handlers.get("message_end")({ message: { ...roundTwoHandoff.message, role: "custom" } }, f.ctx);
+  f.ctx.ui.confirm = async () => { await writeFile(testPath, `${testSource}\n// changed while awaiting approval\n`); return true; };
+  await assert.rejects(() => coordinate(verificationRequest(roundTwo.verification.binding, { tests: [chosenTest] })), /candidate changed/);
+  assert.equal(team.snapshot().verification.status, "changed");
+  assert.equal(team.snapshot().result, undefined);
+  assert.equal(team.snapshot().applyToken, undefined);
+  const changed = blocker(await waitFor(7));
+  await coordinate({ ...changed, text: "Review the new candidate." });
+  await waitFor(8);
+  const reviewedAgain = await currentVerification();
+  await team.submitEvidence(reviewedAgain.verification.binding, allChecks.map(({ id }) => ({ id, status: "pass", details: "Test-only fixture evidence" })), () => true);
+  await waitFor(9);
   assert.match(assignments.at(-1), /User feedback for round 2:\nMake the list more compact/);
   assert.match(assignments.join("\n"), /Main chat direction: Use the list view/);
   assert.doesNotMatch(assignments.join("\n"), /private|Bypass Main chat|Try indefinitely/);
@@ -587,11 +734,11 @@ test("Main chat coordinates blockers and explicit feedback without forwarding th
 
 for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review blocker to ${returnTo} for re-review in the same round`, async (t) => {
   const messages = [], stages = [], workers = [];
-  let reviews = 0;
+  let reviews = 0, team;
   const f = fixture(t, {
     sendMessage(message) { messages.push(message); },
-    createTeam: ({ captureBlocker, captureHandoff }) => createAgentTeam({
-      captureBlocker, captureHandoff,
+    createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
+      captureBlocker, captureHandoff, identifyCandidate: fixtureCandidate,
       prepare: async () => ({ cwd: "/tmp/team-result", head: "base" }),
       inspectWorkspace: async () => ({ files: " M ui.js", diff: "patch", truncated: false }),
       async openWorker() {
@@ -601,7 +748,8 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
           subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
           dispose() {},
           async prompt(text) {
-            const stage = text.includes("Read the combined changes") ? "review"
+            const stage = text.includes("Architecturally review the combined changes") ? "review"
+              : text.includes('include "acceptanceChecks"') ? "checks"
               : text.includes("Implement the backend") ? "backend"
               : text.includes("implement and wire the frontend") ? "frontend"
               : text.includes("smallest viable design") ? "design" : "scope";
@@ -609,7 +757,7 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
             const blocked = stage === "review" && ++reviews === 1;
             listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
               status: blocked ? "blocked" : "done", report: blocked ? "Fix the implementation" : `Reviewed ${stage}`,
-              plannedChanges: stage === "scope" ? ["Improve the dashboard."] : undefined,
+              acceptanceChecks: stage === "checks" ? acceptanceChecks : undefined,
             }) }] } });
           },
         };
@@ -635,13 +783,17 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
   await assert.rejects(() => coordinate({ round, role, pause, returnTo: "review", text: "Invalid" }), /Only a paused final review/);
   await coordinate({ round, role, pause, returnTo, text: "Fix the specific review finding" });
   await assert.rejects(() => coordinate({ round, role, pause, returnTo, text: "Duplicate" }), /no longer current/);
-  const result = await waitFor(2);
+  assert.equal((await waitFor(2)).customType, "pi-chat-team-blocker");
+  const auth = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const candidate = await waitForVerification(async () => (await fetch(`${url.origin}/api/team`, { headers: auth })).json());
+  await team.submitEvidence(candidate.verification.binding, observedPass, () => true);
+  const result = await waitFor(3);
   assert.equal(result.customType, teamHandoffType);
   const handoff = JSON.parse(result.content.split("\n\n").at(-1));
   assert.equal(handoff.round, 1);
   assert.equal(handoff.workspace.cwd, "/tmp/team-result");
   assert.equal(workers.length, 4, "reuse all worker sessions");
-  assert.deepEqual(stages.map(({ stage }) => stage), ["scope", "design", "backend", "frontend", "review", ...(returnTo === "backend" ? ["backend"] : []), "frontend", "review"]);
+  assert.deepEqual(stages.map(({ stage }) => stage), ["design", "checks", "backend", "frontend", "review", ...(returnTo === "backend" ? ["backend"] : []), "frontend", "review"]);
   assert.match(stages[5].text, /Main chat direction: Fix the specific review finding/);
   assert.equal(handoff.directions[0].role, returnTo === "backend" ? "Backend implementer" : "Frontend implementer");
 });

@@ -30,7 +30,12 @@
 .team-markdown-plain { white-space: pre-wrap; }
 .team-markdown > :first-child { margin-top: 0; }
 .team-markdown > :last-child { margin-bottom: 0; }
-.team-markdown :is(ul, ol), #team-planned-changes-list { padding-inline-start: 1.5em; }
+.team-markdown :is(ul, ol), #team-planned-changes-list, .team-checks ol { padding-inline-start: 1.5em; }
+.team-checks { margin-block: 12px; font-size: 13px; overflow-wrap: anywhere; }
+.team-checks h2 { font-size: 15px; }
+.team-checks p { color: var(--muted); }
+.team-checks li + li { margin-top: 6px; }
+.team-checks li div { white-space: pre-wrap; }
 .team-markdown pre, .team-markdown table { display: block; max-width: 100%; overflow: auto; }
 .team-markdown :not(pre) > code { background: #0b3159; color: #fff; border-radius: 4px; padding: .12em .3em; }
 @media (min-width: 761px) {
@@ -75,6 +80,9 @@
 #team-start { min-width: 0; max-width: 100%; padding: clamp(10px, 1.3vw, 18px); border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 #team-start label, #team-direction label { margin: 0 0 6px; font-weight: 600; }
 #team-start > label { display: block; }
+#team-shaping-choice { margin-bottom: 12px; }
+#team-shaping-choice .team-setup-hint { margin-top: 0; }
+#team-shaping-choice input { accent-color: var(--accent); }
 #team-start textarea { margin-block: 0; }
 #team-start .attachment-list { margin-block: 0; }
 #team-start .team-setup-hint { max-width: 78ch; line-height: 1.5; }

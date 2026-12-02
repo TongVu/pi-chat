@@ -289,16 +289,17 @@
       <div id="chat-tools-content">
         <section id="helpers-monitor" aria-labelledby="helpers-title" hidden>
           <div class="helpers-heading">
-            <h2 id="helpers-title">Sub-agents</h2>
-            <label class="helpers-permission"><input id="helpers-enabled" type="checkbox"> Let Main use helpers</label>
-            <button id="helpers-fold" type="button" class="secondary composer-icon" aria-controls="helpers-body" aria-expanded="true" aria-label="Fold sub-agents" title="Fold sub-agents">
+            <div><h2 id="helpers-title">Sub-agents</h2><p id="helpers-status" role="status"></p></div>
+            <button id="helpers-fold" type="button" class="secondary" aria-controls="helpers-body" aria-expanded="true" aria-label="Collapse sub-agents" title="Collapse sub-agents">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
             </button>
           </div>
           <div id="helpers-body">
-            <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
-            <p id="helpers-status" role="status"></p>
-            <div id="helpers-cards" class="helpers-cards" tabindex="0" aria-label="Helper cards; scroll to inspect details"></div>
+            <div class="helpers-controls">
+              <label class="helpers-permission"><input id="helpers-enabled" type="checkbox"> Let Main use helpers</label>
+              <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
+            </div>
+            <div id="helpers-cards" class="helpers-cards" role="group" aria-label="Helper roster"></div>
           </div>
         </section>
         <section id="chat-note" aria-labelledby="chat-note-title" hidden>
@@ -392,6 +393,21 @@
   <dialog id="team-apply-dialog" aria-labelledby="team-apply-title" aria-describedby="team-apply-description">
     <h2 id="team-apply-title">Apply team result?</h2><p id="team-apply-description">This applies the whole reviewed patch to the original checkout, unstaged. It does not commit or push.</p>
     <p id="team-apply-status" role="status" aria-live="polite"></p><div class="actions"><button id="team-apply-cancel" type="button" class="secondary">Cancel</button><button id="team-apply-confirm" type="button">Apply team result</button></div>
+  </dialog>
+  <dialog id="helper-dialog" aria-labelledby="helper-dialog-title">
+    <div class="helper-dialog-heading">
+      <span id="helper-dialog-pet" aria-hidden="true"></span>
+      <div><h2 id="helper-dialog-title"></h2><p id="helper-dialog-state" role="status"></p></div>
+      <button id="helper-dialog-close" type="button" class="secondary" autofocus>Close</button>
+    </div>
+    <div id="helper-dialog-content">
+      <section aria-labelledby="helper-profile-title">
+        <h3 id="helper-profile-title">Settings for this chat</h3>
+        <div id="helper-profile-controls"></div>
+        <p id="helper-profile-status" role="status"></p>
+      </section>
+      <section id="helper-run-details" aria-labelledby="helper-run-title"></section>
+    </div>
   </dialog>
   <dialog id="chat-note-dialog" aria-labelledby="chat-note-title"></dialog>
   <dialog id="rename-session-dialog" aria-labelledby="rename-session-title">

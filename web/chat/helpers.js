@@ -13,7 +13,16 @@ export function mountHelpers(window, { api }) {
   const chip = document.getElementById("helpers-chip");
   const fold = document.getElementById("helpers-fold");
   const body = document.getElementById("helpers-body");
-  const expanded = new Set();
+  const dialog = document.getElementById("helper-dialog");
+  const dialogTitle = document.getElementById("helper-dialog-title");
+  const dialogPet = document.getElementById("helper-dialog-pet");
+  const dialogState = document.getElementById("helper-dialog-state");
+  const dialogContent = document.getElementById("helper-dialog-content");
+  const closeDialog = document.getElementById("helper-dialog-close");
+  const profileControls = document.getElementById("helper-profile-controls");
+  const profileStatus = document.getElementById("helper-profile-status");
+  const runDetails = document.getElementById("helper-run-details");
+  let selected, renderedProfile, renderedRun;
   let revision = -1;
   let snapshotData;
   let refreshInFlight;
@@ -27,47 +36,104 @@ export function mountHelpers(window, { api }) {
     if (text !== undefined) node.textContent = text;
     return node;
   };
+  function feedback(node, text, error = false) {
+    node.classList.toggle("error", error);
+    node.textContent = text;
+  }
   async function action(body) {
-    if (busy) return;
+    if (busy) {
+      if (body.action === "toggle") toggle.checked = snapshotData.enabled;
+      return;
+    }
     busy = true;
-    status.textContent = "Saving…";
+    const profile = body.action === "profile";
+    const message = profile ? profileStatus : status;
+    const visible = () => !profile || (dialog.open && selected === body.id);
+    feedback(message, body.action === "stop" ? "Stopping helpers…" : "Saving…");
     try {
       const data = await api("/api/helpers", body);
-      if (Number.isInteger(data?.revision)) render(data);
-    } catch (error) { status.textContent = error.message || "Could not update helper settings."; }
-    finally { busy = false; }
+      if (Number.isInteger(data?.revision) && data.revision >= revision) render(data);
+      if (profile && visible()) feedback(message, "Saved for this chat.");
+    } catch (error) {
+      if (body.action === "toggle") toggle.checked = snapshotData.enabled;
+      if (visible()) feedback(message, error.message || "Could not update helpers.", true);
+    } finally { busy = false; }
   }
-  fold?.addEventListener("click", () => {
-    const open = fold.getAttribute("aria-expanded") !== "true";
+  fold.addEventListener("click", () => {
+    const open = body.hidden;
     fold.setAttribute("aria-expanded", String(open));
-    fold.setAttribute("aria-label", open ? "Fold sub-agents" : "Unfold sub-agents");
+    fold.setAttribute("aria-label", open ? "Collapse sub-agents" : "Expand sub-agents");
     fold.title = fold.getAttribute("aria-label");
-    root.classList.toggle("helpers-folded", !open);
-    if (body) body.hidden = !open;
+    body.hidden = !open;
   });
   toggle.addEventListener("change", () => void action({ action: "toggle", enabled: toggle.checked }));
   stop.addEventListener("click", () => {
     if (requestId) void action({ action: "stop", requestId });
   });
 
+  const roster = Object.fromEntries(Object.entries(names).map(([id, name]) => {
+    const button = el("button", "secondary helper-card");
+    button.type = "button";
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-controls", dialog.id);
+    button.title = `View ${name} details and settings`;
+    const sprite = el("span", "helper-card-pet");
+    sprite.innerHTML = helperPet(id); // Generated only from local pixel constants.
+    const gear = el("span", "helper-card-gear");
+    gear.setAttribute("aria-hidden", "true");
+    gear.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.6a8 8 0 0 1-1.5.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.5-.9l-1.7.6-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.8l-1.4-1.1 1.4-2.4 1.7.6a8 8 0 0 1 1.5-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.5.9l1.7-.6 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z"/></svg>';
+    const state = el("span", "helper-state");
+    button.append(sprite, el("strong", "", name), state, gear);
+    button.addEventListener("click", () => {
+      selected = id;
+      renderedProfile = renderedRun = undefined;
+      dialogTitle.textContent = name;
+      dialogPet.innerHTML = helperPet(id);
+      feedback(profileStatus, "");
+      renderDialog(snapshotData);
+      dialog.showModal();
+      dialogContent.scrollTop = 0;
+      closeDialog.focus();
+    });
+    cards.append(button);
+    return [id, { button, state }];
+  }));
+  closeDialog.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    roster[selected]?.button.focus({ preventScroll: true });
+    selected = undefined;
+  });
+
   function modelControl(id, profile, models) {
     const wrap = el("div", "helper-model-picker");
+    const modelLabel = el("label", "helper-control-label", "Model");
     const input = el("input"); input.type = "text"; input.setAttribute("role", "combobox");
-    input.dataset.helperFocus = `${id}-model`;
+    input.id = modelLabel.htmlFor = `helper-${id}-model`;
+    input.dataset.helperFocus = "model";
     input.setAttribute("aria-label", `${names[id]} model`); input.setAttribute("aria-autocomplete", "list");
     input.setAttribute("aria-expanded", "false"); input.placeholder = "Search models"; input.autocomplete = "off";
     let chosenModel = models.find(m => m.key === profile.model);
     input.value = chosenModel?.label ?? profile.model;
     const list = el("ul"); list.setAttribute("role", "listbox"); list.hidden = true;
+    list.id = `helper-${id}-models`;
+    list.setAttribute("aria-label", `${names[id]} models`);
+    input.setAttribute("aria-controls", list.id);
     const noMatches = el("small", "helper-no-matches", "No matching models."); noMatches.hidden = true;
     let options = [], active = -1;
-    const close = () => { list.hidden = noMatches.hidden = true; input.setAttribute("aria-expanded", "false"); input.value = chosenModel?.label ?? profile.model; active = -1; };
-    const show = () => {
-      const q = input.value.toLowerCase().trim();
-      const matches = models.filter(m => m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q));
-      options = matches; active = -1;
-      list.replaceChildren(...matches.map((m, i) => { const li = el("li", "", m.label); li.role = "option"; li.id = `helper-${id}-option-${i}`; li.dataset.index = i; li.setAttribute("aria-selected", "false"); return li; }));
-      list.hidden = !matches.length; noMatches.hidden = !!matches.length; input.setAttribute("aria-expanded", String(!!matches.length));
+    const resetActive = () => { active = -1; input.removeAttribute("aria-activedescendant"); };
+    const close = () => {
+      list.hidden = noMatches.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.value = chosenModel?.label ?? profile.model;
+      resetActive();
+    };
+    const show = (query = input.value) => {
+      const q = query.toLowerCase().trim();
+      options = models.filter(m => m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q));
+      resetActive();
+      list.replaceChildren(...options.map((m, i) => { const li = el("li", "", m.label); li.role = "option"; li.id = `helper-${id}-option-${i}`; li.dataset.index = i; li.setAttribute("aria-selected", "false"); return li; }));
+      list.hidden = !options.length; noMatches.hidden = !!options.length; input.setAttribute("aria-expanded", String(!!options.length));
     };
     const effort = el("div", "helper-efforts"); effort.setAttribute("role", "group"); effort.setAttribute("aria-label", `${names[id]} thinking effort`);
     const unavailable = el("small", "helper-unavailable");
@@ -75,9 +141,8 @@ export function mountHelpers(window, { api }) {
       effort.replaceChildren();
       for (const level of chosenModel?.efforts ?? []) {
         const button = el("button", "secondary", level === "xhigh" ? "Extra high" : level[0].toUpperCase() + level.slice(1));
-        button.type = "button"; button.dataset.helperFocus = `${id}-effort-${level}`;
-        button.setAttribute("aria-pressed", String(profile.effort === level));
-        button.disabled = !chosenModel || (chosenModel.key === profile.model && level === profile.effort);
+        button.type = "button"; button.dataset.helperFocus = `effort-${level}`;
+        button.setAttribute("aria-pressed", String(chosenModel.key === profile.model && profile.effort === level));
         button.addEventListener("click", () => {
           if (chosenModel && (chosenModel.key !== profile.model || level !== profile.effort)) void action({ action: "profile", id, model: chosenModel.key, effort: level });
         });
@@ -100,72 +165,87 @@ export function mountHelpers(window, { api }) {
       drawEfforts();
       if (m.key !== profile.model && m.efforts?.includes(profile.effort)) void action({ action: "profile", id, model: m.key, effort: profile.effort });
     };
-    input.addEventListener("focus", () => { input.select(); show(); });
-    input.addEventListener("input", show);
+    input.addEventListener("focus", () => input.select());
+    input.addEventListener("click", () => { if (list.hidden && noMatches.hidden) show(""); });
+    input.addEventListener("input", () => show());
     input.addEventListener("blur", close);
     list.addEventListener("mousedown", e => e.preventDefault());
     list.addEventListener("click", e => choose(options[Number(e.target.closest("[data-index]")?.dataset.index)]));
     input.addEventListener("keydown", e => {
       if (e.isComposing) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault(); if (list.hidden) show(); if (!options.length) return;
-        active = Math.max(0, Math.min(options.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
+        e.preventDefault();
+        if (list.hidden && noMatches.hidden) show("");
+        if (!options.length) return;
+        active = active < 0 && e.key === "ArrowUp" ? options.length - 1
+          : Math.max(0, Math.min(options.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
         [...list.children].forEach((li, i) => li.setAttribute("aria-selected", String(i === active)));
-      } else if (e.key === "Enter") {
+        const option = list.children[active];
+        input.setAttribute("aria-activedescendant", option.id);
+        option.scrollIntoView?.({ block: "nearest" });
+      } else if (e.key === "Enter" && !list.hidden) {
         e.preventDefault(); choose(options[active] ?? (options.length === 1 ? options[0] : undefined));
-      } else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); close(); input.select(); }
+      } else if (e.key === "Escape" && (!list.hidden || !noMatches.hidden)) { e.preventDefault(); close(); input.select(); }
     });
     drawEfforts();
-    wrap.append(input, list, noMatches, unavailable, effort);
+    wrap.append(modelLabel, input, list, noMatches, el("span", "helper-control-label", "Thinking effort"), effort, unavailable);
     return wrap;
   }
 
+  const label = (state) => labels[state] ?? state;
+
+  function renderDialog(data) {
+    const profile = data.profiles[selected];
+    const card = data.cards[selected] ?? { status: "ready" };
+    const state = label(card.status);
+    if (dialogState.textContent !== state) dialogState.textContent = state;
+
+    // Activity updates should not replace the model picker while someone is typing.
+    const profileKey = JSON.stringify([profile, data.models]);
+    if (profileKey !== renderedProfile) {
+      const focused = document.activeElement?.dataset?.helperFocus;
+      profileControls.replaceChildren(modelControl(selected, profile, data.models));
+      if (focused) profileControls.querySelector(`[data-helper-focus="${focused}"]`)?.focus({ preventScroll: true });
+      renderedProfile = profileKey;
+    }
+
+    const launchModel = data.models.find(m => m.key === card.model)?.label ?? card.model;
+    const runKey = JSON.stringify([card, launchModel]);
+    if (runKey === renderedRun) return;
+    renderedRun = runKey;
+    const title = el("h3", "", "Run details"); title.id = "helper-run-title";
+    runDetails.replaceChildren(title);
+    if (card.status === "ready") runDetails.append(el("p", "helper-launch", "No activity yet."));
+    if (launchModel) runDetails.append(el("p", "helper-launch", `Launch settings: ${launchModel} · ${card.effort}`));
+    if (card.brief) runDetails.append(el("h4", "", "Assigned brief"), el("p", "helper-text", card.brief));
+    if (card.activity?.length) {
+      const list = el("ul", "helper-activity");
+      for (const item of card.activity) list.append(el("li", "", `${item.kind}${item.path ? ` · ${item.path}` : ""}${item.query ? ` · ${item.query}` : ""}`));
+      runDetails.append(el("h4", "", "File activity"), list);
+    }
+    if (card.finding) runDetails.append(el("h4", "", "Finding"), el("p", "helper-text", card.finding));
+    if (card.error) runDetails.append(el("p", "helper-error", card.error));
+  }
+
   function render(data) {
-    const focused = document.activeElement?.dataset?.helperFocus;
     snapshotData = data;
     revision = data.revision;
     toggle.checked = data.enabled;
     requestId = data.requestId;
     stop.hidden = !data.canStop || !requestId;
-    status.textContent = data.enabled ? "Main may choose helpers for a normal request. Enabling does not start a run." : "Off. Main will not start helpers.";
-    if (chip) {
-      const active = ["scout", "verifier"].filter(id => ["starting", "working"].includes(data.cards[id]?.status));
-      chip.hidden = !active.length;
-      chip.textContent = active.length ? `Helpers working: ${active.map(id => names[id]).join(", ")}` : "";
+    feedback(status, data.enabled ? "Allowed for this chat" : "Off for this chat");
+    const active = [];
+    for (const [id, { button, state }] of Object.entries(roster)) {
+      const current = data.cards[id]?.status ?? "ready";
+      button.dataset.state = current;
+      state.textContent = label(current);
+      if (["starting", "working"].includes(current)) active.push(names[id]);
     }
-    cards.replaceChildren(...["scout", "verifier"].map(id => {
-      const card = data.cards[id] ?? { status: "ready", activity: [] };
-      // Avoid the transcript's global `article` grid/subgrid rule: helper cards are not transcript panes.
-      const article = el("div", `helper-card helper-${id}`);
-      const head = el("div", "helper-card-heading");
-      const sprite = document.createElement("span"); sprite.innerHTML = helperPet(id); // Generated only from local pixel constants.
-      const title = el("strong", "", names[id]); const state = el("span", "helper-state", labels[card.status] ?? card.status ?? "Ready");
-      const button = el("button", "secondary helper-expand", expanded.has(id) ? "Hide details" : "Details"); button.type = "button"; button.dataset.helperFocus = `${id}-expand`; button.setAttribute("aria-expanded", String(expanded.has(id)));
-      button.addEventListener("click", () => {
-        expanded.has(id) ? expanded.delete(id) : expanded.add(id);
-        if (snapshotData) render(snapshotData);
-      });
-      head.append(sprite, title, state, button); article.append(head);
-      if (expanded.has(id)) {
-        const detail = el("div", "helper-detail");
-        const profile = data.profiles[id];
-        const actualModel = data.models.find(m => m.key === (card.model ?? profile.model));
-        const launchModel = actualModel?.label ?? (card.model ?? profile.model);
-        detail.append(el("p", "helper-launch", `${launchModel} · ${card.effort ?? profile.effort}${card.status === "ready" ? " · next run" : " · launch settings"}`));
-        if (card.brief) detail.append(el("h3", "", "Assigned brief"), el("p", "helper-text", card.brief));
-        if (card.activity?.length) {
-          detail.append(el("h3", "", "File activity")); const list = el("ul", "helper-activity");
-          for (const item of card.activity) list.append(el("li", "", `${item.kind}${item.path ? ` · ${item.path}` : ""}${item.query ? ` · ${item.query}` : ""}`));
-          detail.append(list);
-        }
-        if (card.finding) detail.append(el("h3", "", "Finding"), el("p", "helper-text", card.finding));
-        if (card.error) detail.append(el("p", "helper-error", card.error));
-        detail.append(el("h3", "", "Settings for this chat"), modelControl(id, profile, data.models));
-        article.append(detail);
-      }
-      return article;
-    }));
-    if (focused) [...cards.querySelectorAll("[data-helper-focus]")].find(node => node.dataset.helperFocus === focused)?.focus({ preventScroll: true });
+    if (chip) {
+      chip.hidden = !active.length;
+      chip.textContent = active.length ? `Helpers working: ${active.join(", ")}` : "";
+    }
+    if (dialog.open) renderDialog(data);
   }
   async function loadSnapshot() {
     try {
@@ -175,7 +255,7 @@ export function mountHelpers(window, { api }) {
       if (data.revision !== revision || !snapshotData) render(data);
     } catch (error) {
       if (error.status === 404 || error.status === 410) return;
-      status.textContent = error.message || "Helper monitor is unavailable.";
+      feedback(status, error.message || "Helper monitor is unavailable.", true);
     } finally {
       refreshInFlight = undefined;
     }

@@ -9,7 +9,7 @@ const key = JSON.stringify([model.provider, model.id]);
 const source = "export const previewStatus = 'ready';";
 const branch = [];
 const message = (role, content) => branch.push({ id: `preview-${branch.length + 1}`, type: "message", message: { role, content } });
-message("assistant", "**Offline helper preview.** Turn on **Let Main use helpers**, send a plain message such as “Trace the status and look for gaps”, then expand Scout and Verifier. The simulated findings are deliberately long so you can check scrolling and the composer. Wait for both to finish, or try **Stop helpers** after one finishes.");
+message("assistant", "**Offline helper preview.** Turn on **Let Main use helpers**, send a plain message such as “Trace the status and look for gaps”, then select a Scout or Verifier card to inspect its settings and activity. The simulated findings are deliberately long so you can check that the details scroll without resizing the sidebar. Wait for both to finish, or try **Stop helpers** after one finishes.");
 
 const runner = createHelpers({
   cwd: process.cwd(),

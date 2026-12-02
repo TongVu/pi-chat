@@ -27,10 +27,17 @@ static int rootfd = -1;
 static int visits = 0;
 static int results = 0;
 static int failed = 0;
+static int denied = 0;
+static int io_failed = 0;
+static int fatal = 0;
+static int limited = 0;
 static char rootpath[MAX_PATH_BYTES];
 static char result_paths[MAX_RESULTS][MAX_PATH_BYTES];
 static struct stat root_info;
 
+static int denied_errno(int error) {
+  return error == ENOENT || error == ENOTDIR || error == ELOOP || error == EACCES || error == EPERM || error == EXDEV;
+}
 static int valid_path(const char *path) {
   if (!path || !*path || path[0] == '/' || strlen(path) >= MAX_PATH_BYTES || strchr(path, '\\')) return 0;
   const char *p = path;
@@ -147,32 +154,53 @@ static int dir_matches(int fd, const char *path, const struct stat *opened) {
 #endif
 }
 static void walk(const char *directory, int depth) {
-  if (failed || results >= MAX_RESULTS || visits >= MAX_VISITS || depth >= 48) return;
+  if (failed || fatal || io_failed) return;
+  if (results >= MAX_RESULTS || visits >= MAX_VISITS || depth >= 48) { limited = 1; return; }
   int fd = strcmp(directory, ".") == 0 ? dup(rootfd) : rooted_open(directory, O_RDONLY | O_DIRECTORY);
-  if (fd < 0) { if (strcmp(directory, ".") != 0) failed = 1; return; }
+  if (fd < 0) {
+    int error = errno;
+    if (depth == 0) { failed = 1; denied = denied_errno(error); io_failed = !denied; }
+    else if (denied_errno(error)) limited = 1;
+    else io_failed = 1;
+    return;
+  }
   struct stat opened;
-  if (fstat(fd, &opened) != 0 || !S_ISDIR(opened.st_mode) || opened.st_dev != root_info.st_dev) { close(fd); return; }
+  if (fstat(fd, &opened) != 0) { close(fd); io_failed = 1; return; }
+  if (!S_ISDIR(opened.st_mode) || opened.st_dev != root_info.st_dev) { close(fd); if (depth == 0) { failed = 1; denied = 1; } else limited = 1; return; }
   DIR *dir = fdopendir(fd);
-  if (!dir) { close(fd); return; }
+  if (!dir) { close(fd); io_failed = 1; return; }
   struct dirent *entry;
-  errno = 0;
-  while (results < MAX_RESULTS && visits < MAX_VISITS && (entry = readdir(dir))) {
+  for (;;) {
+    errno = 0;
+    entry = readdir(dir);
+    if (!entry) { if (errno != 0) io_failed = 1; break; }
+    if (results >= MAX_RESULTS || visits >= MAX_VISITS) { limited = 1; break; }
     if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
     visits++;
     char path[MAX_PATH_BYTES];
     int n = strcmp(directory, ".") == 0 ? snprintf(path, sizeof(path), "%s", entry->d_name) : snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
-    if (n < 0 || (size_t)n >= sizeof(path) || excluded(path)) continue;
+    if (n < 0) { io_failed = 1; break; }
+    if ((size_t)n >= sizeof(path)) { limited = 1; continue; }
+    if (excluded(path)) continue;
     struct stat info;
-    if (fstatat(dirfd(dir), entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0 || S_ISLNK(info.st_mode) || info.st_dev != root_info.st_dev) continue;
-    if (S_ISDIR(info.st_mode)) walk(path, depth + 1);
+    if (fstatat(dirfd(dir), entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0) {
+      int error = errno;
+      if (denied_errno(error)) { limited = 1; continue; }
+      io_failed = 1; break;
+    }
+    if (S_ISLNK(info.st_mode) || info.st_dev != root_info.st_dev) continue;
+    if (S_ISDIR(info.st_mode)) {
+      if (depth + 1 >= 48) limited = 1;
+      else walk(path, depth + 1);
+    }
     else if (S_ISREG(info.st_mode) && info.st_nlink == 1 && results < MAX_RESULTS) {
       memcpy(result_paths[results], path, (size_t)n + 1);
       results++;
     }
-    if (failed) break;
-    errno = 0;
+    if (failed || io_failed || fatal) break;
   }
-  if (errno != 0 || !dir_matches(dirfd(dir), directory, &opened)) failed = 1;
+  if (!dir_matches(dirfd(dir), directory, &opened)) fatal = 1;
+  if (results >= MAX_RESULTS || visits >= MAX_VISITS) limited = 1;
   closedir(dir);
 }
 static int parse_id(const char *text, uintmax_t *out) {
@@ -181,48 +209,62 @@ static int parse_id(const char *text, uintmax_t *out) {
 }
 int main(int argc, char **argv) {
   uintmax_t dev, ino;
-  if (argc != 6 || argv[1][0] != '/' || !parse_id(argv[2], &dev) || !parse_id(argv[3], &ino)) return 2;
+  if (argc != 7 || argv[1][0] != '/' || strcmp(argv[4], "pi-chat-helper-v1") != 0 || !parse_id(argv[2], &dev) || !parse_id(argv[3], &ino)) return 2;
   if (!containment_supported()) return 4;
   int n = snprintf(rootpath, sizeof(rootpath), "%s", argv[1]);
-  if (n < 0 || (size_t)n >= sizeof(rootpath)) return 2;
+  if (n < 0 || (size_t)n >= sizeof(rootpath)) return 6;
   rootfd = open(rootpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-  if (rootfd < 0 || fstat(rootfd, &root_info) != 0 || (uintmax_t)root_info.st_dev != dev || (uintmax_t)root_info.st_ino != ino || !root_matches()) return 2;
+  if (rootfd < 0) return 5;
+  if (fstat(rootfd, &root_info) != 0) return 6;
+  if ((uintmax_t)root_info.st_dev != dev || (uintmax_t)root_info.st_ino != ino) return 5;
+  if (!root_matches()) return 5;
 #if defined(__linux__)
   int probe = rooted_open(".", O_RDONLY | O_DIRECTORY);
   if (probe < 0 && (errno == ENOSYS || errno == EINVAL)) return 4;
   if (probe >= 0) close(probe);
 #endif
-  if (strcmp(argv[4], "list") == 0) {
-    const char *path = argv[5];
-    if (strcmp(path, ".") != 0 && (!valid_path(path) || excluded(path))) return 2;
+  if (strcmp(argv[5], "list") == 0) {
+    const char *path = argv[6];
+    if (strcmp(path, ".") != 0 && (!valid_path(path) || excluded(path))) return 7;
     walk(path, 0);
-    if (failed || !root_matches()) return 2;
-    for (int i = 0; i < results; i++) if (fwrite(result_paths[i], 1, strlen(result_paths[i]) + 1, stdout) != strlen(result_paths[i]) + 1) return 2;
-    return fflush(stdout) == 0 ? 0 : 2;
+    if (failed) return denied ? 7 : 6;
+    if (fatal || !root_matches()) return 5;
+    if (io_failed) return 6;
+    const unsigned char header[] = { 'P', 'I', 'F', 'L', 1, (unsigned char)(limited ? 'L' : 'C') };
+    if (fwrite(header, 1, sizeof(header), stdout) != sizeof(header)) return 6;
+    for (int i = 0; i < results; i++) if (fwrite(result_paths[i], 1, strlen(result_paths[i]) + 1, stdout) != strlen(result_paths[i]) + 1) return 6;
+    return fflush(stdout) == 0 ? 0 : 6;
   }
-  if (strcmp(argv[4], "read") != 0 || !valid_path(argv[5]) || excluded(argv[5])) return 2;
-  int fd = rooted_open(argv[5], O_RDONLY);
+  if (strcmp(argv[5], "read") != 0) return 2;
+  if (!valid_path(argv[6]) || excluded(argv[6])) return 7;
+  int fd = rooted_open(argv[6], O_RDONLY);
   struct stat before, after;
-  if (fd < 0 || fstat(fd, &before) != 0 || !S_ISREG(before.st_mode) || before.st_dev != root_info.st_dev || before.st_nlink != 1) return 2;
+  if (fd < 0) return denied_errno(errno) ? 7 : 6;
+  if (fstat(fd, &before) != 0) { close(fd); return 6; }
+  if (!S_ISREG(before.st_mode) || before.st_dev != root_info.st_dev || before.st_nlink != 1) { close(fd); return 7; }
   if (before.st_size < 0 || before.st_size > MAX_FILE) return 3;
   unsigned char buffer[MAX_FILE + 1]; size_t used = 0;
   while (used < sizeof(buffer)) {
     ssize_t count = read(fd, buffer + used, sizeof(buffer) - used);
     if (count < 0 && errno == EINTR) continue;
-    if (count < 0) return 2;
+    if (count < 0) { close(fd); return 6; }
     if (count == 0) break;
     used += (size_t)count;
   }
-  if (used > MAX_FILE || fstat(fd, &after) != 0 || after.st_dev != root_info.st_dev || after.st_nlink != 1 || after.st_size != (off_t)used ||
-      before.st_mtime != after.st_mtime || before.st_ctime != after.st_ctime || !root_matches()) return 2;
+  if (used > MAX_FILE) { close(fd); return 3; }
+  if (fstat(fd, &after) != 0) { close(fd); return 6; }
+  if (after.st_dev != root_info.st_dev || after.st_nlink != 1 || after.st_size != (off_t)used ||
+      before.st_mtime != after.st_mtime || before.st_ctime != after.st_ctime || !root_matches()) { close(fd); return 5; }
 #if defined(__linux__)
-  int current = rooted_open(argv[5], O_RDONLY);
+  int current = rooted_open(argv[6], O_RDONLY);
   struct stat path_info;
-  if (current < 0 || fstat(current, &path_info) != 0 || path_info.st_dev != after.st_dev || path_info.st_ino != after.st_ino) return 2;
+  if (current < 0 || fstat(current, &path_info) != 0 || path_info.st_dev != after.st_dev || path_info.st_ino != after.st_ino) return 5;
   close(current);
 #else
-  if (!descriptor_matches(fd, argv[5], &after)) return 2;
+  if (!descriptor_matches(fd, argv[6], &after)) return 5;
 #endif
   close(fd);
-  return fwrite(buffer, 1, used, stdout) == used && fflush(stdout) == 0 ? 0 : 2;
+  const unsigned char header[] = { 'P', 'I', 'F', 'R', 1 };
+  if (fwrite(header, 1, sizeof(header), stdout) != sizeof(header)) return 6;
+  return fwrite(buffer, 1, used, stdout) == used && fflush(stdout) == 0 ? 0 : 6;
 }

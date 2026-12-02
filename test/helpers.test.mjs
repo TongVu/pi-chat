@@ -13,7 +13,8 @@ import { startChatServer } from "../src/server.ts";
 
 const lunaKey = JSON.stringify(["openai", "gpt-6-luna"]);
 const models = [{ key: lunaKey, label: "Luna", efforts: ["low", "medium", "high"] }];
-const createFileTools = async () => ({ read: async (path) => ({ path, text: "uncommitted source" }), list: async () => ["src/live.ts"], search: async () => [] });
+const createFileTools = async () => ({ read: async (path) => ({ path, text: "uncommitted source" }),
+  list: async () => ({ paths: ["src/live.ts"], complete: true }), search: async () => ({ matches: [], complete: true, scanned: 1 }) });
 const fakeWorker = (run = async () => "finding") => ({ model: { provider: "openai", id: "gpt-6-luna" }, thinkingLevel: "high", run, dispose() {} });
 const resolveModel = async (key, effort) => {
   if (key !== models[0].key || !models[0].efforts.includes(effort)) throw new Error("unavailable");
@@ -173,7 +174,7 @@ test("helper path validation rejects absolute, traversal, Git, credential and li
     await writeFile(join(outside, "secret.txt"), "outside");
     await symlink(join(outside, "secret.txt"), join(root, "src", "escape.txt"));
     const reader = async (cwd, _identity, action, path) => {
-      if (action === "list") return Buffer.from("src/live.ts\0", "utf8");
+      if (action === "list") return Buffer.concat([Buffer.from([0x50, 0x49, 0x46, 0x4c, 1, 67]), Buffer.from("src/live.ts\0", "utf8")]);
       if (path.includes("escape") || path.includes(".env") || path.includes(".git")) throw new Error("rooted reader rejected path");
       return readFile(new URL(path, `file://${root}/`));
     };
@@ -184,56 +185,108 @@ test("helper path validation rejects absolute, traversal, Git, credential and li
     await assert.rejects(tools.read(".env"));
     await assert.rejects(tools.read(".git/config"));
     await assert.rejects(tools.read("src/escape.txt"));
-    assert.deepEqual((await tools.search("uncommitted", "src")).map((item) => item.path), ["src/live.ts"]);
+    assert.deepEqual((await tools.search("uncommitted", "src")).matches.map((item) => item.path), ["src/live.ts"]);
   } finally { await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
 });
 
-test("the built rooted reader enforces root/private/link policy directly or is explicitly unavailable", async () => {
+test("the built rooted reader enforces root/private/link policy directly or is explicitly unavailable", async (t) => {
+  if (!["darwin", "linux"].includes(process.platform)) return t.skip(`${process.platform}: no supported native reader`);
   const root = await mkdtemp(join(tmpdir(), "pi-chat-native-reader-"));
   const outside = await mkdtemp(join(tmpdir(), "pi-chat-native-outside-"));
   try {
     await mkdir(join(root, "src"));
     await mkdir(join(root, ".git"));
+    await mkdir(join(root, "many"));
+    await mkdir(join(root, "visits"));
     await writeFile(join(root, "src/live.ts"), "uncommitted-native-reader-evidence");
+    const collisionBytes = Buffer.concat([Buffer.from([0x50, 0x49, 0x46, 0x52, 1]), Buffer.from("looks-like-frame")]);
+    await writeFile(join(root, "src/collision.ts"), collisionBytes);
+    for (let index = 0; index < 45; index++) await writeFile(join(root, "many", `file-${index}.ts`), "x");
+    for (let index = 0; index < 3001; index++) await writeFile(join(root, "visits", `.env-${index}`), "private");
+    let deepPath = join(root, "deep"); await mkdir(deepPath);
+    for (let index = 0; index < 48; index++) { deepPath = join(deepPath, `d${index}`); await mkdir(deepPath); }
+    await writeFile(join(deepPath, "too-deep.ts"), "not enumerated");
     await writeFile(join(root, ".env"), "private secret");
     await writeFile(join(outside, "outside.ts"), "outside");
     await symlink(join(outside, "outside.ts"), join(root, "src/escape.ts"));
     const canonical = await import("node:fs/promises").then(({ realpath }) => realpath(root));
     const identity = await import("node:fs/promises").then(({ stat }) => stat(canonical, { bigint: true }));
     const binary = fileURLToPath(new URL(`../src/native/helper-files-reader-${process.platform}`, import.meta.url));
-    const run = (action, path) => new Promise((resolve, reject) => execFile(binary, [canonical, String(identity.dev), String(identity.ino), action, path],
+    const run = (action, path) => new Promise((resolve, reject) => execFile(binary, [canonical, String(identity.dev), String(identity.ino), "pi-chat-helper-v1", action, path],
       { cwd: "/", env: {}, encoding: "buffer", maxBuffer: 200_000, timeout: 5000 }, (error, stdout) => error ? reject(error) : resolve(Buffer.from(stdout))));
-    try {
-      assert.match((await run("read", "src/live.ts")).toString("utf8"), /uncommitted-native-reader-evidence/);
-      await assert.rejects(run("read", "src/escape.ts"));
-      await assert.rejects(run("read", ".env"));
-      await assert.rejects(run("read", ".git/config"));
-      await assert.rejects(run("read", "../outside.ts"));
-      await assert.rejects(run("read", join(outside, "outside.ts")));
-      const listed = (await run("list", ".")).toString("utf8").split("\0");
-      assert.ok(listed.includes("src/live.ts"));
-      assert.ok(!listed.includes(".env"));
-      assert.ok(!listed.some((path) => path.startsWith(".git/")));
-      assert.ok(!listed.includes("src/escape.ts"));
-    } catch (error) {
-      if (error?.code === "ENOENT") return; // Explicit setup prerequisite; never fall back to Node path reads.
+    let nativeRead;
+    try { nativeRead = await run("read", "src/live.ts"); }
+    catch (error) {
+      if (error?.code === "ENOENT") return t.skip(`${process.platform}: reader not built; run npm run build:helper-reader`);
+      if (error?.code === 4) return t.skip(`${process.platform}: required kernel containment unavailable`);
       throw error;
     }
+    assert.deepEqual([...nativeRead.subarray(0, 5)], [0x50, 0x49, 0x46, 0x52, 1]);
+    assert.match(nativeRead.subarray(5).toString("utf8"), /uncommitted-native-reader-evidence/);
+    const collision = await run("read", "src/collision.ts");
+    assert.deepEqual(collision.subarray(5), collisionBytes, "file data beginning with the frame marker stays payload after versioned invocation");
+    await assert.rejects(new Promise((resolve, reject) => execFile(binary, [canonical, String(identity.dev), String(identity.ino), "read", "src/collision.ts"],
+      { cwd: "/", env: {}, encoding: "buffer", maxBuffer: 200_000, timeout: 5000 }, (error, stdout) => error ? reject(error) : resolve(stdout))),
+      error => error.code === 2 || error.status === 2, "legacy unversioned invocation is rejected with incompatible-protocol status");
+    await assert.rejects(run("read", "src/escape.ts"), error => error.code === 7 || error.status === 7);
+    await assert.rejects(run("read", ".env"), error => error.code === 7 || error.status === 7);
+    await assert.rejects(run("read", ".git/config"));
+    await assert.rejects(run("read", "../outside.ts"));
+    await assert.rejects(run("read", join(outside, "outside.ts")));
+    const listing = await run("list", ".");
+    assert.deepEqual([...listing.subarray(0, 5)], [0x50, 0x49, 0x46, 0x4c, 1]);
+    assert.ok(listing[5] === 67 || listing[5] === 76);
+    const listed = listing.subarray(6).toString("utf8").split("\0");
+    assert.ok(!listed.includes(".env"));
+    assert.ok(!listed.some((path) => path.startsWith(".git/")));
+    assert.ok(!listed.includes("src/escape.ts"));
+    const sourceListing = await run("list", "src");
+    assert.equal(sourceListing[5], 67, "small eligible scope is explicitly complete");
+    assert.ok(sourceListing.subarray(6).toString("utf8").split("\0").includes("src/live.ts"));
+    const platformTools = await createHelperFileTools(root, { discoveryTimeoutMs: 4000.75 });
+    assert.equal((await platformTools.read("src/collision.ts")).text, collisionBytes.toString("utf8"), "the versioned backend framing does not mistake a legacy payload prefix for protocol");
+    const publicList = await platformTools.list("src");
+    assert.equal(publicList.complete, true); assert.ok(publicList.paths.includes("src/live.ts"));
+    const publicSearch = await platformTools.search("uncommitted-native-reader-evidence", "src");
+    assert.equal(publicSearch.complete, true);
+    assert.deepEqual(publicSearch.matches.map(({ path }) => path), ["src/live.ts"]);
+    await assert.rejects(platformTools.read("src/escape.ts"), /denied/);
+    for (let i = 0; i < 70; i++) await assert.rejects(platformTools.read("src/escape.ts"), /previously denied/);
+    assert.match((await platformTools.read("src/live.ts")).text, /uncommitted-native-reader-evidence/, "cached denial does not block a valid rooted read");
+    const many = await run("list", "many");
+    assert.equal(many[5], 76, "eligible paths beyond result limit are explicitly partial");
+    assert.equal(many.subarray(6).toString("utf8").split("\0").filter(Boolean).length, 40);
+    const visited = await run("list", "visits");
+    assert.equal(visited[5], 76, "visit-limited traversal is explicitly partial even with no returned paths");
+    assert.equal(visited.subarray(6).length, 0);
+    const deep = await run("list", "deep");
+    assert.equal(deep[5], 76, "paths below the depth limit are explicitly partial");
+    t.diagnostic(`${process.platform}: native read, path rejection, framing, and enumeration limits exercised`);
   } finally { await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
 });
 
-test("the platform reader either proves rooted live access or fails closed with setup guidance", async () => {
+test("the platform reader either proves rooted live access or fails closed with setup guidance", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-chat-rooted-reader-"));
   try {
+    if (!["darwin", "linux"].includes(process.platform)) {
+      await assert.rejects(createHelperFileTools(root), /supported only on macOS and Linux/);
+      t.diagnostic(`${process.platform}: unsupported-platform branch; no native containment exercised`);
+      return;
+    }
     await mkdir(join(root, "src"));
     await writeFile(join(root, "src/live.ts"), "uncommitted-reader-evidence");
     const tools = await createHelperFileTools(root);
-    try {
-      assert.match((await tools.read("src/live.ts")).text, /uncommitted-reader-evidence/);
-      assert.ok((await tools.list("src")).includes("src/live.ts"));
-    } catch (error) {
-      assert.match(error.message, /secure helper reader is not installed|kernel-enforced rooted file access|supported only on macOS and Linux/);
+    let source;
+    try { source = await tools.read("src/live.ts"); }
+    catch (error) {
+      assert.equal(error.code, "HELPER_SETUP");
+      assert.match(error.message, /reader is missing.*npm run build:helper-reader|kernel-enforced rooted file access/);
+      t.diagnostic(`${process.platform}: setup-only branch; no native containment exercised`);
+      return;
     }
+    assert.equal(source.text, "uncommitted-reader-evidence");
+    assert.ok((await tools.list("src")).paths.includes("src/live.ts"));
+    t.diagnostic(`${process.platform}: native read and list exercised`);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -323,6 +376,103 @@ test("worker reports only SDK-recorded usage and uses an explicit empty resource
   const combined = aggregateHelperUsage([usage, usage]);
   assert.equal(combined.input, 6);
   assert.equal(combined.cost.total, 0.06);
+});
+
+test("helper worker callbacks serialize discovery coverage and controller reports completion, not verification", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-chat-worker-coverage-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const calls = [], sdkResults = {};
+  let options;
+  const report = "Found one literal hit in wide/hit.ts; search coverage was limited.";
+  const reader = async (_root, _identity, action, path) => {
+    calls.push([action, path]);
+    if (action === "list" && path === "linked-scope") throw Object.assign(new Error("Trusted rooted reader denied this path or requested scope."), { code: "HELPER_DENIED" });
+    if (action === "list" && path === "slow-scope") throw Object.assign(new Error("Trusted reader timed out."), { code: "HELPER_TIMEOUT" });
+    if (action === "list") return Buffer.concat([Buffer.from([0x50, 0x49, 0x46, 0x4c, 1, path === "small" ? 67 : 76]), Buffer.from(path === "small" ? "small/needle-name.ts\0" : "wide/hit.ts\0")]);
+    return Buffer.from(path === "wide/hit.ts" ? "first line\nneedle.*" : "ordinary");
+  };
+  const controller = createHelpers({ cwd: root, models: () => models, resolveModel,
+    createFileTools: (cwd, opts) => createHelperFileTools(cwd, { ...opts, reader }),
+    openWorker: ({ cwd, model, thinkingLevel, tools }) => createHelperWorker({ cwd, agentDir: root, model: model.model, thinkingLevel, tools, sdk: {
+      SettingsManager: { inMemory: () => ({}) }, createExtensionRuntime: () => ({}),
+      SessionManager: { inMemory: () => ({ getBranch: () => [{ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: report }] } }] }) },
+      createAgentSession: async (registered) => {
+        options = registered;
+        const invoke = async (name, args) => {
+          const payload = await options.customTools.find((tool) => tool.name === name).execute("fixture", args);
+          return JSON.parse(payload.content.find((block) => block.type === "text").text);
+        };
+        return { session: { model: registered.model, thinkingLevel: registered.thinkingLevel, dispose() {},
+          async prompt() {
+            sdkResults.empty = await invoke("helper_search", { query: "needle", path: "small" });
+            sdkResults.partial = await invoke("helper_search", { query: "needle.*", path: "wide" });
+            sdkResults.list = await invoke("helper_list", { path: "wide" });
+            sdkResults.error = await invoke("helper_search", { query: "needle", path: "../sibling" });
+            sdkResults.denied = await invoke("helper_search", { query: "needle", path: "linked-scope" });
+            sdkResults.deadline = await invoke("helper_search", { query: "needle", path: "slow-scope" });
+            sdkResults.source = await invoke("helper_read", { path: "wide/hit.ts" });
+          } } };
+      },
+    } }),
+  });
+  controller.setEnabled(true);
+  controller.arm("coverage", 0);
+  const result = await controller.dispatch([{ id: "verifier", brief: "Find literal text" }], { requestId: "coverage", branch: 0 });
+  assert.deepEqual(options.tools, ["helper_read", "helper_list", "helper_search"]);
+  assert.deepEqual(options.customTools.map(({ name }) => name), options.tools);
+  assert.match(options.customTools.find(({ name }) => name === "helper_search").description, /literal text \(not regex and not filenames\)/);
+  assert.match(options.customTools.find(({ name }) => name === "helper_list").description, /Discover project paths/);
+  assert.match(options.resourceLoader.getSystemPrompt(), /relative project subtree.*directly read known files/);
+  assert.deepEqual(sdkResults.empty, { matches: [], complete: true, scanned: 1 });
+  const { guidance, ...partial } = sdkResults.partial;
+  assert.deepEqual(partial, {
+    matches: [{ path: "wide/hit.ts", line: 2, text: "needle.*" }], complete: false,
+    reason: "enumeration-limit", scanned: 1, enumerationLimited: true,
+  });
+  assert.match(guidance, /read a known file directly/);
+  assert.deepEqual(sdkResults.list.paths, ["wide/hit.ts"]);
+  assert.equal(sdkResults.list.complete, false);
+  assert.equal(sdkResults.list.reason, "enumeration-limit");
+  assert.deepEqual(Object.keys(sdkResults.error), ["error"]);
+  assert.match(sdkResults.error.error, /relative project subtree/);
+  assert.deepEqual(Object.keys(sdkResults.denied), ["error"]);
+  assert.match(sdkResults.denied.error, /scope is inaccessible.*reader denied/);
+  const { guidance: deadlineGuidance, ...deadline } = sdkResults.deadline;
+  assert.deepEqual(deadline, { matches: [], complete: false, reason: "deadline", scanned: 0 });
+  assert.match(deadlineGuidance, /read a known file directly/);
+  assert.deepEqual(sdkResults.source, { path: "wide/hit.ts", text: "first line\nneedle.*" });
+  assert.deepEqual(calls, [["list", "small"], ["read", "small/needle-name.ts"], ["list", "wide"], ["read", "wide/hit.ts"],
+    ["list", "wide"], ["list", "linked-scope"], ["list", "slow-scope"], ["read", "wide/hit.ts"]]);
+  assert.deepEqual(result, [{ id: "verifier", status: "done", report }]);
+  const card = controller.snapshot().cards.verifier;
+  assert.equal(card.finding, report);
+  assert.deepEqual(card.activity.map(({ coverage }) => coverage), ["complete", "limited", "limited", "error", "error", "limited", undefined]);
+});
+
+test("stopped discovery does not publish late coverage or a report", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-chat-worker-late-coverage-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const entered = deferred(), pending = deferred(), drained = deferred();
+  const controller = createHelpers({ cwd: root, models: () => models, resolveModel,
+    createFileTools: async () => ({ search: () => { entered.resolve(); return pending.promise; } }),
+    openWorker: async ({ tools }) => fakeWorker(async () => {
+      await tools.search("needle", "src");
+      drained.resolve();
+      return "late report";
+    }),
+  });
+  controller.setEnabled(true);
+  controller.arm("coverage-stop", 0);
+  const result = controller.dispatch([{ id: "scout", brief: "Search source" }], { requestId: "coverage-stop", branch: 0 });
+  await entered.promise;
+  assert.equal(controller.stop("coverage-stop"), true);
+  assert.deepEqual(await result, [{ id: "scout", status: "stopped" }]);
+  const stopped = controller.snapshot();
+  assert.deepEqual(stopped.cards.scout.activity, [{ kind: "search", query: "needle", path: "src" }]);
+  pending.resolve({ complete: false, matches: [], scanned: 1 });
+  await drained.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(controller.snapshot(), stopped);
 });
 
 test("worker rejects provider failures and all non-final, truncated, or empty assistant outputs", async () => {

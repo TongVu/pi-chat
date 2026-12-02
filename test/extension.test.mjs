@@ -673,10 +673,26 @@ test(${JSON.stringify(chosenTest.name)}, () => {
   assert.equal((await request(verifyUrl, evidenceBody(fresh))).status, 400, "browser cannot attest arbitrary evidence");
   f.ctx.isProjectTrusted = () => true;
   f.ctx.hasUI = true;
-  f.ctx.ui.confirm = async (_title, description) => {
-    for (const expected of [candidateWorkspace, fresh.verification.binding.candidateId, markdownCheck.expected, process.execPath,
-      await realpath(testPath), "--test-name-pattern=^", chosenTest.name, "not a sandbox"]) assert.ok(description.includes(expected), expected);
-    return true;
+  f.ctx.ui.custom = async (factory, options) => {
+    assert.equal(options.blocked.kind, "permission");
+    let approved;
+    const component = factory({ terminal: { rows: 59 }, requestRender() {} }, { fg: (_color, text) => text },
+      { matches: (input, key) => input === key }, (value) => { approved = value; });
+    try {
+      const description = [];
+      let last;
+      while (true) {
+        const screen = component.render(110);
+        if (screen.at(-2) === last) break;
+        last = screen.at(-2);
+        description.push(screen.slice(1, -2).join(""));
+        component.handleInput("tui.select.pageDown");
+      }
+      for (const expected of [candidateWorkspace, fresh.verification.binding.candidateId, markdownCheck.expected, process.execPath,
+        await realpath(testPath), "--test-name-pattern=^", chosenTest.name, "not a sandbox"]) assert.ok(description.join("").includes(expected), expected);
+      component.handleInput("a");
+      return approved;
+    } finally { component.dispose(); }
   };
   await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /distinct required check/);
   assert.match((await coordinate(verify)).content[0].text, /verified/);
@@ -693,7 +709,7 @@ test(${JSON.stringify(chosenTest.name)}, () => {
   const roundTwoHandoff = await waitFor(6);
   const roundTwo = await currentVerification();
   f.handlers.get("message_end")({ message: { ...roundTwoHandoff.message, role: "custom" } }, f.ctx);
-  f.ctx.ui.confirm = async () => { await writeFile(testPath, `${testSource}\n// changed while awaiting approval\n`); return true; };
+  f.ctx.ui.custom = async () => { await writeFile(testPath, `${testSource}\n// changed while awaiting approval\n`); return true; };
   await assert.rejects(() => coordinate(verificationRequest(roundTwo.verification.binding, { tests: [chosenTest] })), /candidate changed/);
   assert.equal(team.snapshot().verification.status, "changed");
   assert.equal(team.snapshot().result, undefined);

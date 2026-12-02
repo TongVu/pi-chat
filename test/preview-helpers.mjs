@@ -9,7 +9,7 @@ const key = JSON.stringify([model.provider, model.id]);
 const source = "export const previewStatus = 'ready';";
 const branch = [];
 const message = (role, content) => branch.push({ id: `preview-${branch.length + 1}`, type: "message", message: { role, content } });
-message("assistant", "**Offline helper preview.** Turn on **Let Main use helpers**, send a plain message such as “Trace the status and look for gaps”, then select a Scout or Verifier card to inspect its settings and activity. The simulated findings are deliberately long so you can check that the details scroll without resizing the sidebar. Wait for both to finish, or try **Stop helpers** after one finishes.");
+message("assistant", "**Offline helper preview.** Turn on **Let Main use helpers**, send a plain message such as “Trace the status and look for gaps”, then select Verifier to see **Limited coverage** from a simulated literal-content search. The simulated findings are deliberately long so you can check that the details scroll without resizing the sidebar. Wait for both to finish, or try **Stop helpers** after one finishes.");
 
 const runner = createHelpers({
   cwd: process.cwd(),
@@ -17,19 +17,19 @@ const runner = createHelpers({
   resolveModel: (choice, effort) => choice === key ? { model, effort } : undefined,
   createFileTools: async () => ({
     read: async () => ({ path: "preview/status.js", text: source }),
-    list: async () => ["preview/status.js"],
-    search: async () => [{ path: "preview/status.js", line: 1, text: source }],
+    list: async () => ({ paths: ["preview/status.js"], complete: true }),
+    search: async () => ({ matches: [{ path: "preview/status.js", line: 1, text: source }], complete: false,
+      reason: "enumeration-limit", scanned: 1, enumerationLimited: true, guidance: "Narrow to a relative project subtree or read a known file directly." }),
   }),
   openWorker: async ({ model: selection, thinkingLevel, tools }) => ({
     model: selection.model, thinkingLevel,
     async run(brief, { signal }) {
       const scout = brief.startsWith("Trace");
       await delay(400, undefined, { signal });
-      if (scout) await tools.read("preview/status.js");
-      else await tools.search("previewStatus", "preview");
+      const evidence = scout ? await tools.read("preview/status.js") : await tools.search("previewStatus", "preview");
       await delay(scout ? 1_600 : 11_600, undefined, { signal });
-      const line = scout ? `The exported fixture value is visible in preview/status.js: ${source}`
-        : "Reading the fixture only establishes its source value. It does not prove that a caller uses it or that tests passed.";
+      const line = scout ? `The exported fixture value is visible in ${evidence.path}: ${evidence.text}`
+        : `The ${evidence.complete ? "complete" : "limited"} fixture search found ${evidence.matches[0].path}:${evidence.matches[0].line}. This does not prove that a caller uses it or that tests passed.`;
       return { report: Array.from({ length: 28 }, (_, i) => `${i + 1}. ${line}`).join("\n\n") };
     },
   }),

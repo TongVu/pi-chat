@@ -20,6 +20,7 @@ import { assistTeamStaleEdit, createAgentTeam, createTeamWorker, prepareTeamWork
 import { teamHandoffType } from "./chat-transcript.ts";
 import { createTeamDelegation, productOwnerDirective } from "./team-delegation.ts";
 import { executeTeamTest, prepareTeamTest, type TeamTestSelection } from "./team-checks.ts";
+import { requestTeamApproval } from "./team-approval.ts";
 import { aggregateHelperUsage, createHelpers } from "./helpers.ts";
 import { createHelperWorker } from "./helper-worker.ts";
 import { createHelperFileTools } from "./helper-files.ts";
@@ -262,9 +263,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
           }
           await team.validateVerificationCandidate(binding, currentTurn);
           const approved = available.length > 0 && ctx.isProjectTrusted?.() === true && ctx.hasUI &&
-            await ctx.ui.confirm("Run Teams verification tests?",
-              `Workspace: ${JSON.stringify(blocker.workspace.cwd)}\nCandidate: ${binding.candidateId}\n\n${available.map(({ check, executable, args }) =>
-                `${check.id}\nObserve: ${JSON.stringify(check.observe)}\nExpected: ${JSON.stringify(check.expected)}\nExecutable: ${JSON.stringify(executable)}\nArguments: ${JSON.stringify(args)}`).join("\n\n")}\n\nThese checks load candidate code as your local user; this is not a sandbox. Approve only if you reviewed the exact candidate and each named test directly checks the listed expectation.`, { timeout: 60_000 });
+            await requestTeamApproval(ctx.ui, blocker.workspace.cwd, binding.candidateId, available, signal);
           const results = [];
           for (const [index, check] of checks.entries()) {
             await team.validateVerificationCandidate(binding, currentTurn);

@@ -139,10 +139,10 @@ test("concurrent helper revision refreshes coalesce and fetch the newest revisio
   assert.equal(cardFor(window.document, "Scout").querySelector(".helper-state").textContent, "Working");
 });
 
-test("helper cards render job state, activity and findings as text; stop is exposed", async (t) => {
+test("helper cards render coverage independently of worker reports; stop is exposed", async (t) => {
   const window = setup(t), { document } = window;
   const state = snapshot(); state.revision++; state.canStop = true; state.requestId = "turn-123";
-  state.cards.scout = { id: "scout", status: "done", model: JSON.stringify(["openai", "gpt-6-luna"]), effort: "high", brief: "Inspect <source>", activity: [{ kind: "read", path: "src/a.ts" }], finding: "<b>not markup</b>" };
+  state.cards.scout = { id: "scout", status: "working", model: JSON.stringify(["openai", "gpt-6-luna"]), effort: "high", brief: "Inspect <source>", activity: [{ kind: "search", path: "src", query: "needle" }] };
   const calls = [];
   const ui = mountHelpers(window, { api: async (_path, body) => { if (body) calls.push(body); return structuredClone(state); } });
   await ui.refresh(true);
@@ -154,8 +154,22 @@ test("helper cards render job state, activity and findings as text; stop is expo
   const dialog = document.getElementById("helper-dialog");
   const details = document.getElementById("helper-run-details");
   assert.ok(dialog.querySelector('[aria-label="Scout model"]'), "settings remain available after a finished run");
+  assert.match(details.textContent, /Search literal content · src · needle/);
+  assert.doesNotMatch(details.textContent, /Complete|Limited coverage|Worker report/);
+  state.cards.scout.activity[0].coverage = "limited";
+  state.cards.scout.activity.push({ kind: "list", path: "src/small", coverage: "complete" }, { kind: "search", path: "../sibling", query: "needle", coverage: "error" }, { kind: "read", path: "src/a.ts" });
+  await ui.refresh(++state.revision);
+  assert.match(scout.textContent, /Working/);
+  assert.deepEqual([...details.querySelectorAll(".helper-activity li")].map(node => node.textContent), [
+    "Search literal content · src · needle · Limited coverage", "List paths · src/small · Complete for this scope",
+    "Search literal content · ../sibling · needle · Request failed", "Read · src/a.ts",
+  ]);
+  assert.match(details.textContent, /relative project subtree or read a known file directly/);
+  Object.assign(state.cards.scout, { status: "done", finding: "<b>not markup</b>" });
+  await ui.refresh(++state.revision);
   assert.match(scout.textContent, /Finished/);
-  assert.match(details.textContent, /src\/a\.ts/);
+  assert.match(details.textContent, /Limited coverage/);
+  assert.match(details.textContent, /Worker report \(not independently verified\)/);
   assert.match(details.textContent, /Launch settings: Luna \(openai\) · high/);
   assert.deepEqual([...details.querySelectorAll(".helper-text")].map(node => node.textContent), ["Inspect <source>", "<b>not markup</b>"]);
   assert.equal(details.querySelector(".helper-text b"), null, "worker finding is rendered as text");

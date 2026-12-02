@@ -2,6 +2,8 @@ import { helperPet } from "./team-pets.js";
 
 const names = { scout: "Scout", verifier: "Verifier" };
 const labels = { ready: "Ready", starting: "Starting", working: "Working", done: "Finished", stopped: "Stopped", cancelled: "Cancelled", error: "Error" };
+const fileActions = { read: "Read", list: "List paths", search: "Search literal content" };
+const coverageLabels = { complete: "Complete for this scope", limited: "Limited coverage", error: "Request failed" };
 
 export function mountHelpers(window, { api }) {
   const { document } = window;
@@ -220,10 +222,16 @@ export function mountHelpers(window, { api }) {
     if (card.brief) runDetails.append(el("h4", "", "Assigned brief"), el("p", "helper-text", card.brief));
     if (card.activity?.length) {
       const list = el("ul", "helper-activity");
-      for (const item of card.activity) list.append(el("li", "", `${item.kind}${item.path ? ` · ${item.path}` : ""}${item.query ? ` · ${item.query}` : ""}`));
+      for (const item of card.activity) {
+        const parts = [fileActions[item.kind] ?? item.kind, item.path, item.query, coverageLabels[item.coverage]];
+        list.append(el("li", "", parts.filter(Boolean).join(" · ")));
+      }
       runDetails.append(el("h4", "", "File activity"), list);
+      if (card.activity.some(({ coverage }) => coverage === "limited" || coverage === "error")) {
+        runDetails.append(el("p", "helper-launch", "Limited or failed discovery cannot rule out matches. Narrow to a relative project subtree or read a known file directly."));
+      }
     }
-    if (card.finding) runDetails.append(el("h4", "", "Finding"), el("p", "helper-text", card.finding));
+    if (card.finding) runDetails.append(el("h4", "", "Worker report (not independently verified)"), el("p", "helper-text", card.finding));
     if (card.error) runDetails.append(el("p", "helper-error", card.error));
   }
 

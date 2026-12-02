@@ -715,7 +715,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   const $ = (id) => window.document.getElementById(id);
   await until(() => !$("team-view-toggle").hidden && !$("helpers-monitor").hidden, "Teams and helper controls not ready");
   const helperToggle = $("helpers-enabled");
-  assert.equal($("conversation-controls").contains($("helpers-monitor")), true);
+  assert.equal($("chat-tools").contains($("helpers-monitor")), true, "helpers live in the left tools column");
   assert.equal($("helpers-cards").contains(helperToggle), false, "permission remains outside the scrollable pet list");
   assert.equal($("helpers-cards").contains($("helpers-stop")), false, "Stop remains outside the scrollable pet list");
   assert.equal(helperToggle.checked, false, "helper permission starts off");

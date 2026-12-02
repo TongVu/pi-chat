@@ -169,7 +169,7 @@ textarea { width: 100%; resize: vertical; background: var(--bg); color: var(--te
 .chat-heading { display: none; }
 .chat-page .chat-heading { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: center; gap: 2px; }
 .chat-page main > .chat-heading { grid-area: 1 / transcript / auto / -1; padding-inline: 6px; }
-.chat-page #conversation-controls:not([hidden]) { grid-row: 2; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; max-height: min(38dvh, 320px); overflow: hidden; }
+.chat-page #conversation-controls:not([hidden]) { grid-row: 2; display: grid; grid-template-rows: auto auto; min-height: 0; max-height: min(38dvh, 320px); overflow: hidden; }
 .chat-page #conversation-controls[hidden] { display: none; }
 .chat-page #conversation-controls > .chat-heading { padding: 4px 16px 6px; }
 .chat-heading > [hidden] { display: none; }
@@ -223,7 +223,9 @@ textarea { width: 100%; resize: vertical; background: var(--bg); color: var(--te
 #response .user-turn > div > :last-child { margin-bottom: 0; }
 .chat-page #chat-tools { display: grid; grid-area: 1 / tools / -1 / rail; grid-template-rows: minmax(0, 1fr); min-height: 0; padding-top: calc((var(--chat-toolbar-height) - var(--chat-note-button-size)) / 2); overflow: hidden; }
 .chat-page #chat-tools[hidden], .chat-page main.chat-tools-collapsed #chat-tools { display: none; }
-.chat-page #chat-tools-content { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 14px; min-height: 0; overflow: hidden; }
+.chat-page #chat-tools-content { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(160px, 1fr); gap: 0; min-height: 0; overflow: auto; }
+.chat-page #chat-note { grid-row: 2; margin-bottom: 14px; }
+.chat-page #annotations-panel { grid-row: 3; }
 .chat-page #annotations-panel { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-height: 0; overflow: hidden; }
 .chat-page #annotations { min-height: 0; overflow: auto; scrollbar-width: thin; }
 .chat-panel-resize { display: none; }

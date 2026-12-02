@@ -94,14 +94,7 @@
       <div class="label" id="conversation-label">ASSISTANT RESPONSE <span>· Rendered Markdown</span></div>
       <div id="response" tabindex="0"></div>
       <div id="conversation-controls" hidden>
-        <section id="helpers-monitor" aria-labelledby="helpers-title" hidden>
-          <div class="helpers-heading"><div><p class="helpers-eyebrow">READ-ONLY HELPERS</p><h2 id="helpers-title">Your helpers</h2></div>
-            <label class="helpers-permission"><input id="helpers-enabled" type="checkbox"> Let Main use helpers</label>
-            <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
-          </div>
-          <p id="helpers-status" role="status"></p>
-          <div id="helpers-cards" class="helpers-cards" tabindex="0" aria-label="Helper cards; scroll to inspect details"></div>
-        </section>
+        <p id="helpers-chip" class="helpers-chip" role="status" hidden></p>
       </div>
       <div id="reply-selection-actions" role="group" aria-label="Selected reply text" hidden>
         <button id="annotate-selection" type="button" aria-haspopup="dialog" aria-keyshortcuts="Enter">Add annotation <kbd aria-hidden="true">Enter</kbd></button>
@@ -294,6 +287,20 @@
     <aside id="chat-tools" aria-label="Chat tools">
       <div id="chat-tools-resize" class="chat-panel-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Notes and annotations width" aria-controls="chat-tools"></div>
       <div id="chat-tools-content">
+        <section id="helpers-monitor" aria-labelledby="helpers-title" hidden>
+          <div class="helpers-heading">
+            <h2 id="helpers-title">Sub-agents</h2>
+            <label class="helpers-permission"><input id="helpers-enabled" type="checkbox"> Let Main use helpers</label>
+            <button id="helpers-fold" type="button" class="secondary composer-icon" aria-controls="helpers-body" aria-expanded="true" aria-label="Fold sub-agents" title="Fold sub-agents">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+          </div>
+          <div id="helpers-body">
+            <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
+            <p id="helpers-status" role="status"></p>
+            <div id="helpers-cards" class="helpers-cards" tabindex="0" aria-label="Helper cards; scroll to inspect details"></div>
+          </div>
+        </section>
         <section id="chat-note" aria-labelledby="chat-note-title" hidden>
           <div class="chat-note-heading">
             <h2 id="chat-note-title">Markdown note</h2>

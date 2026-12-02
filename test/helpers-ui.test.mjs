@@ -94,7 +94,7 @@ test("production transcript article rule remains scoped to transcript panes", as
   assert.match(css, /#conversation-controls:not\(\[hidden\]\)\s*\{[^}]*grid-row:\s*2/s);
   assert.match(css, /#response\s*\{\s*grid-row:\s*1/s);
   assert.match(css, /#chat-form\s*\{\s*grid-row:\s*3/s);
-  assert.match(helperCss, /#helpers-cards\s*\{[^}]*max-height:\s*100%[^}]*overflow:\s*auto/s, "the independently focusable pet list is bounded and scrollable");
+  assert.match(helperCss, /#helpers-cards\s*\{[^}]*max-height:\s*min\([^}]*overflow:\s*auto/s, "the independently focusable pet list is bounded and scrollable");
   assert.match(helperCss, /\.helpers-cards\s*\{[^}]*grid-template-columns:\s*repeat\(2/s, "desktop cards use a two-column layout");
   assert.match(helperCss, /@media\s*\(max-width:\s*760px\)\s*\{\s*\.helpers-cards\s*\{\s*grid-template-columns:\s*1fr/s, "narrow cards stack");
   const dom = new JSDOM(html);

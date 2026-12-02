@@ -10,6 +10,9 @@ export function mountHelpers(window, { api }) {
   const stop = document.getElementById("helpers-stop");
   const status = document.getElementById("helpers-status");
   const cards = document.getElementById("helpers-cards");
+  const chip = document.getElementById("helpers-chip");
+  const fold = document.getElementById("helpers-fold");
+  const body = document.getElementById("helpers-body");
   const expanded = new Set();
   let revision = -1;
   let snapshotData;
@@ -34,6 +37,14 @@ export function mountHelpers(window, { api }) {
     } catch (error) { status.textContent = error.message || "Could not update helper settings."; }
     finally { busy = false; }
   }
+  fold?.addEventListener("click", () => {
+    const open = fold.getAttribute("aria-expanded") !== "true";
+    fold.setAttribute("aria-expanded", String(open));
+    fold.setAttribute("aria-label", open ? "Fold sub-agents" : "Unfold sub-agents");
+    fold.title = fold.getAttribute("aria-label");
+    root.classList.toggle("helpers-folded", !open);
+    if (body) body.hidden = !open;
+  });
   toggle.addEventListener("change", () => void action({ action: "toggle", enabled: toggle.checked }));
   stop.addEventListener("click", () => {
     if (requestId) void action({ action: "stop", requestId });
@@ -117,6 +128,11 @@ export function mountHelpers(window, { api }) {
     requestId = data.requestId;
     stop.hidden = !data.canStop || !requestId;
     status.textContent = data.enabled ? "Main may choose helpers for a normal request. Enabling does not start a run." : "Off. Main will not start helpers.";
+    if (chip) {
+      const active = ["scout", "verifier"].filter(id => ["starting", "working"].includes(data.cards[id]?.status));
+      chip.hidden = !active.length;
+      chip.textContent = active.length ? `Helpers working: ${active.map(id => names[id]).join(", ")}` : "";
+    }
     cards.replaceChildren(...["scout", "verifier"].map(id => {
       const card = data.cards[id] ?? { status: "ready", activity: [] };
       // Avoid the transcript's global `article` grid/subgrid rule: helper cards are not transcript panes.

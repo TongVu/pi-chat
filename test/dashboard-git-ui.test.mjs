@@ -413,8 +413,13 @@ test("worktrees search/select loads categorized local changes and a category-spe
   const search = $("git-worktree-search"), choices = () => [...$("git-worktrees-list").querySelectorAll("button")];
   assert.equal(document.activeElement, search);
   for (const selector of worktreeBrowser.filter(selector => selector !== "#git-worktrees-empty")) assert.equal(visible(selector), true, selector);
+  search.value = "fwfaw"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(visible("#git-worktrees-empty"), true);
+  assert.equal(visible("#git-worktree-detail"), false, "no results hides the selection prompt");
   search.value = "TICKET-42"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.equal(choices().length, 1, "branch search finds the linked checkout");
+  assert.equal(visible("#git-worktrees-empty"), false);
+  assert.equal(visible("#git-worktree-detail"), true, "matching results restore the selection prompt");
   search.value = "linked-chat"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.equal(choices().length, 1, "folder/path search finds the linked checkout");
   search.value = "TICKET-42"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -450,9 +455,12 @@ test("worktrees search/select loads categorized local changes and a category-spe
   assert.match($("git-worktrees-empty").textContent, /No registered worktrees match/);
   assert.equal(visible("#git-worktrees-empty"), true);
   assert.equal(visible("#git-worktrees-list"), false);
+  assert.equal(visible("#git-worktree-detail"), false, "no results also hide an open diff");
   assert.equal(document.activeElement, search);
   search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true }));
   assert.equal(detail.querySelector(".git-diff-heading").textContent, "Unstaged · both.txt", "IME Enter does not change selection");
+  search.value = ""; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(visible("#git-worktree-detail"), true, "clearing the filter restores the open diff");
   [...detail.querySelectorAll(".git-file-name")].find(node => node.textContent === "new.txt").click();
   const untrackedDiff = take("worktree-diff", { worktree: linked, view: "local-view", file: "new-id" });
   untrackedDiff.resolve({ state: "binary" });

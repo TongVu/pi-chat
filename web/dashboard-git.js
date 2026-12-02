@@ -262,7 +262,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
       choice.append(el("span", "meta git-worktree-purpose", item.description || "No description"), el("code", "git-worktree-path", item.path));
       choice.addEventListener("click", () => selectWorktree(item)); row.append(choice); list.append(row);
     }
-    list.hidden = !matches.length;
+    list.hidden = worktreeDetail.hidden = !matches.length;
     empty.hidden = registeredWorktrees.length === 0 || matches.length > 0;
     empty.textContent = "No registered worktrees match your search.";
   }

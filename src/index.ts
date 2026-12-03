@@ -73,7 +73,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
   let helperTurn: { id: string; branch: number; chat: NonNullable<typeof sessionHelpers>; accepted: boolean; acceptedContent?: string; userEntryId?: string } | undefined;
   let sessionTeam: { id: string; team: ReturnType<typeof createAgentTeam>; noteStore: ReturnType<typeof createChatNoteStore>;
     delegation: ReturnType<typeof createTeamDelegation>; origin: { branch?: number;
-    blocker?: TeamBlocker; guidance: TeamGuidance; completionUser?: string; feedbackUser?: string } } | undefined;
+    blocker?: TeamBlocker; blockerUser?: string; guidance: TeamGuidance; completionUser?: string; feedbackUser?: string } } | undefined;
   let dashboard: ReturnType<typeof startDashboard> | undefined;
   let archiveTimer: ReturnType<typeof setInterval> | undefined;
   let archiveSweep: Promise<void> | undefined;
@@ -232,12 +232,15 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
       returnTo: Type.Optional(Type.Union([Type.Literal("backend"), Type.Literal("frontend")], {
         description: "Only for a final-review or verification blocker. Pick the earliest implementer who needs to change code; use that blocker’s role and pause.",
       })),
+      coverageDecision: Type.Optional(Type.Object({
+        criterionIds: Type.Array(Type.String({ minLength: 1, maxLength: 40 }), { minItems: 1, maxItems: 12 }),
+      }, { additionalProperties: false, description: "Checks-stage only. Use only after a new user explicitly replies exactly ‘Accept coverage change: id1, id2’ for the listed criterion IDs; never infer consent or select IDs on the user's behalf." })),
     }),
     async execute(_id, params, signal, _update, ctx) {
       if (isSkillExpansionTurn(ctx)) {
         throw new Error("Skill-expanded content cannot authorize Teams actions. Ask directly in Main chat.");
       }
-      const { taskId, round, text, pause, role, returnTo, finish, verify } = params;
+      const { taskId, round, text, pause, role, returnTo, finish, verify, coverageDecision } = params;
       const current = sessionTeam;
       if (!current || current.id !== ctx.sessionManager.getSessionId() || current.origin.branch !== teamBranchGeneration) {
         throw new Error("No team to coordinate on this Main chat branch.");
@@ -248,6 +251,9 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
       if (snapshot.round !== round) throw new Error("Use the current Teams round.");
       const user = latestUser(ctx);
       if (Object.hasOwn(params, "evidence")) throw new Error("Supplied evidence is not accepted. Run approved tests on the live verification handoff.");
+      if (coverageDecision !== undefined && (verify !== undefined || finish !== undefined || pause === undefined)) {
+        throw new Error("Coverage decisions are accepted only on a current paused checks-stage blocker.");
+      }
       if (verify !== undefined) {
         const turn = verificationTurn, blocker = origin.blocker;
         const branch = teamBranchGeneration;
@@ -274,28 +280,62 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
         try {
           await team.validateVerificationCandidate(binding, currentTurn);
           const checks = blocker.acceptanceChecks ?? [];
+          const unsupported = checks.filter((check) => check.disposition === "unsupported");
+          if (unsupported.length) throw new Error(`These required criteria have no supported runner and must be resolved in planning before verification: ${unsupported.map(({ id, reason }) => `${id}: ${reason}`).join("; ")}`);
+          const required = checks.filter((check) => check.disposition === "required");
+          const customRequired = required.filter((check) => check.selection);
           const selections = new Map<string, TeamTestSelection>();
-          if (verify.tests !== undefined && (!Array.isArray(verify.tests) || !verify.tests.length || verify.tests.length > 12)) throw new Error("Select one to twelve exact tests.");
-          for (const selection of verify.tests ?? []) {
-            if (!selection || Object.keys(selection).sort().join(",") !== "file,id,name" ||
-                !checks.some(({ id }) => id === selection.id) || selections.has(selection.id)) throw new Error("Each test must target a distinct required check ID.");
-            selections.set(selection.id, selection);
+          // The planning handoff freezes the required evidence. Main may attest that it
+          // reviewed those assertions, but cannot replace them at the execution gate.
+          if (customRequired.length && verify.tests === undefined) {
+            throw new Error("Main must explicitly confirm every frozen candidate test selection on this authentic verification handoff.");
           }
-          const plans = await Promise.all(checks.map((check) => prepareTeamTest(check, blocker.workspace.cwd, selections.get(check.id))));
+          if (verify.tests !== undefined) {
+            if (!Array.isArray(verify.tests) || verify.tests.length !== customRequired.length) {
+              throw new Error("Verification selections are frozen by the accepted plan; do not substitute or omit planned checks.");
+            }
+            for (const selection of verify.tests) {
+              const check = required.find(({ id }) => id === selection?.id);
+              if (!check?.selection || Object.keys(selection).sort().join(",") !== "file,id,name" ||
+                  selection.file !== check.selection.file || selection.name !== check.selection.name || selections.has(selection.id)) {
+                throw new Error("Verification selections must exactly match the frozen required plan.");
+              }
+              selections.set(selection.id, { id: selection.id, file: selection.file, name: selection.name });
+            }
+          }
+          const plans = await Promise.all(required.map((check) => prepareTeamTest(check, blocker.workspace.cwd,
+            check.selection ?? undefined)));
           const available = plans.filter((plan) => plan !== undefined);
           if (new Set(available.map(({ file, name }) => JSON.stringify([file, name]))).size !== available.length) {
-            throw new Error("The same test cannot be used for multiple checks.");
+            throw new Error("The same test cannot be used for multiple required checks.");
           }
           await team.validateVerificationCandidate(binding, currentTurn);
-          const approved = available.length > 0 && ctx.isProjectTrusted?.() === true && ctx.hasUI &&
-            await requestTeamApproval(ctx.ui, blocker.workspace.cwd, binding.candidateId, available, signal);
+          const initiallyTrusted = ctx.isProjectTrusted?.() === true && ctx.hasUI;
+          const approved = initiallyTrusted && available.length > 0 && await requestTeamApproval(ctx.ui, blocker.workspace.cwd, binding.candidateId, available, signal);
           const results = [];
-          for (const [index, check] of checks.entries()) {
+          for (const [index, check] of required.entries()) {
             await team.validateVerificationCandidate(binding, currentTurn);
             const plan = plans[index];
-            results.push(approved && ctx.isProjectTrusted?.() === true && plan
-              ? await executeTeamTest(plan, signal)
-              : { id: check.id, status: "not run", details: plan ? "Trusted execution was unavailable or not approved." : "No supported named test was available for this check." });
+            let result;
+            if (!plan) result = { id: check.id, status: "not run", details: check.selection
+              ? `Planned test missing or unsafe: ${check.selection.file} (${check.selection.name}). Route the agreed test back to its implementer; do not substitute another check.`
+              : "No applicable registered runner is available for this required criterion. Resolve the plan before execution." };
+            else if (!initiallyTrusted || ctx.isProjectTrusted?.() !== true || !ctx.hasUI) result = { id: check.id, status: "not run", details: "Execution unavailable: project trust or UI capability is absent or was withdrawn before launch. No test was started; this is not an implementation defect." };
+            else if (!approved) result = { id: check.id, status: "not run", details: "Execution approval declined, cancelled, or timed out. This is not an implementation defect; do not retry terminal approval on this pause. Obtain a fresh Main/user decision before retrying." };
+            else {
+              // Trust/UI may be withdrawn while approval is open. Recheck immediately before each launch.
+              if (ctx.isProjectTrusted?.() !== true || !ctx.hasUI) {
+                result = { id: check.id, status: "not run", details: "Execution unavailable: project trust or UI capability was withdrawn before launch. No test was started; this is not an implementation defect." };
+              } else result = await executeTeamTest(plan, signal, () => ctx.isProjectTrusted?.() === true && !!ctx.hasUI);
+              if (result.status === "not run") {
+                result = { ...result, details: result.details.includes("Execution unavailable") || result.details.includes("Execution interrupted")
+                  ? result.details
+                  : result.details.includes("could not start")
+                    ? "Execution unavailable: the approved Node runner could not start in this host."
+                    : "No matching named test result: the completed approved run did not produce one observable TAP result for the frozen test name." };
+              }
+            }
+            results.push(result);
           }
           await team.submitEvidence(binding, results, currentTurn);
           if (verificationTurn === turn) verificationTurn = undefined;
@@ -324,7 +364,21 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
           const reason = attempts.size >= maxStageDirections ? "This stage reached its automatic repair limit." : "Main chat already tried this direction or repair on this candidate.";
           throw new Error(`${reason} Report what remains blocked. Ask only for a decision or action that can unblock it, not a Continue reply.`);
         }
-        team.resume(blocker.role, pause, text, returnTo);
+        let acceptedCoverage: { userApproved: true; criterionIds: string[] } | undefined;
+        if (coverageDecision !== undefined) {
+          const entry = lastUserEntry(ctx);
+          const content = entry?.type === "message" && entry.message.role === "user" ? entry.message.content : undefined;
+          const userText = typeof content === "string" ? content : content?.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+          const criterionIds = coverageDecision?.criterionIds;
+          const exactReply = Array.isArray(criterionIds) ? `Accept coverage change: ${criterionIds.join(", ")}` : "";
+          if (blocker.stage !== "checks" || returnTo !== undefined || user === origin.blockerUser ||
+              !Array.isArray(criterionIds) || !criterionIds.length || new Set(criterionIds).size !== criterionIds.length ||
+              userText?.trim() !== exactReply) {
+            throw new Error("Coverage changes require a new user's exact ‘Accept coverage change: id1, id2’ reply and matching criterion IDs; do not infer or reduce coverage.");
+          }
+          acceptedCoverage = { userApproved: true, criterionIds };
+        }
+        team.resume(blocker.role, pause, text, returnTo, acceptedCoverage);
         attempts.add(key);
         origin.guidance.set(blocker.stage, { user, attempts });
         origin.blocker = undefined;
@@ -583,6 +637,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
               if (origin.branch !== teamBranchGeneration || ctx.sessionManager.getSessionId() !== sessionId ||
                   sessionTeam?.id !== sessionId || sessionTeam.team.snapshot().taskId !== blocker.taskId) return false;
               origin.blocker = blocker;
+              origin.blockerUser = latestUser(ctx);
               const attempts = guidanceAttempts(origin.guidance, blocker.stage, latestUser(ctx));
               const capped = attempts.size >= maxStageDirections;
               const canDirect = !capped && !attempts.has(directionKey(blocker));
@@ -591,9 +646,11 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
               const status = blocker.verification?.status;
               const directionAllowed = canDirect && (!status || status === "not-run" || status === "changed");
               const next = [
-                status === "awaiting" ? "This is the Test Lead verification gate, not a worker verdict. Inspect the exact isolated workspace and bound checks before invoking anything. After review, use pi_chat_team with taskId, round, pause, and verify {stage, candidateId} only. For non-registered checks, use verify.tests to select a concrete relative .test.mjs file and the exact reviewed top-level test name for each check ID. The host shows the exact executable, arguments, workspace, candidate and expectation for local approval, requires project trust, and records observations without transcribing logs. Never map an unrelated or no-op test to a required check. Never run supplied commands or claim coverage for an unsupported check." : "",
+                blocker.stage === "checks" ? "The acceptance plan is blocked before implementers start. Keep each unsupported required criterion visible; do not substitute a narrower test. Find directly equivalent supported evidence, or ask the user here for an explicit requirement/coverage trade-off. If the user chooses to change coverage, require their exact reply ‘Accept coverage change: id1, id2’ and call pi_chat_team with matching coverageDecision.criterionIds; retain every other criterion. Do not start implementation until the accepted plan is feasible." : "",
+                status === "awaiting" ? "This is the Test Lead verification gate, not a worker verdict. Inspect the exact isolated workspace and bound checks before invoking anything. The required selections are frozen by planning; verify.tests, if supplied for baseline compatibility, must exactly match their file/name pairs and cannot replace them. The host shows the exact executable, arguments, workspace, candidate and expectation for local approval, requires project trust, and records observations without transcribing logs. Missing planned tests go to their implementer; unsupported criteria must be resolved in planning. Never run supplied commands or claim coverage for an unsupported check." : "",
                 canRepair.length ? `For a genuine implementation defect, route it directly using returnTo: frontend for UI-only fixes, backend if backend work is needed. Eligible repair targets on this candidate: ${canRepair.join(", ")}. Do not send the defect to the wrong role just to keep going.` : "",
-                directionAllowed ? (status ? "For not-run or changed evidence, address the prerequisite before requesting fresh review."
+                directionAllowed ? (status === "not-run" ? "Inspect each required result's distinct no-run details. A missing agreed test goes to the implementer responsible for that exact selection; no matching result requires reviewing that test's assertion. Trust/UI unavailability or declined approval is an execution prerequisite or user decision, not a code defect—do not route it as an implementation repair. Resolve unsupported criteria in planning, never at this gate."
+                  : status === "changed" ? "The candidate changed during verification. Re-review the new candidate and request a fresh bound verification; do not reuse prior evidence."
                   : blocker.stage === "review" ? "For a review finding that does not justify a repair, give the Architect evidence and request re-review. Do not use plain direction to bypass a repair limit."
                   : "If you can resolve a blocker within the brief with direction, do so now. Do not ask a read-only role to make edits.") : "",
                 canRepair.length || directionAllowed ? "To send direction, call pi_chat_team with taskId, round, role, pause and concise text (and returnTo for a repair)." : status === "awaiting" ? "No further repair direction is available on this pause without a new user response." : "Your earlier guidance did not unblock this stage. Do not retry until the user responds with something that can resolve it.",

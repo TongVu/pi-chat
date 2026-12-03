@@ -94,7 +94,7 @@ const exampleChanges = { files: " M api.js\n?? ui.js\n?? empty.txt", diff: examp
   { key: "empty", path: "empty.txt", status: "?", start: apiPatch.length + uiPatch.length, end: exampleDiff.length },
 ] };
 const { po: ignoredDefaultPO, ...defaultActiveSettings } = teamRoleDefaults;
-const checks = [{ id: "result", observe: "Open the result panel and inspect its status", expected: "The required status is shown exactly once" }];
+const checks = [{ id: "result", observe: "The result panel test asserts the required status is shown exactly once", expected: "The required status is shown exactly once", disposition: "required", selection: { file: "test/result.test.mjs", name: "result panel shows required status exactly once" } }];
 const passing = [{ id: "result", status: "pass", details: "Opened the fixture result panel: the required status appeared once." }];
 async function verifyFixture(team) {
   await until(() => team.snapshot().verification?.status === "awaiting", "verification pause did not open");
@@ -197,7 +197,7 @@ test("invalid plans block before edits; failed and not-run evidence require fres
     await assert.rejects(submit({ ...first, ...broken }, passing), /stale/);
   }
   await assert.rejects(submit(first, passing, () => false), /stale/);
-  await assert.rejects(submit(first, []), /every acceptance check/);
+  await assert.rejects(submit(first, []), /every required check ID/);
   await assert.rejects(submit(first, [{ id: "result", status: "pass", details: " " }]), /nonempty observed details/);
   assert.throws(() => team.resume("testLead", first.pause, "Looks good"), /Direction alone/);
   assert.equal(team.snapshot().result, undefined);
@@ -230,6 +230,57 @@ test("invalid plans block before edits; failed and not-run evidence require fres
   assert.equal(handoffs.length, 1);
   assert.deepEqual(handoffs[0].verification.results, passing);
   assert.ok(team.snapshot().applyToken);
+});
+
+test("blocked Test Lead reports retain valid checklist rows in the blocker and snapshot", async (t) => {
+  const blockers = [];
+  const { team, calls } = mockTeam({ captureBlocker: () => (item) => !!blockers.push(item) });
+  t.after(team.close);
+  const rows = [{ id: "suite", observe: "The whole suite runs", expected: "Every test passes", disposition: "unsupported", reason: "No supported full-suite runner." },
+    { id: "probe", observe: "The named probe asserts the response", expected: "The response is correct", disposition: "required", selection: { file: "test/probe.test.mjs", name: "probe asserts response" } }];
+  team.start("Retain a blocked Test Lead checklist");
+  await until(() => calls.length === 1);
+  calls[0].finish("done", "Design ready");
+  await until(() => calls.length === 2);
+  calls[1].finish("blocked", "Need Main decision", undefined, rows);
+  await until(() => blockers.length === 1);
+  assert.equal(blockers[0].stage, "checks");
+  assert.deepEqual(blockers[0].acceptanceChecks, rows);
+  assert.deepEqual(team.snapshot().acceptanceChecks, rows);
+  assert.equal(calls.some(({ writable }) => writable), false);
+  assert.equal(team.snapshot().roles.find(({ id }) => id === "testLead").status, "paused");
+});
+
+test("unsupported planning blocker retains every required criterion until directly equivalent evidence is planned", async (t) => {
+  const blockers = [];
+  const { team, calls } = mockTeam({ captureBlocker: () => (item) => !!blockers.push(item) });
+  t.after(team.close);
+  const required = [{ id: "suite", observe: "The entire suite completes", expected: "All top-level tests pass", disposition: "unsupported", reason: "No safe full-suite registered runner or exact dedicated test." },
+    { id: "probe", observe: "The API probe asserts its result", expected: "The result is correct", disposition: "required", selection: { file: "test/probe.test.mjs", name: "API probe asserts the result" } }];
+  const resolved = [{ id: "suite", observe: required[0].observe, expected: required[0].expected, disposition: "required", selection: { file: "test/suite-evidence.test.mjs", name: "All top-level suite evidence is exercised" } }, required[1]];
+  team.start("Plan all blocking criteria");
+  await until(() => calls.length === 1);
+  calls[0].finish("done", "Design ready");
+  await until(() => calls.length === 2);
+  calls[1].finish("done", "Cannot execute the entire suite", undefined, required);
+  await until(() => blockers.length === 1);
+  assert.equal(blockers[0].stage, "checks");
+  assert.deepEqual(blockers[0].acceptanceChecks, required);
+  assert.equal(calls.some(({ writable }) => writable), false, "no implementer is assigned before evidence is feasible");
+  assert.match(blockers[0].report, /suite.*directly equivalent supported evidence.*explicit requirement\/coverage trade-off/s);
+  assert.deepEqual(team.snapshot().acceptanceChecks, required);
+
+  team.resume("testLead", blockers[0].pause, "Keep every criterion and plan equivalent evidence for the suite row.");
+  await until(() => calls.length ===  3);
+  const narrowed = [required[1]];
+  calls[2].finish("done", "Suite no longer needed", undefined, narrowed);
+  await until(() => calls.length === 4);
+  assert.match(calls[3].text, /Preserve every criterion ID and its exact observe\/expected assertion/);
+  assert.deepEqual(team.snapshot().acceptanceChecks, required, "a replacement plan cannot overwrite the blocked frozen rows");
+  calls[3].finish("done", "Equivalent named suite test", undefined, resolved);
+  await until(() => calls.length === 5);
+  assert.equal(calls[4].writable, true, "only a complete supported replacement unlocks Backend");
+  assert.deepEqual(team.snapshot().acceptanceChecks, resolved);
 });
 
 test("dashboard status stays absent when initial workspace preparation fails", async () => {

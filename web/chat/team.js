@@ -6,6 +6,7 @@ import { mountTeamForm } from "./team-form.js";
 const labels = { queued: "Queued", working: "Working", paused: "Needs you", done: "Done", stopped: "Stopped", inactive: "Not selected" };
 const verificationLabels = {
   planned: "Checks planned",
+  "planning-blocked": "Planning blocked · resolve coverage",
   awaiting: "Awaiting Main verification",
   failed: "Checks failed",
   "not-run": "Required checks not run",
@@ -98,14 +99,17 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     for (const prefix of ["team-task", "team-result"]) {
       $(`${prefix}-checks`).hidden = !checks.length && !label;
       $(`${prefix}-checks-status`).textContent = label ?? "";
-      $(`${prefix}-checks-list`).replaceChildren(...checks.map(({ id, observe, expected }) => {
+      $(`${prefix}-checks-list`).replaceChildren(...checks.map(({ id, observe, expected, disposition, reason, selection }) => {
         const item = document.createElement("li");
         const title = document.createElement("strong");
-        title.textContent = id;
+        title.textContent = `${id}${disposition ? ` · ${disposition === "optional-manual" ? "optional/manual" : disposition}` : ""}`;
         item.append(title);
         const lines = [`Observe: ${observe}`, `Expected: ${expected}`];
+        if (selection) lines.push(`Frozen evidence: ${selection.file} · ${selection.name}`);
+        if (reason) lines.push(`Coverage note: ${reason}`);
         const result = observations.get(id);
         if (result) lines.push(`Observed (${observedLabels[result.status]}): ${result.details}`);
+        else if (disposition === "optional-manual") lines.push("Observed (Not run): not run — optional/manual");
         for (const line of lines) {
           const detail = document.createElement("div");
           detail.textContent = line;
@@ -336,7 +340,9 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   function render() {
     if (!snapshot) return;
     const { phase, round, maxRounds, issue, workspace, result, messages, mainChatManaged, disposition, feedback, acceptanceChecks, verification, includeProductOwner } = snapshot;
-    const checkStatus = verificationLabels[verification?.status ?? (acceptanceChecks?.length ? "planned" : "")];
+    const planningBlocked = phase === "active" && snapshot.roles.some(({ id, status }) => id === "testLead" && status === "paused") &&
+      acceptanceChecks?.some(({ disposition }) => disposition === "unsupported");
+    const checkStatus = verificationLabels[verification?.status ?? (planningBlocked ? "planning-blocked" : acceptanceChecks?.length ? "planned" : "")];
     const disposedTask = phase === "stopped" && Boolean(disposition);
     const requirement = snapshot.brief ?? "";
     const firstLine = requirement.split("\n").find((line) => line.trim())?.trim().replace(/^[-*#]+\s+/, "") ?? "";

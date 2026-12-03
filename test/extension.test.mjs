@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -584,7 +584,7 @@ test("Auto-delegate grants a scoped start only to a new user run and can be revo
   assert.equal((await (await request()).json()).autoDelegate, false);
 });
 
-const acceptanceChecks = [{ id: "panel", observe: "Open the panel", expected: "Shows the status" }];
+const acceptanceChecks = [{ id: "panel", observe: "Open the panel", expected: "Shows the status", disposition: "required", selection: { file: "panel.test.mjs", name: "shows panel status" } }];
 const observedPass = [{ id: "panel", status: "pass", details: "Opened the fixture panel; the status was visible." }];
 const fixtureCandidate = async () => "fixture-candidate";
 const evidenceBody = (snapshot) => ({ action: "verify", attested: true, binding: snapshot.verification.binding, results: observedPass });
@@ -616,6 +616,9 @@ test("Teams verification rejects unrelated output, missing and skipped tests, an
   for (const file of ["../probe.test.mjs", "*.test.mjs", "-e", "/bin/true"]) {
     await assert.rejects(prepareTeamTest(check, dir, { id: check.id, file, name: "different real check" }), /relative .test.mjs/);
   }
+  await mkdir(join(dir, "fake.test.mjs"));
+  assert.equal(await prepareTeamTest(check, dir, { id: check.id, file: "fake.test.mjs", name: "looks like a test" }, { allowMissing: true }), undefined,
+    "an existing directory with a test-like name is not accepted as a planned absent file");
 });
 
 test("completed Teams rounds hand off once to originating Main after evidence", async (t) => {
@@ -752,22 +755,80 @@ test("completed Teams rounds hand off once to originating Main after evidence", 
   assert.equal(delivered.length, 2);
 });
 
-test("Main chat coordinates blockers and explicit feedback without forwarding the conversation", async (t) => {
+test("Teams blocks unsupported required checks before Backend starts", async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "pi-team-plan-block-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const deliveries = [], assignments = [];
+  let team;
+  const checks = [
+    { id: "full-suite", observe: "The exact top-level suite reports every test result", expected: "All acceptance assertions pass", disposition: "unsupported", reason: "No registered full-suite runner or exact isolated full-suite test." },
+    { id: "walkthrough", observe: "A live product walkthrough exercises user navigation", expected: "All specified user flows succeed", disposition: "unsupported", reason: "No safe automated walkthrough runner is available." },
+    { id: "narrow-probe", observe: "The narrow probe checks one response", expected: "That response is correct", disposition: "required", selection: { file: "test/probe.test.mjs", name: "probe checks the response" } },
+  ];
+  const f = fixture(t, {
+    sendMessage(message) { deliveries.push(message); },
+    createTeam: ({ captureBlocker }) => team = createAgentTeam({
+      captureBlocker,
+      prepare: async () => ({ cwd: workspace, head: "synthetic" }),
+      inspectWorkspace: async () => ({ files: "", diff: "", truncated: false }),
+      identifyCandidate: async () => "candidate-before-edits",
+      async openWorker() {
+        let listener;
+        return { subscribe(fn) { listener = fn; return () => {}; }, dispose() {}, async prompt(text) {
+          assignments.push(text);
+          const isChecks = text.includes('include "acceptanceChecks"');
+          listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report: isChecks ? "Evidence plan supplied" : "Design ready", acceptanceChecks: isChecks ? checks : undefined }) }] } });
+        } };
+      },
+    }),
+  });
+  await f.run();
+  const url = openedUrl(f.notices);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const request = (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  const initial = await (await request()).json();
+  assert.equal((await request({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Require suite and walkthrough coverage" })).status, 202);
+  for (let i = 0; i < 100 && !deliveries.length; i++) await delay(10);
+  assert.equal(deliveries.length, 1);
+  const blocker = deliveries[0];
+  assert.equal(blocker.customType, "pi-chat-team-blocker");
+  const blockerPayload = JSON.parse(blocker.content.split("\n\n").at(-1));
+  assert.equal(blockerPayload.stage, "checks");
+  assert.deepEqual(blockerPayload.acceptanceChecks, checks);
+  const authenticatedSnapshot = await (await request()).json();
+  assert.deepEqual(authenticatedSnapshot.acceptanceChecks, checks);
+  assert.equal(assignments.some((text) => text.includes("Implement the backend") || text.includes("implement and wire the frontend")), false);
+  assert.match(blockerPayload.report, /full-suite.*directly equivalent supported evidence.*explicit requirement\/coverage trade-off/);
+  await assert.rejects(() => f.tools.get("pi_chat_team").execute("call", {
+    taskId: blockerPayload.taskId, round: blockerPayload.round, role: blockerPayload.role, pause: blockerPayload.pause,
+    text: "Drop the unsupported criteria", coverageDecision: { criterionIds: ["full-suite", "walkthrough"] },
+  }, undefined, undefined, f.ctx), /new user's exact/,
+  "Main cannot make a coverage trade-off without a new matching user confirmation");
+  assert.equal(team.snapshot().verification, undefined);
+  assert.equal(team.snapshot().applyToken, undefined);
+});
+
+test("Teams preserves frozen evidence through approved execution and candidate mutation", async (t) => {
   const delivered = [], assignments = [];
   const user = (id, content) => ({ id, type: "message", message: { role: "user", content } });
   const branch = [user("private", "Unrelated private conversation")];
   let attempts = 0, team;
   const candidateWorkspace = await mkdtemp(join(tmpdir(), "pi-chat-check-candidate-"));
   t.after(() => rm(candidateWorkspace, { force: true, recursive: true }));
+  const runnerMarker = join(tmpdir(), `pi-team-run-${randomUUID()}.marker`);
+  t.after(() => rm(runnerMarker, { force: true }));
   const source = fileURLToPath(new URL("../", import.meta.url));
-  const markdownCheck = { id: "safe-markdown", observe: "Render Markdown containing script HTML and a strong element.", expected: "The strong element renders and the script tag is not emitted." };
-  const allChecks = [...registeredAcceptanceChecks, markdownCheck];
-  const chosenTest = { id: markdownCheck.id, file: "markdown.test.mjs", name: "renders strong text without executing raw script HTML" };
+  const markdownCheck = { id: "safe-markdown", observe: "Render Markdown containing script HTML and a strong element.", expected: "The strong element renders and the script tag is not emitted.", disposition: "required", selection: { file: "markdown.test.mjs", name: "renders strong text without executing raw script HTML" } };
+  const optionalManual = { id: "manual-review", observe: "A reviewer manually inspects the visual spacing", expected: "Spacing is comfortable at narrow widths", disposition: "optional-manual", reason: "Manual visual review is tracked but not required for this gate." };
+  const allChecks = [markdownCheck, optionalManual];
+  const chosenTest = { id: markdownCheck.id, ...markdownCheck.selection };
   const testPath = join(candidateWorkspace, chosenTest.file);
   const testSource = `import test from "node:test";
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 import { renderMarkdown } from "./src/markdown.ts";
-test(${JSON.stringify(chosenTest.name)}, () => {
+test(${JSON.stringify(chosenTest.name)}, async () => {
+  await writeFile(${JSON.stringify(runnerMarker)}, "started");
   const { html } = renderMarkdown("**strong text**\\n\\n<script>alert(1)</script>");
   assert.match(html, /<strong>strong text<\\/strong>/);
   assert.doesNotMatch(html, /<script>/);
@@ -864,6 +925,7 @@ test(${JSON.stringify(chosenTest.name)}, () => {
   await assert.rejects(() => coordinate(prior), /stale/);
   await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { reissue: true })), /already reissued/);
   f.handlers.get("message_end")({ message: { ...freshMessage.message, role: "custom" } }, f.ctx);
+  await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [{ ...chosenTest, name: "substitute test" }] })), /exactly match the frozen required plan/);
   await assert.rejects(() => coordinate({ ...verify, evidence: { receipts: ["arbitrary-command"] } }), /Supplied evidence is not accepted/);
   await assert.rejects(() => coordinate({ ...verify, verify: { ...verify.verify, candidateId: "stale-candidate" } }), /stale/);
   assert.equal((await request(verifyUrl, evidenceBody(fresh))).status, 400, "browser cannot attest arbitrary evidence");
@@ -894,7 +956,7 @@ test(${JSON.stringify(chosenTest.name)}, () => {
       return approved;
     } finally { component.dispose(); }
   };
-  await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /distinct required check/);
+  await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /frozen required plan/);
   const runVerification = coordinate(verify);
   try {
     await Promise.race([approvalShown.promise, runVerification.then(() => assert.fail("verification must wait for approval"))]);
@@ -903,11 +965,15 @@ test(${JSON.stringify(chosenTest.name)}, () => {
     assert.deepEqual(waiting.verification.results, []);
     assert.equal(waiting.applyToken, undefined);
     assert.equal(delivered.length, 4, "no completion handoff before terminal approval");
+    await assert.rejects(readFile(runnerMarker), /ENOENT/, "candidate test side effects do not occur before approval");
   } finally { operatorAnswer.resolve(); }
   assert.match((await runVerification).content[0].text, /verified/);
+  assert.equal(await readFile(runnerMarker, "utf8"), "started", "the approved exact test actually ran");
   await assert.rejects(() => coordinate(verify), /stale|authentic current Main/);
-  assert.deepEqual(team.snapshot().verification.results.map(({ id, status }) => [id, status]), allChecks.map(({ id }) => [id, "pass"]));
-  assert.match(team.snapshot().verification.results.at(-1).details, /Approved candidate Node test: one selected test passed/);
+  assert.deepEqual(team.snapshot().verification.results.map(({ id, status }) => [id, status]), allChecks.map(({ id, disposition }) => [id, disposition === "optional-manual" ? "not run" : "pass"]));
+  assert.equal(team.snapshot().acceptanceChecks.find(({ id }) => id === optionalManual.id).details, "not run — optional/manual");
+  assert.equal(team.snapshot().verification.results.at(-1).details, "not run — optional/manual");
+  assert.match(team.snapshot().verification.results.find(({ id }) => id === markdownCheck.id).details, /Approved candidate Node test: one selected test passed/);
   const completion = await waitFor(5);
   assert.equal(completion.message.customType, teamHandoffType);
   assert.match(completion.message.content, /Completed stage/);
@@ -927,7 +993,7 @@ test(${JSON.stringify(chosenTest.name)}, () => {
   await coordinate({ ...changed, text: "Review the new candidate." });
   await waitFor(8);
   const reviewedAgain = await currentVerification();
-  await team.submitEvidence(reviewedAgain.verification.binding, allChecks.map(({ id }) => ({ id, status: "pass", details: "Test-only fixture evidence" })), () => true);
+  await team.submitEvidence(reviewedAgain.verification.binding, allChecks.filter(({ disposition }) => disposition === "required").map(({ id }) => ({ id, status: "pass", details: "Test-only fixture evidence" })), () => true);
   await waitFor(9);
   assert.match(assignments.at(-1), /User feedback for round 2:\nMake the list more compact/);
   assert.match(assignments.join("\n"), /Main chat direction: Use the list view/);
@@ -955,6 +1021,228 @@ test(${JSON.stringify(chosenTest.name)}, () => {
   f.handlers.get("session_before_tree")();
   branch.push(user("other-branch", "Another request"));
   await assert.rejects(() => coordinate({ round: 2, text: "Wrong branch" }), /No team to coordinate/);
+});
+
+test("Teams binds supported evidence to approval and distinguishes no-run reasons", async (t) => {
+  const runCase = async (mode) => {
+    const workspace = await mkdtemp(join(tmpdir(), `pi-team-gate-${mode}-`));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const marker = join(tmpdir(), `pi-team-gate-${randomUUID()}.marker`);
+    t.after(() => rm(marker, { force: true }));
+    const selection = { file: "test/evidence.test.mjs", name: "the selected acceptance assertion passes" };
+    const check = { id: "evidence", observe: "The selected top-level test asserts the specified behavior", expected: "The expected behavior is observed", disposition: "required", selection };
+    const deliveries = [], assignments = [], branch = [{ id: `user-${mode}`, type: "message", message: { role: "user", content: `Verify ${mode}` } }];
+    let team, uiCalls = 0;
+    const fixtureApp = fixture(t, {
+      sendMessage(message, options) { deliveries.push({ message, options }); },
+      createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
+        captureBlocker, captureHandoff,
+        prepare: async ({ workspace: existing }) => existing ?? { cwd: workspace, head: `head-${mode}` },
+        inspectWorkspace: async () => ({ files: " M test/evidence.test.mjs", diff: "isolated fixture", truncated: false }),
+        identifyCandidate: async () => createHash("sha256").update(await readFile(join(workspace, selection.file)).catch((error) => {
+          if (error.code === "ENOENT") return Buffer.from("<planned-file-absent>");
+          throw error;
+        })).digest("hex"),
+        async openWorker() {
+          let listener;
+          return { subscribe(fn) { listener = fn; return () => { listener = undefined; }; }, dispose() {}, async prompt(text) {
+            assignments.push(text);
+            if (text.includes("Implement the backend") && mode !== "missing") {
+              await mkdir(join(workspace, "test"), { recursive: true });
+              const actualName = mode === "no-match" ? "some unrelated test name" : selection.name;
+              const topLevel = mode === "no-match" ? `await writeFile(${JSON.stringify(marker)}, "module-loaded");` : "";
+              await writeFile(join(workspace, selection.file), `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { writeFile } from "node:fs/promises";\n${topLevel}\ntest(${JSON.stringify(actualName)}, async () => { await writeFile(${JSON.stringify(marker)}, "test-ran"); assert.equal(6 * 7, 42); });\n`);
+            }
+            const checksStage = text.includes('include "acceptanceChecks"');
+            listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
+              status: "done", report: "Fixture stage complete", acceptanceChecks: checksStage ? [check] : undefined,
+            }) }] } });
+          } };
+        },
+      }),
+    });
+    fixtureApp.ctx.sessionManager.getBranch = () => branch;
+    await fixtureApp.run();
+    const url = openedUrl(fixtureApp.notices);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+    const api = (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+    const initial = await (await api()).json();
+    assert.equal((await api({ action: "start", attemptGeneration: initial.taskGeneration, brief: `Exercise ${mode} acceptance evidence` })).status, 202);
+    const pending = await waitForVerification(async () => (await api()).json());
+    assert.match(assignments.find((text) => text.includes("Implement the backend")), /evidence/);
+    const blocker = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
+    assert.ok(blocker);
+    fixtureApp.handlers.get("message_end")({ message: { ...blocker.message, role: "custom" } }, fixtureApp.ctx);
+    const tool = fixtureApp.tools.get("pi_chat_team");
+    const verifyParams = { taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
+      verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: check.id, ...selection }] } };
+    await assert.rejects(() => tool.execute("call", { ...verifyParams, verify: { ...verifyParams.verify, tests: [{ ...verifyParams.verify.tests[0], name: "substituted at gate" }] } }, undefined, undefined, fixtureApp.ctx), /exactly match the frozen required plan/);
+    await assert.rejects(() => tool.execute("call", { ...verifyParams, evidence: { caller: "pass" } }, undefined, undefined, fixtureApp.ctx), /Supplied evidence is not accepted/);
+    assert.equal(uiCalls, 0, "substitution and caller evidence are rejected before any approval request");
+    fixtureApp.ctx.isProjectTrusted = () => true;
+    fixtureApp.ctx.hasUI = true;
+    fixtureApp.ctx.ui.custom = async (factory, options) => {
+      uiCalls++;
+      assert.equal(options.blocked.kind, "permission");
+      let approved;
+      const component = factory({ terminal: { rows: 40 }, requestRender() {} }, { fg: (_color, text) => text },
+        { matches: (input, key) => input === key }, (value) => { approved = value; });
+      try {
+        const pages = [];
+        let previous;
+        while (true) {
+          const screen = component.render(120);
+          const page = screen.at(-2);
+          if (page === previous) break;
+          previous = page;
+          pages.push(screen.slice(1, -2).join(""));
+          component.handleInput("tui.select.pageDown");
+        }
+        const permission = pages.join(" ");
+        for (const text of [workspace, pending.verification.binding.candidateId, process.execPath, join(workspace, selection.file), selection.name, "Arguments:"]) {
+          assert.ok(permission.includes(text), `approval must show ${text}`);
+        }
+        assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "the candidate module/test has not launched before the operator responds");
+        if (mode === "trust-withdrawn") fixtureApp.ctx.isProjectTrusted = () => false;
+        if (mode === "mutation") await writeFile(join(workspace, selection.file), `${await readFile(join(workspace, selection.file), "utf8")}\n// changed during approval\n`);
+        component.handleInput(mode === "declined" ? "tui.select.cancel" : "a");
+        return approved;
+      } finally { component.dispose(); }
+    };
+    let response;
+    if (mode === "mutation") {
+      await assert.rejects(() => tool.execute("call", verifyParams, undefined, undefined, fixtureApp.ctx), /candidate changed/);
+      const changed = team.snapshot();
+      assert.equal(changed.verification.status, "changed");
+      assert.equal(changed.result, undefined);
+      assert.equal(changed.applyToken, undefined);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "mutation during approval prevents test launch");
+      assert.equal(deliveries.some(({ message }) => message.customType === teamHandoffType), false);
+      const changedHandoff = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
+      assert.ok(changedHandoff.message.content.includes("candidate changed or cannot be compared completely"));
+      return;
+    }
+    response = await tool.execute("call", verifyParams, undefined, undefined, fixtureApp.ctx);
+    const snapshot = team.snapshot();
+    if (mode === "pass") {
+      assert.match(response.content[0].text, /verified/);
+      assert.equal(await readFile(marker, "utf8"), "test-ran");
+      assert.equal(snapshot.phase, "done");
+      assert.ok(deliveries.some(({ message }) => message.customType === teamHandoffType), "a verified completion receipt is emitted");
+      return;
+    }
+    assert.match(response.content[0].text, /not-run/);
+    assert.equal(snapshot.phase, "active", `${mode} must not complete the team`);
+    assert.equal(snapshot.result, undefined);
+    assert.equal(snapshot.applyToken, undefined);
+    assert.equal(deliveries.some(({ message }) => message.customType === teamHandoffType), false);
+    assert.equal(snapshot.verification.results[0].status, "not run");
+    const outcome = snapshot.verification.results[0].details;
+    if (mode === "missing") {
+      assert.equal(uiCalls, 0, "missing selection does not prompt for an empty approval plan");
+      assert.match(outcome, /Planned test missing/);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined);
+    } else if (mode === "no-match") {
+      assert.equal(uiCalls, 1);
+      assert.match(outcome, /No matching named test result/);
+      assert.equal(await readFile(marker, "utf8"), "module-loaded", "Node loaded the file, but the agreed top-level name did not match");
+    } else if (mode === "declined") {
+      assert.equal(uiCalls, 1);
+      assert.match(outcome, /approval declined/);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "declining approval launches no candidate test");
+    } else {
+      assert.equal(uiCalls, 1);
+      assert.match(outcome, /Execution unavailable.*withdrawn/);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "withdrawn trust prevents launch");
+    }
+    const receipt = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
+    assert.ok(receipt?.message.content.includes(outcome), "Main's not-run handoff reports the same distinct reason as the snapshot");
+    if (mode === "missing") assert.match(receipt.message.content, /missing agreed test goes to the implementer responsible/);
+    if (mode === "declined" || mode === "trust-withdrawn") assert.match(receipt.message.content, /not a code defect/);
+  };
+  for (const scenario of ["missing", "no-match", "declined", "trust-withdrawn", "mutation", "pass"]) await runCase(scenario);
+});
+
+test("Teams reports optional manual coverage unrun and completes on required evidence", async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "pi-team-optional-complete-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const selection = { file: "test/plan.test.mjs", name: "planned assertion passes" };
+  const check = { id: "required-probe", observe: "The named test asserts the probe result", expected: "The expected probe result is observed", disposition: "required", selection };
+  const optional = { id: "optional-visual", observe: "A reviewer checks visual spacing", expected: "Spacing is comfortable", disposition: "optional-manual", reason: "Tracked manual review, not required evidence." };
+  const plan = [check, optional], prompts = [], deliveries = [];
+  const branch = [{ id: "main-user", type: "message", message: { role: "user", content: "Require this exact isolated test" } }];
+  let team;
+  const f = fixture(t, {
+    sendMessage(message) { deliveries.push(message); },
+    createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
+      captureBlocker, captureHandoff,
+      prepare: async () => ({ cwd: workspace, head: "isolated-head" }),
+      inspectWorkspace: async () => ({ files: " M test/plan.test.mjs", diff: "fixture patch", truncated: false }),
+      identifyCandidate: async () => "isolated-optional-candidate",
+      async openWorker() {
+        let listener;
+        return { subscribe(fn) { listener = fn; return () => {}; }, dispose() {}, async prompt(text) {
+          prompts.push(text);
+          if (text.includes('include "acceptanceChecks"')) {
+            assert.equal(await prepareTeamTest(check, workspace, selection), undefined, "the agreed test can be planned before implementer writes it");
+            listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report: "Feasible required and optional plan", acceptanceChecks: plan }) }] } });
+            return;
+          }
+          if (text.includes("Implement the backend")) {
+            await mkdir(join(workspace, "test"), { recursive: true });
+            await writeFile(join(workspace, selection.file), 'import test from "node:test"; import assert from "node:assert/strict"; test("planned assertion passes", () => assert.equal(2 + 2, 4));\n');
+          }
+          listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report: "Stage complete" }) }] } });
+        } };
+      },
+    }),
+  });
+  f.ctx.sessionManager.getBranch = () => branch;
+  await f.run();
+  const url = openedUrl(f.notices);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const api = (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  const initial = await (await api()).json();
+  assert.equal((await api({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Require probe evidence; track optional visual review" })).status, 202);
+  const pending = await waitForVerification(async () => (await api()).json());
+  assert.ok(prompts.find((text) => text.includes("Implement the backend"))?.includes(JSON.stringify(plan)));
+  assert.ok(prompts.find((text) => text.includes("Architecturally review"))?.includes(JSON.stringify(plan)));
+  assert.ok(deliveries.some(({ customType }) => customType === "pi-chat-team-blocker"));
+  const verificationHandoff = deliveries.findLast(({ customType }) => customType === "pi-chat-team-blocker");
+  f.handlers.get("message_end")({ message: { ...verificationHandoff, role: "custom" } }, f.ctx);
+  f.ctx.isProjectTrusted = () => true;
+  f.ctx.hasUI = true;
+  f.ctx.ui.custom = async (factory, options) => {
+    assert.equal(options.blocked.kind, "permission");
+    let approved;
+    const component = factory({ terminal: { rows: 40 }, requestRender() {} }, { fg: (_color, text) => text },
+      { matches: (input, key) => input === key }, (value) => { approved = value; });
+    try {
+      const shown = component.render(120).join(" ");
+      assert.ok(shown.includes(workspace));
+      assert.ok(shown.includes(pending.verification.binding.candidateId));
+      assert.ok(shown.includes(selection.name));
+      component.handleInput("a");
+      return approved;
+    } finally { component.dispose(); }
+  };
+  const result = await f.tools.get("pi_chat_team").execute("call", {
+    taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
+    verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: check.id, ...selection }] },
+  }, undefined, undefined, f.ctx);
+  assert.match(result.content[0].text, /verified/);
+  let receipt;
+  for (let attempt = 0; attempt < 100 && !receipt; attempt++) {
+    receipt = deliveries.findLast(({ customType }) => customType === teamHandoffType);
+    if (!receipt) await delay(10);
+  }
+  assert.ok(receipt, "verified completion receipt is handed back to Main");
+  assert.deepEqual(team.snapshot().verification.results.find(({ id }) => id === optional.id), { id: optional.id, status: "not run", details: "not run — optional/manual" });
+  assert.deepEqual(team.snapshot().acceptanceChecks.find(({ id }) => id === optional.id).details, "not run — optional/manual");
+  assert.match(receipt.content, /not run — optional\/manual/);
+  assert.match(team.snapshot().verification.results.find(({ id }) => id === check.id).details, /Approved candidate Node test: one selected test passed/);
+  assert.equal(team.snapshot().phase, "done");
+  assert.equal(team.snapshot().disposition, undefined, "completion does not apply or discard the result");
 });
 
 for (const bounded of [false, true]) test(bounded

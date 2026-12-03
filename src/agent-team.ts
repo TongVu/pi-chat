@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { INLINE_TEXT_LIMIT, inlineAttachmentBlocks, parseAttachments } from "./chat-attachments.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { registeredAcceptanceChecks } from "./team-checks.ts";
+import { registeredAcceptanceChecks, validatePlannedTeamTest } from "./team-checks.ts";
 
 const exec = promisify(execFile);
 export const teamThinkingLevel = "high";
@@ -302,12 +302,12 @@ function teamMarkdown(markdown: string) {
   try { return { markdown, html: renderMarkdown(markdown).html }; }
   catch { return { markdown, html: null }; }
 }
-type AcceptanceCheck = { id: string; observe: string; expected: string };
+type AcceptanceCheck = { id: string; observe: string; expected: string; disposition: "required" | "unsupported" | "optional-manual"; selection?: { file: string; name: string }; runner?: "registered"; reason?: string };
 type CheckObservation = { id: string; status: "pass" | "fail" | "not run"; details: string };
 export type VerificationBinding = { taskId: string; round: number; stage: "verify"; pause: number; candidateId: string };
 type Verification = { binding: VerificationBinding; status: "awaiting" | "failed" | "not-run" | "verified" | "changed"; results: CheckObservation[] };
 class CandidateChanged extends Error {}
-const checksFormat = ' For a successful report include "acceptanceChecks": 1–12 records {"id":"stable-lowercase-id","observe":"concrete observable check","expected":"expected result"}. Keep each description under 800 characters. No commands are automatically executed.';
+const checksFormat = ' For a successful report include "acceptanceChecks": 1–12 records with stable id, observe (what assertion is inspected), expected and disposition. Required rows MUST specify either selection:{"file":"exact/relative.test.mjs","name":"Exact top-level Node test name"}, runner:"registered" (only for an exact applicable registry record), or disposition:"unsupported" plus reason. Optional manual rows use disposition:"optional-manual" and reason; they are tracked but never blockers or passes. Registered checks are usable only by an exact registered record. No commands are automatically executed.';
 function boundedText(text: unknown, max: number): text is string {
   return typeof text === "string" && !!text.trim() && text.length <= max;
 }
@@ -315,23 +315,34 @@ function validatedChecks(value: unknown): AcceptanceCheck[] | undefined {
   if (!Array.isArray(value) || value.length < 1 || value.length > 12) return;
   const checks: AcceptanceCheck[] = [];
   for (const item of value) {
-    if (!item || Object.keys(item).length !== 3 || typeof item.id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(item.id) ||
-        checks.some(({ id }) => id === item.id) || !boundedText(item.observe, 800) || !boundedText(item.expected, 800)) return;
-    checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim() });
+    if (!item || typeof item.id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(item.id) || checks.some(({ id }) => id === item.id) ||
+        !boundedText(item.observe, 800) || !boundedText(item.expected, 800)) return;
+    if (item.disposition === "required" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,selection" &&
+        item.selection && Object.keys(item.selection).sort().join(",") === "file,name" && boundedText(item.selection.file, 240) && boundedText(item.selection.name, 180)) {
+      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "required", selection: { file: item.selection.file, name: item.selection.name } });
+    } else if (item.disposition === "required" && item.runner === "registered" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,runner") {
+      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "required", runner: "registered" });
+    } else if (item.disposition === "unsupported" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,reason" && boundedText(item.reason, 800)) {
+      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "unsupported", reason: item.reason.trim() });
+    } else if (item.disposition === "optional-manual" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,reason" && boundedText(item.reason, 800)) {
+      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "optional-manual", reason: item.reason.trim() });
+    } else return;
   }
   return checks;
 }
 function checkedObservations(value: unknown, checks: AcceptanceCheck[]): CheckObservation[] {
-  if (!Array.isArray(value) || value.length !== checks.length) throw new Error("Report an observed result for every acceptance check.");
+  const required = checks.filter(({ disposition }) => disposition === "required");
+  if (!Array.isArray(value) || value.length !== required.length) throw new Error("Submit evidence only for every required check ID; optional/manual rows are not evidence.");
   const observations = new Map<string, CheckObservation>();
   for (const item of value) {
-    if (!item || Object.keys(item).length !== 3 || !checks.some(({ id }) => id === item.id) || observations.has(item.id) ||
+    if (!item || Object.keys(item).length !== 3 || !required.some(({ id }) => id === item.id) || observations.has(item.id) ||
         !["pass", "fail", "not run"].includes(item.status) || !boundedText(item.details, 1200)) {
-      throw new Error("Use each check ID once with pass, fail or not run and nonempty observed details (up to 1,200 characters).");
+      throw new Error("Use each required check ID once with pass, fail or not run and nonempty observed details (up to 1,200 characters).");
     }
     observations.set(item.id, { id: item.id, status: item.status, details: item.details.trim() });
   }
-  return checks.map(({ id }) => observations.get(id)!);
+  return checks.map(({ id, disposition }) => disposition === "optional-manual"
+    ? { id, status: "not run", details: "not run — optional/manual" } : observations.get(id)!);
 }
 function resultOf(text) {
   try {
@@ -435,6 +446,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
   let reviewedOutcome: typeof outcome;
   let includeProductOwner = false;
   let acceptanceChecks: AcceptanceCheck[] = [];
+  let coverageResolutionIds = new Set<string>();
   let verification: Verification | undefined;
   let evidenceInFlight: Verification | undefined;
   let reissuedVerification = false;
@@ -477,9 +489,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     let delivered = false;
     try {
       delivered = publishBlocker({ taskId, round, role: roleId, stage: id, pause: role.pause, report: role.report.slice(0, 4000),
-        brief, feedback, workspace: { ...workspace }, ...(reviewCandidateId && { reviewCandidateId }), ...(id === "verify" && verification && {
-          acceptanceChecks: structuredClone(acceptanceChecks), verification: structuredClone(verification),
-        }) });
+        brief, feedback, workspace: { ...workspace }, ...(reviewCandidateId && { reviewCandidateId }),
+        ...(acceptanceChecks.length && { acceptanceChecks: structuredClone(acceptanceChecks) }),
+        ...(id === "verify" && verification && { verification: structuredClone(verification) }) });
     } catch { /* Keep the blocker visible in Teams if delivery fails. */ }
     if (!delivered) issue = "Could not hand off this blocker to the original Main chat. The role is still paused.";
   }
@@ -507,6 +519,30 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     if (await identifyCandidate(currentWorkspace).catch(() => undefined) !== candidateId) {
       throw new CandidateChanged("The reviewed candidate changed or cannot be compared completely.");
     }
+  }
+  async function validateAcceptancePlan(nextChecks: AcceptanceCheck[], cwd: string) {
+    const priorChecks = structuredClone(acceptanceChecks);
+    if (priorChecks.some((prior) => {
+      const next = nextChecks.find(({ id }) => id === prior.id);
+      const changed = !next || JSON.stringify(next) !== JSON.stringify(prior);
+      if (changed && coverageResolutionIds.has(prior.id)) return false;
+      if (!next || next.observe !== prior.observe || next.expected !== prior.expected) return true;
+      if (prior.disposition === "unsupported") return next.disposition !== "unsupported" && next.disposition !== "required";
+      return changed;
+    })) return { error: "The blocked acceptance plan is frozen. Preserve every criterion ID and its exact observe/expected assertion; only a previously unsupported required row may be replaced with directly equivalent required evidence. Removal or downgrade requires an explicit Main-confirmed user coverage decision. Optional/manual and supported selections cannot be dropped or changed." };
+    const required = nextChecks.filter(({ disposition }) => disposition === "required");
+    const unsupported = nextChecks.filter(({ disposition }) => disposition === "unsupported");
+    const selected = new Set<string>();
+    for (const check of required) {
+      const key = check.runner ? `registered\\u0000${check.id}` : `${check.selection!.file}\\u0000${check.selection!.name}`;
+      if (selected.has(key)) return { error: `Duplicate evidence selection for ${check.id}.` };
+      selected.add(key);
+      try {
+        if (!await validatePlannedTeamTest(check, cwd, check.selection)) return { error: `The planned Node test selection for ${check.id} is invalid.` };
+      } catch (error) { return { error: `The planned Node test selection for ${check.id} is invalid: ${error.message}` }; }
+    }
+    if (!required.length && !unsupported.length) return { error: "At least one required executable check is needed; optional manual rows alone cannot complete the gate." };
+    return { priorChecks, unsupported };
   }
   function schedule() {
     const generation = taskGeneration, scheduledTaskId = taskId;
@@ -647,10 +683,27 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         }
         if (phase !== "active" || !currentTask()) return;
         if (interrupted) result = { status: "blocked", report: interrupted.report };
+        if (id === "checks" && result?.status === "blocked" && result.acceptanceChecks) {
+          const validation = await validateAcceptancePlan(result.acceptanceChecks, runWorkspace!.cwd);
+          if (validation.error) result.report += ` The supplied checklist was not accepted: ${validation.error}`;
+          else {
+            acceptanceChecks = result.acceptanceChecks;
+            coverageResolutionIds.clear();
+            const unsupported = validation.unsupported ?? [];
+            if (unsupported.length) result.report += ` Required criteria remain unsupported: ${unsupported.map(({ id, reason }) => `${id}: ${reason}`).join("; ")}. Main must find directly equivalent supported evidence or ask the user for an explicit coverage decision; a narrower check cannot substitute.`;
+          }
+        }
         if (result?.status === "done") {
           if (id === "checks") {
-            if (result.acceptanceChecks) { acceptanceChecks = result.acceptanceChecks; break; }
-            result = { status: "retry", report: "A successful Test Lead plan needs 1–12 uniquely identified, concrete observations and expected results." };
+            if (result.acceptanceChecks) {
+              const validation = await validateAcceptancePlan(result.acceptanceChecks, runWorkspace!.cwd);
+              if (validation.error) { result = { status: "retry", report: validation.error }; continue; }
+              acceptanceChecks = result.acceptanceChecks;
+              coverageResolutionIds.clear();
+              if (validation.unsupported?.length) {
+                result = { status: "blocked", report: `Planning blocked before implementers start. Required criteria have no supported runner: ${validation.unsupported.map(({ id, reason }) => `${id}: ${reason}`).join("; ")}. Main must find directly equivalent supported evidence for each criterion or ask the user for an explicit requirement/coverage trade-off; a narrower check cannot substitute.` };
+              } else break;
+            } else result = { status: "retry", report: "A successful Test Lead plan needs 1–12 concrete, uniquely identified checks with an explicit executable or optional/manual disposition." };
           } else if (id !== "scope") break;
           else if (result.plannedChanges) {
             plannedChanges = result.plannedChanges.map(teamMarkdown);
@@ -727,7 +780,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     },
     snapshot(role?) {
       if (role !== undefined && !Object.hasOwn(state, role)) throw new Error("Unknown team role.");
-      return { phase, revision, taskId, taskGeneration, canStart: phase === "idle" || (phase === "stopped" && !!disposition), round, maxRounds: maxTeamRounds, brief, taskBrief, plannedChanges, feedback, disposition, mainChatManaged: !!captureBlocker, workspace, result: outcome, includeProductOwner, acceptanceChecks: structuredClone(acceptanceChecks), verification: verification && structuredClone(verification), ...(phase === "done" && outcome && applyToken ? { applyToken } : {}), issue, modelChoices, settings: structuredClone(settings), roles: Object.values(state).map(({ messages, ...data }) => ({ ...data, active: data.id !== "po" || includeProductOwner, ...settings[data.id], settingsFallback: settingsFallbacks[data.id] })), messages: role === undefined ? undefined : state[role].messages };
+      return { phase, revision, taskId, taskGeneration, canStart: phase === "idle" || (phase === "stopped" && !!disposition), round, maxRounds: maxTeamRounds, brief, taskBrief, plannedChanges, feedback, disposition, mainChatManaged: !!captureBlocker, workspace, result: outcome, includeProductOwner, acceptanceChecks: structuredClone(acceptanceChecks.map((check) => check.disposition === "optional-manual"
+        ? { ...check, status: "not run", details: "not run — optional/manual" } : check)), verification: verification && structuredClone(verification), ...(phase === "done" && outcome && applyToken ? { applyToken } : {}), issue, modelChoices, settings: structuredClone(settings), roles: Object.values(state).map(({ messages, ...data }) => ({ ...data, active: data.id !== "po" || includeProductOwner, ...settings[data.id], settingsFallback: settingsFallbacks[data.id] })), messages: role === undefined ? undefined : state[role].messages };
     },
     updateSettings(role, requested) {
       if (!Object.hasOwn(settings, role)) throw new Error("Unknown team role.");
@@ -803,6 +857,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
           earlierDirectionsOmitted = false;
           includeProductOwner = selectedPO;
           acceptanceChecks = [];
+          coverageResolutionIds.clear();
           verification = evidenceInFlight = undefined;
           reissuedVerification = false;
           outcome = reviewedOutcome = undefined;
@@ -847,7 +902,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       disposition = "discarded";
       close();
     },
-    resume(role, pause, direction, returnTo?: "backend" | "frontend") {
+    resume(role, pause, direction, returnTo?: "backend" | "frontend", coverageDecision?: { userApproved: true; criterionIds: string[] }) {
       if (phase !== "active" || !Object.hasOwn(state, role) || state[role].status !== "paused" || state[role].pause !== pause) throw new Error("That role is not waiting for this direction.");
       if (typeof direction !== "string" || !direction.trim() || direction.length > 8000) throw new Error("Enter direction (up to 8,000 characters).");
       const id = Object.keys(jobs).find((id) => jobs[id] === "paused" && stages[id].role === role);
@@ -855,6 +910,15 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (evidenceInFlight && id === "verify") throw new Error("Wait for the evidence submission to finish.");
       if (returnTo !== undefined && (!(id === "review" || id === "verify") || (returnTo !== "backend" && returnTo !== "frontend"))) {
         throw new Error("Only a paused final review or verification can return work to Backend or Frontend.");
+      }
+      if (coverageDecision !== undefined) {
+        if (id !== "checks" || !coverageDecision || coverageDecision.userApproved !== true ||
+            Object.keys(coverageDecision).sort().join(",") !== "criterionIds,userApproved" || !Array.isArray(coverageDecision.criterionIds) ||
+            coverageDecision.criterionIds.length < 1 || coverageDecision.criterionIds.some((criterionId) => typeof criterionId !== "string" ||
+              !acceptanceChecks.some(({ id: checkId }) => checkId === criterionId)) || new Set(coverageDecision.criterionIds).size !== coverageDecision.criterionIds.length) {
+          throw new Error("Coverage changes require an explicit Main-confirmed user decision naming existing criteria at a paused checks stage.");
+        }
+        coverageResolutionIds = new Set(coverageDecision.criterionIds);
       }
       if (id === "verify" && !returnTo && !["not-run", "changed"].includes(verification?.status ?? "")) {
         throw new Error("Submit observed evidence from the live Main verification handoff, or send a specific defect back to its implementer. Direction alone cannot verify the candidate.");
@@ -916,11 +980,12 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         await checkCandidate(currentWorkspace, pending.binding.candidateId);
         if (!current()) throw new Error("The Teams task or Main branch changed while checking evidence.");
         pending.results = observations;
-        pending.status = observations.some(({ status }) => status === "fail") ? "failed"
-          : observations.some(({ status }) => status === "not run") ? "not-run" : "verified";
+        const requiredResults = observations.filter(({ id }) => acceptanceChecks.find((check) => check.id === id)?.disposition === "required");
+        pending.status = requiredResults.some(({ status }) => status === "fail") ? "failed"
+          : requiredResults.some(({ status }) => status !== "pass") ? "not-run" : "verified";
         const role = state.testLead;
         if (pending.status === "verified") {
-          reports.verify = role.report = "Main recorded observed passes for every acceptance check on this candidate.";
+          reports.verify = role.report = "Main recorded observed passes for every required acceptance check on this candidate. Optional/manual rows remain visibly unrun.";
           jobs.verify = role.status = "done";
           schedule();
         } else {

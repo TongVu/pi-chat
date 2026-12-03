@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -40,7 +40,7 @@ function nodeTestPlan(check: Check, cwd: string, file: string, name: string, reg
   const args = ["--import", join(host, "src", "team-check-loader.mjs"), "--test", "--test-timeout=30000", "--test-reporter=tap", `--test-name-pattern=^${escapePattern(name)}$`, file];
   return Object.freeze({ check: Object.freeze({ ...check }), cwd, file, name, registered, executable: process.execPath, args: Object.freeze(args) });
 }
-export async function prepareTeamTest(check: Check, cwd: string, selection?: TeamTestSelection) {
+export async function prepareTeamTest(check: Check, cwd: string, selection?: TeamTestSelection, options: { allowMissing?: boolean } = {}) {
   const fixed = registeredTeamCheck(check);
   if (fixed) {
     if (selection) throw new Error(`Cannot replace the registered runner for ${check.id}.`);
@@ -56,15 +56,40 @@ export async function prepareTeamTest(check: Check, cwd: string, selection?: Tea
       typeof name !== "string" || !name.trim() || name.trim() !== name || name.length > 180 || /[\p{C}\p{Zl}\p{Zp}]/u.test(name)) {
     throw new Error("Select a relative .test.mjs file and one exact, printable Node test name.");
   }
-  const root = await realpath(cwd);
+  const root = await realpath(cwd).catch((error) => options.allowMissing && error.code === "ENOENT" ? cwd : Promise.reject(error));
   const path = join(root, file);
-  if (await realpath(path).catch(() => undefined) !== path || !(await lstat(path).catch(() => undefined))?.isFile()) return;
+  // Existing components must be ordinary directories/files, never symlink aliases.
+  const absolute = resolve(path);
+  if (!absolute.startsWith(`${resolve(root)}${sep}`)) throw new Error("The selected test path must stay inside the candidate.");
+  let component = resolve(root);
+  let missing = false;
+  for (const part of file.split("/")) {
+    component = join(component, part);
+    const stat = await lstat(component).catch((error) => { if (error.code === "ENOENT") return undefined; throw error; });
+    if (!stat) { missing = true; break; }
+    if (stat.isSymbolicLink() || (component !== path && !stat.isDirectory())) throw new Error("The selected test path cannot contain symlinks or non-directory parents.");
+  }
+  if (missing) {
+    if (options.allowMissing) return nodeTestPlan(check, cwd, path, name, false);
+    return;
+  }
+  const target = await lstat(path).catch((error) => { if (error.code === "ENOENT") return undefined; throw error; });
+  // Planning permits a genuinely absent future test file, never an existing directory,
+  // symlink, socket, or other non-file with a test-looking name.
+  if (!target?.isFile() || target.isSymbolicLink()) return;
+  if (await realpath(path).catch(() => undefined) !== path) return;
   return nodeTestPlan(check, cwd, path, name, false);
+}
+
+// Validate an agreed selection at planning time without requiring candidate test files
+// to exist before implementers have had a chance to create them.
+export async function validatePlannedTeamTest(check: Check, cwd: string, selection?: TeamTestSelection) {
+  return prepareTeamTest(check, cwd, selection, { allowMissing: true });
 }
 
 // Execute only the immutable host-shaped plan that was shown to the operator.
 // Test modules load candidate code as the local user. This is not a sandbox.
-export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, signal?: AbortSignal) {
+export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, signal?: AbortSignal, canLaunch?: () => boolean) {
   const { check, cwd, executable, args, name, registered } = plan;
   const notRun = (details: string) => ({ id: check.id, status: "not run" as const, details });
   if (signal?.aborted) return notRun("The approved runner was interrupted.");
@@ -74,9 +99,23 @@ export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, sig
     const opts = { cwd, signal, timeout: 45_000, maxBuffer: 512 * 1024,
       env: { HOME: temp, TMPDIR: temp, PI_CHAT_VERIFICATION_CANDIDATE: await realpath(cwd) } };
     let stdout = "", code: unknown = 0;
+    if (canLaunch && !canLaunch()) return notRun("Execution unavailable: project trust or UI capability was withdrawn before launch. No test was started.");
     try { ({ stdout } = await exec(executable, args, opts)); }
-    catch (error) { stdout = typeof error.stdout === "string" ? error.stdout : ""; code = error.code; }
-    if (signal?.aborted) return notRun("The approved runner was interrupted.");
+    catch (error) {
+      stdout = typeof error.stdout === "string" ? error.stdout : "";
+      code = error.code;
+      if (signal?.aborted || error.code === "ABORT_ERR") return notRun("Execution interrupted: the approved Node runner was aborted before a complete result.");
+      // Only numeric child exit codes are completed test runs. Spawn failures, timeouts,
+      // output-limit errors and other host failures must never be interpreted as empty TAP.
+      if (typeof code !== "number") {
+        const reason = code === "ETIMEDOUT" || error.killed
+          ? "the approved Node runner timed out"
+          : code === "ENOENT" ? "the approved Node executable or test runner could not be started"
+            : "the approved Node runner failed before completing";
+        return notRun(`Execution unavailable: ${reason}.`);
+      }
+    }
+    if (signal?.aborted) return notRun("Execution interrupted: the approved Node runner was aborted before a complete result.");
     const status = observedTeamTest(stdout, code, name);
     const method = registered ? "Registered host Node test" : "Approved candidate Node test";
     if (status === "pass") return { id: check.id, status, details: `${method}: one selected test passed (${name}). ${check.expected}` };

@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { access, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JSDOM } from "jsdom";
+import { startChatPage } from "../web/app.js";
+import { registerChatExtension } from "../src/index.ts";
 import { AUTO_CHAT_SESSION } from "../src/resume-chat.ts";
 import { requestOwnedChat } from "../src/session-owner.ts";
 
@@ -45,6 +47,9 @@ test("Pi reload picks up changed local helper modules in the same process for /c
   const run = async () => {
     const loaded = await loadExtensions([entry], directory);
     assert.deepEqual(loaded.errors, []);
+    // This fixture invokes the extension without binding a Pi session.
+    loaded.runtime.getCommands = () => [];
+    loaded.runtime.getSettings = () => ({});
     extension = loaded.extensions[0];
     let link;
     await extension.commands.get("chat").handler("link", {
@@ -283,6 +288,154 @@ test("Pi --dashboard opens the dashboard at startup without advertising the laun
     session.dispose();
   }
   await assert.rejects(() => fetch(dashboard.origin, { signal: AbortSignal.timeout(3000) }));
+});
+
+test("installed Pi expands a browser skill command natively with an offline provider", { timeout: 15000 }, async (t) => {
+  const sdk = await import("@earendil-works/pi-coding-agent");
+  const { fauxProvider, fauxAssistantMessage } = await import("@earendil-works/pi-ai/providers/faux");
+  assert.equal(typeof sdk.createAgentSession, "function", "Pi SDK is required for the native expansion fixture");
+  assert.equal(typeof fauxProvider, "function", "Pi AI faux transport is required for the offline fixture");
+  const cwd = await mkdtemp(join(tmpdir(), "pi-chat-native-skill-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const priorAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(cwd, "agent");
+  t.after(() => {
+    if (priorAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = priorAgentDir;
+  });
+  const skillDir = join(cwd, ".pi", "skills", "feynman");
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(join(skillDir, "SKILL.md"), "---\nname: feynman\ndescription: Offline native expansion fixture\n---\nFIXTURE_SKILL_BODY_7d39\nExplain interference by analogy.\n");
+  const faux = fauxProvider({ provider: "pi-chat-native-skill-test", models: [{ id: "offline" }] });
+  const modelRuntime = await sdk.ModelRuntime.create({ authPath: join(cwd, "auth.json"), modelsPath: join(cwd, "models.json") });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const model = faux.getModel();
+  const settings = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, defaultProvider: model.provider,
+    defaultModel: model.id, defaultThinkingLevel: "off" });
+  const resources = new sdk.DefaultResourceLoader({ cwd, agentDir: join(cwd, "agent"), settingsManager: settings,
+    skillsOverride: ({ skills, ...result }) => ({ ...result, skills: skills.filter(({ filePath }) => filePath === join(skillDir, "SKILL.md")) }),
+    extensionFactories: [(pi) => registerChatExtension(pi, async () => {})] });
+  await resources.reload();
+  const extensionLoad = resources.getExtensions();
+  assert.deepEqual(extensionLoad.errors, [], `Pi adapter load errors: ${JSON.stringify(extensionLoad.errors)}`);
+  assert.equal(extensionLoad.extensions.length, 1, `Expected the disposable chat adapter to load: ${JSON.stringify(extensionLoad.errors)}`);
+  const sessionDir = join(cwd, "sessions");
+  const sessionManager = sdk.SessionManager.create(cwd, sessionDir);
+  const { session } = await sdk.createAgentSession({ cwd, agentDir: join(cwd, "agent"), modelRuntime, model,
+    settingsManager: settings, resourceLoader: resources, sessionManager, noTools: true });
+  let link;
+  const providerUsers = [];
+  faux.setResponses(["explain wave interference", "describe diffraction"].map((topic) => (context) => {
+    providerUsers.push(context.messages.findLast(({ role }) => role === "user"));
+    return fauxAssistantMessage(`Native expansion handled ${topic}.`);
+  }));
+  const errors = [];
+  let dom;
+  await session.bindExtensions({ mode: "tui", onError: (error) => errors.push(error), uiContext: {
+    notify(message) { if (message.includes("http://127.0.0.1:")) link = message.split(": ").at(-1); },
+    setStatus() {},
+  } });
+  try {
+    const chatCommand = session.extensionRunner.getCommand("chat");
+    assert.ok(chatCommand, `Loaded adapter did not register /chat: ${JSON.stringify(session.extensionRunner.getCommandDiagnostics())}`);
+    await chatCommand.handler("link", session.extensionRunner.createCommandContext());
+    assert.ok(link, JSON.stringify(errors));
+    const url = new URL(link);
+    const postBodies = [], postResponses = [], browserPolls = [];
+    dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"), { url, runScripts: "outside-only" });
+    Object.defineProperty(dom.window.document, "visibilityState", { get: () => "visible" });
+    dom.window.fetch = async (path, options = {}) => {
+      const target = new URL(path, url.origin);
+      const isChatPost = target.pathname === "/api/chat" && options.method === "POST";
+      if (isChatPost) postBodies.push(JSON.parse(options.body));
+      const headers = new Headers(options.headers ?? {});
+      headers.set("Origin", url.origin);
+      const response = await fetch(target, { ...options, headers, signal: options.signal ?? AbortSignal.timeout(5000) });
+      if (isChatPost) postResponses.push({ status: response.status, data: await response.clone().json() });
+      if (target.pathname === "/api/response" && options.method !== "POST") browserPolls.push(await response.clone().json());
+      return response;
+    };
+    await startChatPage(dom.window);
+    const input = dom.window.document.getElementById("chat-input");
+    const options = dom.window.document.getElementById("chat-skill-options");
+    const keyEnter = () => input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    const waitFor = async (predicate, label) => {
+      for (let attempt = 0; attempt < 300; attempt++) {
+        if (await predicate()) return;
+        await delay(10);
+      }
+      assert.fail(`Timed out waiting for ${label}`);
+    };
+    const waitForIdleBrowserPoll = async () => {
+      const before = browserPolls.length;
+      dom.window.document.dispatchEvent(new dom.window.Event("visibilitychange"));
+      await waitFor(() => browserPolls.slice(before).some(({ busy }) => busy === false), "idle browser response poll");
+    };
+    const state = async () => (await fetch(`${url.origin}/api/response`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin },
+    })).json();
+    assert.deepEqual((await state()).skills, [{ name: "feynman", description: "Offline native expansion fixture" }]);
+
+    input.value = "/skill"; input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new dom.window.Event("input"));
+    assert.equal(options.hidden, false);
+    options.querySelector('[role="option"]').click();
+    assert.equal(input.value, "/skill:feynman ");
+    assert.equal(postBodies.length, 0, "selection through the real composer does not POST");
+    input.value += "explain wave interference"; input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new dom.window.Event("input"));
+    keyEnter();
+    await waitFor(() => postBodies.length === 1, "first raw browser POST");
+    await waitFor(() => postResponses.length === 1 && postResponses[0].status === 200, "first accepted browser response");
+    assert.equal(postBodies.length, 1);
+    assert.equal(postBodies[0].text, "/skill:feynman explain wave interference");
+    await waitFor(() => input.value === "", "first acknowledged draft clear");
+    await session.waitForIdle();
+    await waitForIdleBrowserPoll();
+    assert.equal(input.value, "", "second draft begins only after the first acknowledged draft was cleared");
+
+    input.value = "/skill:feynman describe diffraction"; input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new dom.window.Event("input"));
+    const sendButton = dom.window.document.getElementById("chat-send");
+    await waitFor(() => sendButton.type === "submit" && !sendButton.disabled, "enabled submit control for the second draft");
+    dom.window.document.getElementById("chat-form").requestSubmit();
+    await waitFor(() => postBodies.length === 2, "second raw browser POST");
+    await waitFor(() => postResponses.length === 2 && postResponses[1].status === 200, "second accepted browser response");
+    assert.equal(postBodies.length, 2);
+    assert.equal(postBodies[1].text, "/skill:feynman describe diffraction");
+    await waitFor(() => input.value === "", "second acknowledged draft clear");
+    await session.waitForIdle();
+    await waitForIdleBrowserPoll();
+    assert.equal(faux.state.callCount, 2);
+    const acceptedUsers = sessionManager.getBranch().filter((entry) => entry.type === "message" && entry.message.role === "user");
+    for (const [index, topic] of ["explain wave interference", "describe diffraction"].entries()) {
+      const accepted = acceptedUsers[index];
+      const acceptedText = typeof accepted.message.content === "string" ? accepted.message.content : accepted.message.content.map((block) => block.text ?? "").join("\n");
+      assert.match(acceptedText, /FIXTURE_SKILL_BODY_7d39/);
+      assert.match(acceptedText, new RegExp(topic));
+      const providerText = providerUsers[index].content.map((block) => block.text ?? "").join("\n");
+      assert.match(providerText, /FIXTURE_SKILL_BODY_7d39/);
+      assert.match(providerText, new RegExp(topic));
+    }
+    const liveProjection = await state();
+    assert.match(liveProjection.messages.map(({ text }) => text).join("\n"), /FIXTURE_SKILL_BODY_7d39/);
+
+    const savedManager = sdk.SessionManager.create(cwd, sessionDir);
+    for (const entry of acceptedUsers) savedManager.appendMessage(entry.message);
+    savedManager.appendSessionInfo("Saved native skill projection fixture");
+    const listingResponse = await fetch(`${url.origin}/api/sessions`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin } });
+    assert.equal(listingResponse.status, 200);
+    const listing = await listingResponse.json();
+    assert.ok(listing.sessions.some(({ id }) => id === savedManager.getSessionId()), "fixture is exposed by the real saved-session catalog");
+    const savedResponse = await fetch(`${url.origin}/api/session?${new URLSearchParams({ id: savedManager.getSessionId() })}`, {
+      headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin },
+    });
+    assert.equal(savedResponse.status, 200);
+    const savedProjection = await savedResponse.json();
+    assert.match(savedProjection.messages.map(({ text }) => text).join("\n"), /FIXTURE_SKILL_BODY_7d39/);
+    assert.match(savedProjection.messages.map(({ text }) => text).join("\n"), /describe diffraction/);
+  } finally {
+    dom?.window.close();
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    session.dispose();
+  }
 });
 
 test("installed Pi accepts a browser prompt before the model finishes, then exposes the reply", {

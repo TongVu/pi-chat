@@ -108,7 +108,8 @@
               <path class="collapse-icon" d="M21 3l-7 7m0-6v6h6M3 21l7-7m-6 0h6v6"/>
             </svg>
           </button>
-          <textarea id="chat-input" aria-label="Message" rows="2" maxlength="32000" placeholder="Write a message or paste a screenshot…"></textarea>
+          <textarea id="chat-input" aria-label="Message" role="combobox" aria-haspopup="listbox" rows="2" maxlength="32000" placeholder="Write a message or paste a screenshot…" aria-autocomplete="list" aria-controls="chat-skill-options" aria-expanded="false"></textarea>
+          <ul id="chat-skill-options" class="chat-skill-options" role="listbox" aria-label="Skills" hidden></ul>
           <input id="chat-file" type="file" multiple hidden>
           <ul id="chat-attachments" class="attachment-list" aria-label="Files in your draft" hidden></ul>
           <p id="chat-attachment-error" role="alert"></p>

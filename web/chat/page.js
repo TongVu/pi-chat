@@ -231,6 +231,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     if (data.mode !== "chat" || !Array.isArray(data.messages)) throw new Error("Chat data is unavailable. Reopen from Pi.");
     const sessionName = data.sessionName?.trim();
     updateSessionTitle(sessionName);
+    composer.setSkills(data.skills);
     if (data.subchatOrigin) {
       originReplyId = data.subchatOrigin.replyId;
       const { parentName } = data.subchatOrigin;

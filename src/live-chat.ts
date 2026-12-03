@@ -3,6 +3,7 @@ import { formatChatAnnotations } from "./annotations.ts";
 import { annotationImagesAt, INLINE_TEXT_LIMIT, inlineAttachmentBlocks, parseAttachments, saveChatAttachments } from "./chat-attachments.ts";
 import { renderChatEntry, readChatImage } from "./chat-transcript.ts";
 import { isBranchableReply, subchatOrigin } from "./session-explorer.ts";
+import { isDirectSkillInvocation } from "./chat-skills.ts";
 
 function validateSessionName(name) {
   if (typeof name !== "string" || !name.trim() || name.trim().length > 100 || /[\u0000-\u001f\u007f]/.test(name)) {
@@ -11,7 +12,7 @@ function validateSessionName(name) {
   return name.trim();
 }
 
-export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSessionName, setSessionName, getBranch, onBranch, isIdle, getContextUsage, getModelSettings, setModelSettings, onCompact, getStoppableRequestId, onStop, onSend, team, helpers }) {
+export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSessionName, setSessionName, getBranch, onBranch, isIdle, getContextUsage, getModelSettings, setModelSettings, onCompact, getStoppableRequestId, onStop, onSend, getSkills, getCommands, team, helpers }) {
   const rendered = new Map();
   const requests = new Map();
   let inFlight = false;
@@ -51,7 +52,7 @@ export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSess
       const messages = branch.slice(index + 1).map(render).filter(Boolean);
       const state = status(branch);
       const origin = after === null && subchatOrigin(branch, getSessionId?.());
-      reply(200, { ...(origin ? { subchatOrigin: origin } : {}), mode: "chat", protocol: 2, annotationImages: true, team: team ? true : undefined, teamPolling: team?.pollState, helpersRevision: helpers?.revision, sessionId: getSessionId?.(), sessionName: getSessionName?.(), cursor: branch.at(-1)?.id ?? null, messages, busy: state === "working", failed: state === "error", stoppableRequestId: stoppableRequestId(), contextUsage: getContextUsage?.(), canCompact: typeof onCompact === "function" && branch.some((entry) => entry.type === "message" && entry.message.role === "user") });
+      reply(200, { ...(origin ? { subchatOrigin: origin } : {}), mode: "chat", protocol: 2, annotationImages: true, skills: getSkills?.() ?? [], team: team ? true : undefined, teamPolling: team?.pollState, helpersRevision: helpers?.revision, sessionId: getSessionId?.(), sessionName: getSessionName?.(), cursor: branch.at(-1)?.id ?? null, messages, busy: state === "working", failed: state === "error", stoppableRequestId: stoppableRequestId(), contextUsage: getContextUsage?.(), canCompact: typeof onCompact === "function" && branch.some((entry) => entry.type === "message" && entry.message.role === "user") });
     },
     async modelSettings(reply, checkCurrent, change?) {
       if (!getModelSettings || (change && !setModelSettings)) {
@@ -177,7 +178,8 @@ export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSess
           }
           const caption = text.trim();
           if (attachments === undefined) {
-            prompt = caption;
+            // Do not normalize a command-looking draft into a leading-token invocation.
+            prompt = /^\s+\//.test(text) ? text : caption;
           } else {
             const { items, textTotal } = parseAttachments(attachments, { allowAnsiColor: true });
             prompt = caption ? [{ type: "text", text: caption }] : [];
@@ -202,8 +204,11 @@ export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSess
             }
             // Keep helper authorization tied to the original browser submission, not the transformed prompt.
             // Attachments and annotation/note context are evidence, never dispatch authority.
+            const expandSkill = annotations === undefined && attachments === undefined &&
+              isDirectSkillInvocation(text, getCommands?.() ?? []);
             await onSend(prompt, annotations === undefined ? requestId : undefined, {
-              source: "browser", helperEligible: annotations === undefined && attachments === undefined,
+              source: "browser", helperEligible: annotations === undefined && attachments === undefined && !expandSkill,
+              expandSkill,
             });
           } catch (error) {
             await upload?.discard();

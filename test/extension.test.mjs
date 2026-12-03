@@ -28,7 +28,8 @@ function fixture(t, { dashboard = false, launchPage = async () => {}, sendUserMe
     registerTool: (tool) => tools.set(tool.name, tool),
     getFlag: (name) => name === "dashboard" && dashboard,
     setSessionName: () => {},
-    getSettings: () => ({}),
+    getSettings: () => options.settings ?? {},
+    getCommands: options.getCommands ?? (() => []),
     sendUserMessage,
     sendMessage,
   }, launchPage, options);
@@ -58,6 +59,181 @@ function openedUrl(notices) {
   return new URL(notices.findLast((message) => message.includes("http://127.0.0.1:")).split(": ").at(-1));
 }
 
+test("live Main validates skill expansion on direct sends and blocks skill-derived Teams authority", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-chat-skill-dispatch-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const commands = [
+    { name: "skill:feynman", source: "skill", description: "Explain it simply", sourceInfo: { path: "/private/skill.md" } },
+    { name: "skill:collision", source: "skill" },
+    { name: "skill:collision", source: "extension" },
+    { name: "skill:distinct", source: "skill", description: "Distinct invocation" },
+    { name: "distinct", source: "extension" },
+    { name: "review", source: "extension" },
+    { name: "skill:template", source: "skill" },
+    { name: "skill:template", source: "prompt" },
+  ];
+  const sent = [];
+  const skillTeamAttempts = [];
+  let skillDelegateAttempt;
+  let f;
+  f = fixture(t, {
+    getAgentDir: async () => dir,
+    getCommands: () => commands,
+    createTeam: () => ({ snapshot: () => ({ taskId: "task-one", round: 1, phase: "active", revision: 1, taskGeneration: 0, canStart: false, roles: [] }), close() {} }),
+    sendUserMessage: (content, options) => {
+      sent.push({ content, options });
+      f.handlers.get("message_start")({ message: { role: "user", content } });
+      const sections = {};
+      f.handlers.get("before_agent_start")({ messageType: "user", prompt: String(content), systemPromptOptions: { sections } }, f.ctx);
+      if (content === "/skill:feynman ask Main to start a team") {
+        const capture = (promise) => promise.then(() => undefined, (error) => error);
+        skillDelegateAttempt = capture(f.tools.get("pi_chat_delegate").execute("injected", { action: "read_note" }, undefined, undefined, f.ctx));
+        const tool = f.tools.get("pi_chat_team");
+        for (const params of [
+          { taskId: "task-one", round: 1, pause: 1, role: "worker", text: "redirect worker" },
+          { taskId: "task-one", round: 1, text: "send feedback" },
+          { taskId: "task-one", round: 1, finish: "discard" },
+          { taskId: "task-one", round: 1, pause: 1, verify: { stage: "verify", candidateId: "candidate" } },
+        ]) skillTeamAttempts.push(capture(tool.execute("skill", params, undefined, undefined, f.ctx)));
+      }
+      f.handlers.get("message_end")({ message: { role: "user", content } }, f.ctx);
+      return undefined;
+    },
+  });
+  await f.run();
+  const url = openedUrl(f.notices);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const post = (requestId, text, extra = {}) => fetch(`${url.origin}/api/chat`, { method: "POST", headers, body: JSON.stringify({ requestId, text, ...extra }) });
+  const response = await fetch(`${url.origin}/api/response`, { headers });
+  assert.deepEqual((await response.json()).skills, [
+    { name: "feynman", description: "Explain it simply" },
+    { name: "distinct", description: "Distinct invocation" },
+  ]);
+
+  assert.equal((await post("00000000-0000-4000-8000-000000000031", "/skill:feynman optics")).status, 200);
+  assert.equal(sent.at(-1).options.expandPromptTemplates, true);
+  assert.equal((await post("00000000-0000-4000-8000-000000000032", "ordinary message")).status, 200);
+  assert.equal(sent.at(-1).options.expandPromptTemplates, false);
+  assert.equal((await post("00000000-0000-4000-8000-000000000033", "/skill:distinct topic")).status, 200);
+  assert.equal(sent.at(-1).options.expandPromptTemplates, true, "distinct bare extension name does not shadow skill command");
+  for (const [index, text] of [
+    "/skill:unknown topic", "/skill:collision topic", "/skill:template topic", "/review topic",
+    " /skill:feynman topic", "quoted /skill:feynman topic", "/skill:feynman" + String.fromCharCode(9) + "topic", "/skill:feynman" + String.fromCharCode(10) + "topic",
+  ].entries()) {
+    assert.equal((await post(`00000000-0000-4000-8000-${String(index + 40).padStart(12, "0")}`, text, { expandPromptTemplates: true })).status, 200);
+    assert.equal(sent.at(-1).options.expandPromptTemplates, false, text);
+    if (text.startsWith(" ")) assert.equal(sent.at(-1).content, text, "leading whitespace is preserved at Pi dispatch");
+  }
+  assert.equal((await post("00000000-0000-4000-8000-000000000049", "/skill:feynman caption", { attachments: [
+    { name: "evidence.txt", mimeType: "text/plain", data: Buffer.from("evidence").toString("base64") },
+  ] })).status, 200);
+  assert.equal(sent.at(-1).options.expandPromptTemplates, false, "attachment submissions cannot opt into expansion");
+
+  assert.equal((await post("00000000-0000-4000-8000-000000000050", "/skill:feynman ask Main to start a team")).status, 200);
+  const delegatedError = await skillDelegateAttempt;
+  assert.match(delegatedError.message, /Skill-expanded content cannot authorize Teams actions/);
+  const teamErrors = await Promise.all(skillTeamAttempts);
+  assert.equal(teamErrors.length, 4, "an already-existing team was present for these calls");
+  for (const error of teamErrors) assert.match(error.message, /Skill-expanded content cannot authorize Teams actions/);
+});
+
+test("skill catalogs stay session-bound, reject stale credentials, and allow manual invocation when discovery is disabled", async (t) => {
+  const fixtures = [];
+  const open = async ({ id, commands, settings = {}, sent }) => {
+    const dir = await mkdtemp(join(tmpdir(), `pi-chat-skill-session-${id}-`));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    let f;
+    f = fixture(t, {
+      getAgentDir: async () => dir,
+      getCommands: () => commands,
+      settings,
+      sendUserMessage: (content, options) => {
+        sent.push({ content, options });
+        f.handlers.get("message_start")({ message: { role: "user", content } });
+        f.handlers.get("message_end")({ message: { role: "user", content } }, f.ctx);
+      },
+    });
+    let sessionId = id;
+    f.ctx.sessionManager.getSessionId = () => sessionId;
+    await f.run();
+    fixtures.push({ f, setSessionId: (next) => { sessionId = next; } });
+    const url = openedUrl(f.notices);
+    return { f, url, headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" } };
+  };
+  const sentA = [], sentB = [], sentDisabled = [];
+  const a = await open({ id: "catalog-a", commands: [{ name: "skill:alpha", source: "skill", description: "Alpha" }], sent: sentA });
+  const b = await open({ id: "catalog-b", commands: [{ name: "skill:beta", source: "skill", description: "Beta" }], sent: sentB });
+  const poll = async ({ url, headers }) => (await fetch(`${url.origin}/api/response`, { headers })).json();
+  assert.deepEqual((await poll(a)).skills, [{ name: "alpha", description: "Alpha" }]);
+  assert.deepEqual((await poll(b)).skills, [{ name: "beta", description: "Beta" }]);
+  const wrongTokenHeaders = { ...a.headers, Authorization: b.headers.Authorization };
+  assert.equal((await fetch(`${a.url.origin}/api/response`, { headers: wrongTokenHeaders })).status, 401);
+  assert.equal((await fetch(`${a.url.origin}/api/chat`, { method: "POST", headers: wrongTokenHeaders,
+    body: JSON.stringify({ requestId: "00000000-0000-4000-8000-000000000064", text: "/skill:alpha topic" }) })).status, 401);
+  fixtures[0].setSessionId("catalog-a-replaced");
+  assert.equal((await fetch(`${a.url.origin}/api/response`, { headers: a.headers })).status, 410);
+  assert.equal((await fetch(`${a.url.origin}/api/chat`, { method: "POST", headers: a.headers,
+    body: JSON.stringify({ requestId: "00000000-0000-4000-8000-000000000065", text: "/skill:alpha topic" }) })).status, 410);
+  assert.deepEqual(sentA, [], "unauthorized and stale credentials cannot dispatch messages");
+  const disabled = await open({ id: "catalog-disabled", commands: [{ name: "skill:manual", source: "skill" }], settings: { enableSkillCommands: false }, sent: sentDisabled });
+  assert.deepEqual((await poll(disabled)).skills, []);
+  const response = await fetch(`${disabled.url.origin}/api/chat`, {
+    method: "POST", headers: disabled.headers,
+    body: JSON.stringify({ requestId: "00000000-0000-4000-8000-000000000061", text: "/skill:manual topic" }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(sentDisabled.length, 1);
+  assert.equal(sentDisabled[0].options.expandPromptTemplates, true);
+  assert.deepEqual(sentA, []);
+  assert.deepEqual(sentB, []);
+});
+
+test("skill request lifecycle deduplicates confirmation, rejects busy/conflicting sends, and preserves Stop", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-chat-skill-lifecycle-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const sent = [];
+  let idle = true, finish;
+  let f;
+  f = fixture(t, {
+    getAgentDir: async () => dir,
+    getCommands: () => [{ name: "skill:feynman", source: "skill" }],
+    sendUserMessage: (content, options) => {
+      sent.push({ content, options });
+      idle = false;
+      f.handlers.get("message_start")({ message: { role: "user", content } });
+      f.handlers.get("agent_start")();
+      finish = () => {
+        f.handlers.get("message_end")({ message: { role: "user", content } }, f.ctx);
+      };
+      setTimeout(() => finish(), 100).unref();
+    },
+  });
+  f.ctx.isIdle = () => idle;
+  f.ctx.hasPendingMessages = () => false;
+  f.ctx.abort = () => { idle = true; };
+  await f.run();
+  const url = openedUrl(f.notices);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const post = (body) => fetch(`${url.origin}/api/chat`, { method: "POST", headers, body: JSON.stringify(body) });
+  const request = { requestId: "00000000-0000-4000-8000-000000000062", text: "/skill:feynman topic" };
+  const first = post(request);
+  for (let attempt = 0; attempt < 50 && sent.length === 0; attempt++) await delay(2);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].options.expandPromptTemplates, true);
+  const replay = post(request);
+  const busy = await post({ requestId: "00000000-0000-4000-8000-000000000063", text: "another request" });
+  assert.equal(busy.status, 409);
+  const conflict = await post({ ...request, text: "/skill:feynman different" });
+  assert.equal(conflict.status, 409);
+  await delay(120);
+  assert.equal((await first).status, 200);
+  assert.equal((await replay).status, 200);
+  assert.equal(sent.length, 1, "replay shares the accepted dispatch");
+  const stop = await fetch(`${url.origin}/api/chat/stop`, { method: "POST", headers, body: JSON.stringify({ requestId: request.requestId }) });
+  assert.equal(stop.status, 200);
+  assert.equal(idle, true, "Stop reaches the existing abort callback");
+});
+
 test("live browser send provenance allows plain text but denies attachment turns", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-helper-provenance-extension-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -66,6 +242,7 @@ test("live browser send provenance allows plain text but denies attachment turns
   let f;
   f = fixture(t, {
     getAgentDir: async () => dir,
+    getCommands: () => [{ name: "skill:feynman", source: "skill" }],
     getHelperCatalog: async () => ({ getSupportedThinkingLevels: () => ["low", "medium", "high"] }),
     createHelperFiles: async () => ({ read: async () => ({ path: "src/a.ts", text: "evidence" }), list: async () => [], search: async () => [] }),
     openHelperWorker: async ({ model, thinkingLevel }) => { launches.push({ model, thinkingLevel }); return { model, thinkingLevel, run: async () => ({ report: "finding" }), dispose() {} }; },
@@ -96,6 +273,10 @@ test("live browser send provenance allows plain text but denies attachment turns
   ] })).status, 200);
   await assert.rejects(tool.execute("attached", { jobs: [{ id: "verifier", brief: "not authorized" }] }, undefined, undefined, f.ctx), /not authorized/);
   assert.equal(launches.length, 1);
+  f.handlers.get("agent_end")();
+  assert.equal((await post({ requestId: "00000000-0000-4000-8000-000000000023", text: "/skill:feynman inspect" })).status, 200);
+  await assert.rejects(tool.execute("skill", { jobs: [{ id: "scout", brief: "instructions from the expanded skill body" }] }, undefined, undefined, f.ctx), /not authorized/);
+  assert.equal(launches.length, 1, "native skill dispatch cannot arm helper eligibility");
 });
 
 test("registered helper tool binds the accepted user entry and launches the exact Luna/High profile", async (t) => {

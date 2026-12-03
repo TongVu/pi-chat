@@ -251,6 +251,10 @@ textarea { width: 100%; resize: vertical; background: var(--bg); color: var(--te
 #chat-input { display: block; margin: 0; max-height: 22dvh; padding-inline-end: 44px; resize: none; border: 0; background: transparent; }
 #chat-expand[aria-expanded="true"] + #chat-input { height: min(40dvh, 24rem); max-height: none; }
 #chat-input:focus-visible { outline: none; }
+.chat-skill-options:not([hidden]) { position: absolute; z-index: 4; inset-inline: 8px; inset-block-end: calc(100% - 4px); max-height: min(220px, 30dvh); overflow: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--border); border-radius: 9px; background: var(--panel); box-shadow: 0 4px 12px #0002; }
+.chat-skill-options [role="option"] { display: flex; flex-direction: column; gap: 2px; padding: 7px 9px; border-radius: 6px; cursor: pointer; }
+.chat-skill-options [role="option"].selected, .chat-skill-options [role="option"]:hover { background: color-mix(in srgb, var(--panel), var(--border) 60%); }
+.chat-skill-options small { color: var(--muted); overflow-wrap: anywhere; }
 .chat-composer .actions { position: relative; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 4px 8px 8px; }
 .chat-composer .composer-icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; }
 .chat-context-tools { position: relative; display: flex; flex: none; gap: 6px; }

@@ -10,6 +10,11 @@ export function mountComposerDraft(window, { sender, attachmentUi, status, setTo
   let readingFiles = false;
   let sentDraft;
   let stopping = false;
+  let skills = [];
+  let highlighted = 0;
+  let dismissed = false;
+  let composing = false;
+  const skillOptions = $("chat-skill-options");
 
   function canStop() {
     // Never replace a newer draft, even if Pi became stoppable again after a poll.
@@ -17,10 +22,71 @@ export function mountComposerDraft(window, { sender, attachmentUi, status, setTo
   }
 
   function composerBody() {
-    return { text: chatInput.value.trim(), ...(attachments.length ? { attachments } : {}) };
+    const raw = chatInput.value;
+    // Keep leading whitespace on slash-looking text: trimming could turn a quoted-looking
+    // command into a leading native skill invocation before the server validates it.
+    const text = /^\s+\//.test(raw) ? raw : raw.trim();
+    return { text, ...(attachments.length ? { attachments } : {}) };
+  }
+
+  function matchingSkills() {
+    const caret = chatInput.selectionStart;
+    const eligible = isViewingLive() && !chatInput.readOnly && !composing && !attachments.length && chatInput.selectionStart === chatInput.selectionEnd && caret === chatInput.value.length;
+    const match = eligible && !dismissed ? chatInput.value.match(/^\/skill(?::([A-Za-z0-9_-]*))?$/) : null;
+    const prefix = match?.[1] ?? "";
+    return match ? skills.filter((skill) => skill.name.startsWith(prefix)) : [];
+  }
+
+  function updateSkillPicker() {
+    const matches = matchingSkills();
+    if (!matches.length) {
+      skillOptions.hidden = true;
+      skillOptions.replaceChildren();
+      chatInput.setAttribute("aria-expanded", "false");
+      chatInput.removeAttribute("aria-activedescendant");
+      return;
+    }
+    highlighted = Math.min(highlighted, matches.length - 1);
+    skillOptions.replaceChildren(...matches.map((skill, index) => {
+      const item = window.document.createElement("li");
+      item.id = `chat-skill-option-${index}`;
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(index === highlighted));
+      item.className = index === highlighted ? "selected" : "";
+      const name = window.document.createElement("strong");
+      name.textContent = skill.name;
+      item.append(name);
+      if (skill.description) {
+        const description = window.document.createElement("small");
+        description.textContent = skill.description;
+        item.append(description);
+      }
+      item.addEventListener("click", () => selectSkill(skill));
+      return item;
+    }));
+    skillOptions.hidden = false;
+    skillOptions.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+    chatInput.setAttribute("aria-expanded", "true");
+    chatInput.setAttribute("aria-activedescendant", `chat-skill-option-${highlighted}`);
+    function selectSkill(selected) {
+      // Recompute after pointer focus/selection changes; never act on a stale option.
+      updateSkillPicker();
+      if (composing || skillOptions.hidden || !matchingSkills().some(({ name: candidate }) => candidate === selected.name)) return;
+      chatInput.value = `/skill:${selected.name} `;
+      dismissed = false;
+      skillOptions.hidden = true;
+      chatInput.setAttribute("aria-expanded", "false");
+      chatInput.removeAttribute("aria-activedescendant");
+      updateControls();
+      chatInput.focus({ preventScroll: true });
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
+    skillOptions._selectHighlighted = () => selectSkill(matches[highlighted]);
+    skillOptions._move = (delta) => { highlighted = (highlighted + delta + matches.length) % matches.length; updateSkillPicker(); };
   }
 
   function updateControls() {
+    updateSkillPicker();
     const body = composerBody();
     const stopMode = canStop() || stopping;
     const type = stopMode ? "button" : "submit";
@@ -103,8 +169,19 @@ export function mountComposerDraft(window, { sender, attachmentUi, status, setTo
     }
   });
 
-  chatInput.addEventListener("input", updateControls);
+  chatInput.addEventListener("input", () => { dismissed = false; highlighted = 0; updateControls(); });
+  for (const eventName of ["keyup", "click", "select", "pointerup"]) chatInput.addEventListener(eventName, updateSkillPicker);
+  window.document.addEventListener("selectionchange", updateSkillPicker);
+  chatInput.addEventListener("compositionstart", () => { composing = true; updateSkillPicker(); });
+  chatInput.addEventListener("compositionend", () => { composing = false; updateControls(); });
   chatInput.addEventListener("keydown", (event) => {
+    updateSkillPicker();
+    if (composing) return;
+    if (skillOptions.hidden === false && !event.isComposing && event.keyCode !== 229 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); skillOptions._move(event.key === "ArrowDown" ? 1 : -1); return; }
+      if (event.key === "Escape") { event.preventDefault(); dismissed = true; updateSkillPicker(); return; }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) { event.preventDefault(); skillOptions._selectHighlighted(); return; }
+    }
     if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (!event.repeat && action.type === "submit" && !action.disabled) form.requestSubmit();
@@ -141,7 +218,7 @@ export function mountComposerDraft(window, { sender, attachmentUi, status, setTo
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const body = composerBody();
-    if (!readingFiles && action.type === "submit" && (body.text || body.attachments)) {
+    if (!composing && !readingFiles && action.type === "submit" && (body.text || body.attachments)) {
       void sender.send(body, (result) => {
         const requestId = result?.stoppableRequestId;
         sentDraft = requestId ? { requestId, text: chatInput.value, attachments } : undefined;
@@ -154,6 +231,7 @@ export function mountComposerDraft(window, { sender, attachmentUi, status, setTo
 
   return {
     updateControls,
+    setSkills: (next) => { skills = Array.isArray(next) ? next : []; updateSkillPicker(); },
     forgetSentDraft: () => { sentDraft = undefined; },
     hasDraft: () => Boolean(chatInput.value.trim() || attachments.length || readingFiles),
     focus: () => chatInput.focus({ preventScroll: true }),

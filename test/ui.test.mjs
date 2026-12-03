@@ -69,6 +69,196 @@ async function fixture(t, { chatFetch, loadNotes, setupWindow } = {}) {
     autosave: () => runTimer((delay) => delay > 0 && delay < 1000) };
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const skillCatalog = [
+  { name: "feynman", description: "Explain by analogy" },
+  { name: "feedback", description: "Review work" },
+];
+async function skillUiFixture(t, onRequest = async () => ({ ok: true, json: async () => ({}) })) {
+  const posts = [];
+  const f = await fixture(t, { chatFetch: async (path, body, options) => {
+    if (path === "/api/response") return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, skills: skillCatalog }) };
+    if (path === "/api/chat" || path === "/api/chat/stop") posts.push({ path, body });
+    return onRequest(path, body, options);
+  } });
+  return { ...f, posts };
+}
+
+test("Main skill picker triggers only on a complete prefix and selection does not send", async (t) => {
+  const posts = [];
+  const f = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/response") return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, skills: [{ name: "feynman", description: "Explain by analogy" }, { name: "feedback", description: "Review work" }] }) };
+    posts.push({ path, body });
+    return { ok: true, json: async () => ({}) };
+  } });
+  const input = f.$("chat-input");
+  const list = f.$("chat-skill-options");
+  const key = (name, extra = {}) => input.dispatchEvent(new f.window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...extra }));
+  input.value = "/skil"; input.setSelectionRange(5, 5); input.dispatchEvent(new f.window.Event("input"));
+  assert.equal(list.hidden, true);
+  input.value = "/skill"; input.setSelectionRange(6, 6); input.dispatchEvent(new f.window.Event("input"));
+  assert.equal(list.hidden, false);
+  assert.match(list.textContent, /feynman.*Explain by analogy/s);
+  const scrolls = [];
+  f.window.HTMLElement.prototype.scrollIntoView = function (options) { scrolls.push({ id: this.id, options }); };
+  const staleOption = list.querySelector('[role="option"]');
+  input.setSelectionRange(0, 0);
+  staleOption.click();
+  assert.equal(input.value, "/skill", "a stale option cannot commit after the caret moves");
+  f.window.document.dispatchEvent(new f.window.Event("selectionchange"));
+  assert.equal(list.hidden, true, "moving the caret away closes the picker");
+  input.setSelectionRange(6, 6);
+  f.window.document.dispatchEvent(new f.window.Event("selectionchange"));
+  assert.equal(list.hidden, false, "moving the caret back refreshes the picker");
+  input.dispatchEvent(new f.window.Event("compositionstart"));
+  key("Enter"); // Deliberately unmarked: local composition state still suppresses it.
+  assert.equal(input.value, "/skill");
+  assert.equal(posts.length, 0);
+  input.dispatchEvent(new f.window.Event("compositionend"));
+  scrolls.length = 0;
+  key("ArrowDown");
+  assert.deepEqual(scrolls.at(-1)?.options, { block: "nearest" }, "arrow navigation scrolls the highlighted option into the bounded popup");
+  key("Enter");
+  assert.equal(input.value, "/skill:feedback ");
+  assert.equal(f.window.document.activeElement, input);
+  assert.equal(input.selectionStart, input.value.length);
+  assert.equal(posts.length, 0, "picker Enter selects rather than submits");
+  input.value = "/skills"; input.setSelectionRange(7, 7); input.dispatchEvent(new f.window.Event("input"));
+  assert.equal(list.hidden, true);
+  input.value = "/skill"; input.setSelectionRange(6, 6); input.dispatchEvent(new f.window.Event("input"));
+  key("Escape");
+  assert.equal(list.hidden, true);
+  assert.equal(input.value, "/skill");
+  input.dispatchEvent(new f.window.Event("input"));
+  assert.equal(list.hidden, false, "editing permits reopening after Escape");
+  input.value = "/skill"; input.setSelectionRange(6, 6); input.dispatchEvent(new f.window.Event("input"));
+  const clickOption = list.querySelector('[role="option"]');
+  clickOption.dispatchEvent(new f.window.MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+  assert.equal(input.value, "/skill", "pointerdown alone does not commit selection");
+  clickOption.click();
+  assert.equal(input.value, "/skill:feynman ", "completed click selects without sending");
+  input.value += "a topic"; input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new f.window.Event("input"));
+  key("Enter");
+  await tick();
+  assert.equal(posts.length, 1, "fresh Enter after selection submits exactly once");
+  assert.equal(posts[0]?.body?.text, "/skill:feynman a topic");
+  await f.poll(); // Reconcile the accepted turn to idle before exercising the next send.
+  input.value = " /skill:feynman topic";
+  input.dispatchEvent(new f.window.Event("input"));
+  f.$("chat-form").dispatchEvent(new f.window.Event("submit", { bubbles: true, cancelable: true }));
+  await tick();
+  assert.equal(posts[1]?.body?.text, " /skill:feynman topic", "leading whitespace is preserved so the server cannot mistake it for a native invocation");
+});
+
+test("Main skill trigger rejects false-positive tokens and stale caret positions", async (t) => {
+  const f = await skillUiFixture(t);
+  const input = f.$("chat-input"), options = f.$("chat-skill-options");
+  for (const [text, caret] of [
+    ["/skil", 5], ["/skills", 7], ["ask /skill", 10], [" /skill", 7], ["/skill topic", 6], ["/skill", 4],
+  ]) {
+    input.value = text;
+    input.setSelectionRange(caret, caret);
+    input.dispatchEvent(new f.window.Event("input"));
+    assert.equal(options.hidden, true, `must not trigger for ${JSON.stringify(text)} at ${caret}`);
+  }
+  input.value = "/skill"; input.setSelectionRange(6, 6); input.dispatchEvent(new f.window.Event("input"));
+  assert.equal(options.hidden, false);
+  input.setSelectionRange(0, 0);
+  f.window.document.dispatchEvent(new f.window.Event("selectionchange"));
+  assert.equal(options.hidden, true, "caret movement invalidates current eligibility");
+  assert.equal(f.posts.length, 0);
+});
+
+test("Main skill dismissal survives polling and pointerdown does not commit before click", async (t) => {
+  const f = await skillUiFixture(t);
+  const input = f.$("chat-input"), options = f.$("chat-skill-options");
+  const key = (name) => input.dispatchEvent(new f.window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+  input.value = "/skill"; input.setSelectionRange(6, 6); input.dispatchEvent(new f.window.Event("input"));
+  key("Escape");
+  assert.equal(options.hidden, true);
+  await f.poll();
+  assert.equal(options.hidden, true, "catalog refresh must not undo Escape dismissal");
+  input.dispatchEvent(new f.window.Event("input"));
+  assert.equal(options.hidden, false, "an edit allows suggestions again");
+  const first = options.querySelector('[role="option"]');
+  first.dispatchEvent(new f.window.MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+  assert.equal(input.value, "/skill", "pointerdown alone is not a selection");
+  first.click();
+  assert.equal(input.value, "/skill:feynman ");
+  assert.equal(input.selectionStart, input.value.length);
+  assert.equal(f.posts.length, 0);
+});
+
+test("Main skill picker respects IME composition and is hidden in saved/Teams views", async (t) => {
+  const posts = [];
+  const f = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/response") return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false,
+      skills: skillCatalog, team: true }) };
+    if (path === "/api/chat") posts.push({ path, body });
+    if (path === "/api/sessions") return { ok: true, json: async () => ({ current: { id: "live", cwd: "/project", name: "Live" }, sessions: [{ id: "saved", cwd: "/project", name: "Saved" }], canOpen: false }) };
+    if (path.startsWith("/api/session?")) return { ok: true, json: async () => ({ messages: [] }) };
+    if (path.startsWith("/api/team")) return { ok: true, json: async () => ({ phase: "idle", revision: 0, roles: [] }) };
+    if (path === "/api/activity") return { ok: true, json: async () => ({ sessions: [] }) };
+    return { ok: true, json: async () => ({}) };
+  } });
+  const input = f.$("chat-input"), options = f.$("chat-skill-options");
+  const key = (name, event = {}) => input.dispatchEvent(new f.window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...event }));
+  input.value = "/skill"; input.setSelectionRange(6, 6); input.dispatchEvent(new f.window.Event("input"));
+  input.dispatchEvent(new f.window.Event("compositionstart"));
+  key("Enter", { isComposing: false, keyCode: 13 });
+  assert.equal(input.value, "/skill");
+  assert.equal(posts.length, 0);
+  input.dispatchEvent(new f.window.Event("compositionend"));
+  const teamToggle = f.$("team-view-toggle");
+  for (let attempt = 0; teamToggle.hidden && attempt < 50; attempt++) await tick();
+  assert.equal(teamToggle.hidden, false, "Teams mount is available before exercising view isolation");
+  teamToggle.click();
+  assert.equal(teamToggle.getAttribute("aria-expanded"), "true");
+  assert.equal(f.$("team-panel").hidden, false, "Teams view is actually open before composer isolation assertions");
+  assert.equal(options.hidden, true);
+  assert.equal(input.readOnly, true);
+  teamToggle.click();
+  assert.equal(teamToggle.getAttribute("aria-expanded"), "false");
+  f.$("explorer-toggle").click();
+  await tick();
+  const saved = [...f.window.document.querySelectorAll(".session-open")].find((button) => button.textContent.includes("Saved"));
+  assert.ok(saved, "saved transcript fixture is listed");
+  saved.click();
+  await tick();
+  assert.equal(options.hidden, true);
+  assert.equal(input.readOnly, true);
+  assert.equal(input.value, "/skill", "switching views preserves the Main draft");
+  f.$("back-to-live").click();
+  assert.equal(input.value, "/skill");
+  assert.equal(input.readOnly, false);
+  assert.equal(posts.length, 0);
+});
+
+test("selected skill keeps its raw draft through failure, retry, and Stop-and-edit", async (t) => {
+  const posts = [];
+  let chatAttempts = 0;
+  const f = await skillUiFixture(t, async (path, body) => {
+    if (path === "/api/chat") {
+      posts.push(body);
+      if (++chatAttempts === 1) return { ok: false, status: 504, json: async () => ({ error: "not confirmed" }) };
+      return { ok: true, json: async () => ({ stoppableRequestId: body.requestId }) };
+    }
+    if (path === "/api/chat/stop") return { ok: true, json: async () => ({ ok: true }) };
+    return { ok: true, json: async () => ({}) };
+  });
+  const input = f.$("chat-input");
+  input.value = "/skill:feynman optics"; input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new f.window.Event("input"));
+  const submit = () => f.$("chat-form").dispatchEvent(new f.window.Event("submit", { bubbles: true, cancelable: true }));
+  submit(); await tick(); await tick();
+  assert.equal(input.value, "/skill:feynman optics", "failed confirmation retains raw command draft");
+  const firstId = posts[0].requestId;
+  submit(); await tick(); await tick();
+  assert.equal(posts[1].requestId, firstId, "unchanged retry reuses its request ID");
+  assert.equal(input.value, "", "acknowledgement clears the accepted draft");
+  assert.equal(f.$("chat-send").type, "button", "accepted stoppable skill turns expose Stop-and-edit");
+  f.$("chat-send").click(); await tick(); await tick();
+  assert.equal(posts.at(-1).requestId, firstId);
+  assert.equal(input.value, "/skill:feynman optics", "Stop-and-edit restores the raw command, not expanded skill content");
+});
 
 test("chat polls slowly when idle or hidden and only fetches changed Teams details", async (t) => {
   let visibility = "visible";

@@ -869,6 +869,8 @@ test(${JSON.stringify(chosenTest.name)}, () => {
   assert.equal((await request(verifyUrl, evidenceBody(fresh))).status, 400, "browser cannot attest arbitrary evidence");
   f.ctx.isProjectTrusted = () => true;
   f.ctx.hasUI = true;
+  const approvalShown = Promise.withResolvers();
+  const operatorAnswer = Promise.withResolvers();
   f.ctx.ui.custom = async (factory, options) => {
     assert.equal(options.blocked.kind, "permission");
     let approved;
@@ -886,12 +888,23 @@ test(${JSON.stringify(chosenTest.name)}, () => {
       }
       for (const expected of [candidateWorkspace, fresh.verification.binding.candidateId, markdownCheck.expected, process.execPath,
         await realpath(testPath), "--test-name-pattern=^", chosenTest.name, "not a sandbox"]) assert.ok(description.join("").includes(expected), expected);
+      approvalShown.resolve();
+      await operatorAnswer.promise;
       component.handleInput("a");
       return approved;
     } finally { component.dispose(); }
   };
   await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /distinct required check/);
-  assert.match((await coordinate(verify)).content[0].text, /verified/);
+  const runVerification = coordinate(verify);
+  try {
+    await Promise.race([approvalShown.promise, runVerification.then(() => assert.fail("verification must wait for approval"))]);
+    const waiting = await currentVerification();
+    assert.equal(waiting.verification.status, "awaiting");
+    assert.deepEqual(waiting.verification.results, []);
+    assert.equal(waiting.applyToken, undefined);
+    assert.equal(delivered.length, 4, "no completion handoff before terminal approval");
+  } finally { operatorAnswer.resolve(); }
+  assert.match((await runVerification).content[0].text, /verified/);
   await assert.rejects(() => coordinate(verify), /stale|authentic current Main/);
   assert.deepEqual(team.snapshot().verification.results.map(({ id, status }) => [id, status]), allChecks.map(({ id }) => [id, "pass"]));
   assert.match(team.snapshot().verification.results.at(-1).details, /Approved candidate Node test: one selected test passed/);
@@ -944,13 +957,17 @@ test(${JSON.stringify(chosenTest.name)}, () => {
   await assert.rejects(() => coordinate({ round: 2, text: "Wrong branch" }), /No team to coordinate/);
 });
 
-for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review blocker to ${returnTo} for re-review in the same round`, async (t) => {
+for (const bounded of [false, true]) test(bounded
+  ? "Main chat bounds review repairs by candidate and implementer without a Continue message"
+  : "Main chat resolves an implementer blocker and returns a review defect to Frontend in the same round", async (t) => {
   const messages = [], stages = [], workers = [];
-  let reviews = 0, team;
+  const branch = [{ id: "request", type: "message", message: { role: "user", content: "Improve the dashboard" } }];
+  let reviews = 0, backendRuns = 0, candidateVersion = 0, team;
   const f = fixture(t, {
-    sendMessage(message) { messages.push(message); },
+    sendUserMessage() { assert.fail("Teams must wake Main with a custom handoff, not a user message"); },
+    sendMessage(message, options) { messages.push({ message, options }); },
     createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
-      captureBlocker, captureHandoff, identifyCandidate: fixtureCandidate,
+      captureBlocker, captureHandoff, identifyCandidate: async () => `candidate-${candidateVersion}`,
       prepare: async () => ({ cwd: "/tmp/team-result", head: "base" }),
       inspectWorkspace: async () => ({ files: " M ui.js", diff: "patch", truncated: false }),
       async openWorker() {
@@ -966,9 +983,10 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
               : text.includes("implement and wire the frontend") ? "frontend"
               : text.includes("smallest viable design") ? "design" : "scope";
             stages.push({ stage, text });
-            const blocked = stage === "review" && ++reviews === 1;
+            if (stage === "backend" && text.includes("Main chat direction: Repair Backend")) candidateVersion++;
+            const blocked = stage === "backend" && ++backendRuns === 1 || stage === "review" && ++reviews <= (bounded ? 5 : 1);
             listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
-              status: blocked ? "blocked" : "done", report: blocked ? "Fix the implementation" : `Reviewed ${stage}`,
+              status: blocked ? "blocked" : "done", report: blocked ? `Repair requested during ${stage} (review ${reviews})` : `Reviewed ${stage}`,
               acceptanceChecks: stage === "checks" ? acceptanceChecks : undefined,
             }) }] } });
           },
@@ -976,38 +994,81 @@ for (const returnTo of ["frontend", "backend"]) test(`Main chat returns a review
       },
     }),
   });
-  await f.run();
-  const url = openedUrl(f.notices);
-  const initial = await (await fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}` } })).json();
-  const response = await fetch(`${url.origin}/api/team`, { method: "POST", headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Improve the dashboard" }) });
-  assert.equal(response.status, 202);
-  const waitFor = async (count) => {
-    for (let i = 0; i < 100 && messages.length < count; i++) await delay(10);
-    assert.equal(messages.length, count);
-    return messages[count - 1];
+  f.ctx.sessionManager.getBranch = () => branch;
+  const connect = () => {
+    const url = openedUrl(f.notices);
+    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+    return (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
   };
-  const blocker = await waitFor(1);
-  assert.equal(blocker.customType, "pi-chat-team-blocker");
-  assert.match(blocker.content, /set returnTo to frontend/);
-  const { taskId, round, role, pause } = JSON.parse(blocker.content.split("\n\n").at(-1));
-  const coordinate = (params) => f.tools.get("pi_chat_team").execute("call", { taskId, ...params }, undefined, undefined, f.ctx);
-  await assert.rejects(() => coordinate({ round, role, pause, returnTo: "review", text: "Invalid" }), /Only a paused final review/);
-  await coordinate({ round, role, pause, returnTo, text: "Fix the specific review finding" });
-  await assert.rejects(() => coordinate({ round, role, pause, returnTo, text: "Duplicate" }), /no longer current/);
-  assert.equal((await waitFor(2)).customType, "pi-chat-team-blocker");
-  const auth = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
-  const candidate = await waitForVerification(async () => (await fetch(`${url.origin}/api/team`, { headers: auth })).json());
-  await team.submitEvidence(candidate.verification.binding, observedPass, () => true);
-  const result = await waitFor(3);
-  assert.equal(result.customType, teamHandoffType);
-  const handoff = JSON.parse(result.content.split("\n\n").at(-1));
+  await f.run();
+  let request = connect();
+  const initial = await (await request()).json();
+  assert.equal((await request({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Improve the dashboard" })).status, 202);
+  let delivered = 0;
+  const next = async (type = "pi-chat-team-blocker") => {
+    delivered++;
+    for (let i = 0; i < 100 && messages.length < delivered; i++) await delay(10);
+    assert.equal(messages.length, delivered, "exactly one delivery per pause or completion");
+    const { message, options } = messages.at(-1);
+    assert.equal(message.customType, type);
+    assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
+    return { message, payload: JSON.parse(message.content.split("\n\n").at(-1)) };
+  };
+  const direct = ({ taskId, round, role, pause }, text, returnTo) =>
+    f.tools.get("pi_chat_team").execute("call", { taskId, round, role, pause, text, returnTo }, undefined, undefined, f.ctx);
+  const implementer = await next();
+  assert.equal(implementer.payload.stage, "backend");
+  await f.run("close");
+  await direct(implementer.payload, "Follow the existing data contract");
+  const review = await next();
+  assert.equal(review.payload.stage, "review");
+  await f.run();
+  request = connect();
+  const reopened = await (await request()).json();
+  assert.equal(reopened.roles.find(({ id }) => id === "architect").pause, review.payload.pause);
+  assert.equal(messages.length, delivered, "reopening does not resend the pending blocker");
+  await assert.rejects(() => direct(review.payload, "Invalid", "review"), /Only a paused final review/);
+  if (bounded) {
+    await direct(review.payload, "Repair Backend data handling", "backend");
+    const changed = await next();
+    assert.notEqual(changed.payload.reviewCandidateId, review.payload.reviewCandidateId);
+    await direct(changed.payload, "Repair Backend empty result handling", "backend");
+    const moved = await next();
+    assert.match(moved.message.content, /Eligible repair targets on this candidate: backend, frontend/);
+    await direct(moved.payload, "Fix the remaining view issue", "frontend");
+    const repeated = await next();
+    assert.equal(repeated.payload.reviewCandidateId, moved.payload.reviewCandidateId);
+    assert.notEqual(repeated.payload.report, moved.payload.report, "rewording a report is not progress");
+    assert.match(repeated.message.content, /Eligible repair targets on this candidate: backend\./);
+    await assert.rejects(() => direct(repeated.payload, "Retry without a change", "frontend"), /already tried/);
+    await direct(repeated.payload, "Repair Backend contract again", "backend");
+    const capped = await next();
+    assert.match(capped.message.content, /Do not retry until the user responds/);
+    await assert.rejects(() => direct(capped.payload, "Try another repair", "backend"), /automatic repair limit/);
+    await assert.rejects(() => direct(capped.payload, "Try the other target", "frontend"), /automatic repair limit/);
+    assert.equal(branch.length, 1, "Main never needed a generic Continue message");
+    branch.push({ id: "decision", type: "message", message: { role: "user", content: "Use the existing list layout." } });
+    await direct(capped.payload, "Use the existing list layout", "frontend");
+  } else {
+    await direct(review.payload, "Fix the specific UI finding", "frontend");
+  }
+  await assert.rejects(() => direct(review.payload, "Duplicate", "frontend"), /no longer current/);
+  const verification = await next();
+  assert.equal(verification.payload.verification.status, "awaiting");
+  assert.equal(team.snapshot().result, undefined);
+  assert.equal(team.snapshot().applyToken, undefined);
+  await team.submitEvidence(verification.payload.verification.binding, observedPass, () => true);
+  const { message, payload: handoff } = await next(teamHandoffType);
+  assert.match(message.content, /report back to the user now; do not wait/);
   assert.equal(handoff.round, 1);
   assert.equal(handoff.workspace.cwd, "/tmp/team-result");
   assert.equal(workers.length, 4, "reuse all worker sessions");
-  assert.deepEqual(stages.map(({ stage }) => stage), ["design", "checks", "backend", "frontend", "review", ...(returnTo === "backend" ? ["backend"] : []), "frontend", "review"]);
-  assert.match(stages[5].text, /Main chat direction: Fix the specific review finding/);
-  assert.equal(handoff.directions[0].role, returnTo === "backend" ? "Backend implementer" : "Frontend implementer");
+  assert.deepEqual(stages.map(({ stage }) => stage), ["design", "checks", "backend", "backend", "frontend", "review",
+    ...(bounded ? ["backend", "frontend", "review", "backend", "frontend", "review", "frontend", "review", "backend", "frontend", "review"] : []),
+    "frontend", "review"]);
+  assert.match(stages[3].text, /Main chat direction: Follow the existing data contract/);
+  assert.equal(handoff.directions.at(-1).role, "Frontend implementer");
+  assert.equal(branch.length, bounded ? 2 : 1);
 });
 
 test("stop targets the active browser message, not queued, terminal, or later prompts", async (t) => {

@@ -398,6 +398,7 @@ export type TeamHandoff = {
 type TeamCompletion = (handoff: TeamHandoff) => boolean;
 export type TeamBlocker = Pick<TeamHandoff, "taskId" | "round" | "brief" | "feedback" | "workspace"> & {
   role: string; stage: string; pause: number; report: string;
+  reviewCandidateId?: string;
   acceptanceChecks?: AcceptanceCheck[]; verification?: Verification;
 };
 type TeamEscalation = (blocker: TeamBlocker) => boolean;
@@ -470,13 +471,13 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     publishBlocker = undefined;
     change();
   }
-  function reportBlocker(id: string) {
+  function reportBlocker(id: string, reviewCandidateId?: string) {
     if (!publishBlocker || !workspace) return;
     const roleId = stages[id].role, role = state[roleId];
     let delivered = false;
     try {
       delivered = publishBlocker({ taskId, round, role: roleId, stage: id, pause: role.pause, report: role.report.slice(0, 4000),
-        brief, feedback, workspace: { ...workspace }, ...(id === "verify" && verification && {
+        brief, feedback, workspace: { ...workspace }, ...(reviewCandidateId && { reviewCandidateId }), ...(id === "verify" && verification && {
           acceptanceChecks: structuredClone(acceptanceChecks), verification: structuredClone(verification),
         }) });
     } catch { /* Keep the blocker visible in Teams if delivery fails. */ }
@@ -709,7 +710,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       jobs[id] = role.status = "paused";
       role.pause++;
       role.report = result?.status === "blocked" ? result.report : `Two attempts without a completed result. ${result?.report ?? "No valid report received."}`;
-      reportBlocker(id);
+      reportBlocker(id, reviewCandidate);
     }
     change();
     schedule();

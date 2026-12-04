@@ -21,7 +21,6 @@ const assets = {
   "/chat/attachments.js": ["chat/attachments.js", "text/javascript; charset=utf-8"],
   "/chat/notes.js": ["chat/notes.js", "text/javascript; charset=utf-8"],
   "/chat/team.js": ["chat/team.js", "text/javascript; charset=utf-8"],
-  "/chat/team-form.js": ["chat/team-form.js", "text/javascript; charset=utf-8"],
   "/chat/team-pets.js": ["chat/team-pets.js", "text/javascript; charset=utf-8"],
   "/chat/helpers.js": ["chat/helpers.js", "text/javascript; charset=utf-8"],
   "/chat/team-result-viewer.js": ["chat/team-result-viewer.js", "text/javascript; charset=utf-8"],
@@ -126,7 +125,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
         }
         if (req.method === "POST") {
           if (!isSameOriginJson(req.headers, origin)) return reply(403, { error: "Expected a same-origin JSON request." });
-          const body = JSON.parse((await readBody(req, CHAT_BODY_LIMIT)).toString("utf8"));
+          const body = JSON.parse((await readBody(req, 4096)).toString("utf8"));
           if (!checkCurrent()) return;
           if (body?.action === "auto-delegate") {
             if (!chat.teamDelegation || typeof body.enabled !== "boolean" || Object.keys(body).length !== 2) {
@@ -150,9 +149,6 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
             if (checkCurrent()) reply(200, { ok: true });
             return;
           }
-          if ((body?.action === "resume" || body?.action === "feedback") && chat.team.snapshot().mainChatManaged) {
-            throw new Error("Use Main chat for team direction and feedback.");
-          }
           if (body?.action === "cancel-start") {
             const snapshot = chat.team.snapshot();
             if (Object.keys(body).sort().join(",") !== "action,attemptGeneration" || body.attemptGeneration !== snapshot.taskGeneration) {
@@ -162,22 +158,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
             reply(200, chat.team.snapshot());
             return;
           }
-          if (body?.action === "start") {
-            const snapshot = chat.team.snapshot();
-            if (Object.keys(body).some((key) => !["action", "brief", "attachments", "attemptGeneration", "includeProductOwner"].includes(key)) ||
-                (body.includeProductOwner !== undefined && typeof body.includeProductOwner !== "boolean") ||
-                body.attemptGeneration !== snapshot.taskGeneration || !snapshot.canStart) {
-              throw new Error("This new-task setup is stale or a Teams task is still unresolved. Refresh Teams and finish the current task first.");
-            }
-            chat.team.start(body.brief, body.attachments, false, { includeProductOwner: body.includeProductOwner });
-          } else if (body?.action === "feedback") {
-            if (body.taskId !== chat.team.snapshot().taskId) throw new Error("This feedback belongs to an older Teams task. Refresh Teams before continuing.");
-            chat.team.start(body.brief, body.attachments, true);
-          } else if (body?.action === "resume") {
-            if (body.taskId !== chat.team.snapshot().taskId) throw new Error("This direction belongs to an older Teams task. Refresh Teams before continuing.");
-            chat.team.resume(body.role, body.pause, body.direction, body.returnTo);
-          }
-          else if (body?.action === "settings") {
+          if (body?.action === "settings") {
             if (typeof body.role !== "string" || !body.settings || typeof body.settings !== "object" || Array.isArray(body.settings)) throw new Error("Choose a role, model, and thinking effort.");
             const snapshot = chat.team.updateSettings(body.role, body.settings);
             reply(200, snapshot);

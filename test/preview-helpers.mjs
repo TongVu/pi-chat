@@ -9,7 +9,7 @@ const key = JSON.stringify([model.provider, model.id]);
 const source = "export const previewStatus = 'ready';";
 const branch = [];
 const message = (role, content) => branch.push({ id: `preview-${branch.length + 1}`, type: "message", message: { role, content } });
-message("assistant", "**Offline helper preview.** Turn on **Let Main use helpers**, send a plain message such as “Trace the status and look for gaps”, then select Verifier to see **Limited coverage** from a simulated literal-content search. The simulated findings are deliberately long so you can check that the details scroll without resizing the sidebar. Wait for both to finish, or try **Stop helpers** after one finishes.");
+message("assistant", "**Offline helper preview.** Click **Open Agents** in the composer, then turn on **Let Main use helpers**, send a plain message such as “Trace the status and look for gaps”, then select Verifier to see **Limited coverage** from a simulated literal-content search. The simulated findings are deliberately long so you can check that the details scroll without resizing the sidebar. Wait for both to finish, or try **Stop helpers** after one finishes.");
 
 const runner = createHelpers({
   cwd: process.cwd(),
@@ -36,14 +36,18 @@ const runner = createHelpers({
 });
 
 const unexpected = () => { throw new Error("The offline fixture cannot start Teams or touch a workspace"); };
-const team = createAgentTeam({ prepare: unexpected, saveAttachments: unexpected, openWorker: unexpected });
-let pending;
+const team = createAgentTeam({ prepare: unexpected, saveAttachments: unexpected, openWorker: unexpected, modelChoices: [
+  { key: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol (openai)", efforts: ["low", "medium", "high"] },
+  { key: "openai/gpt-6-luna", label: "GPT-6 Luna (openai)", efforts: ["low", "medium", "high"] },
+] });
+let pending, autoEnabled = false;
 const server = await startChatServer({
   ttlMs: 8 * 60 * 60_000,
   onClose: () => pending?.controller.abort(),
   chat: {
     helpers: runner,
     team,
+    teamDelegation: { get: () => autoEnabled, set: (enabled) => { autoEnabled = enabled; } },
     getBranch: () => branch,
     isIdle: () => pending === undefined,
     getSessionName: () => "Read-only helpers preview",

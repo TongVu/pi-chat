@@ -94,6 +94,7 @@
       <div class="label" id="conversation-label">ASSISTANT RESPONSE <span>· Rendered Markdown</span></div>
       <div id="response" tabindex="0"></div>
       <div id="conversation-controls" hidden>
+        <p id="agents-team-chip" class="helpers-chip" role="status" hidden></p>
         <p id="helpers-chip" class="helpers-chip" role="status" hidden></p>
       </div>
       <div id="reply-selection-actions" role="group" aria-label="Selected reply text" hidden>
@@ -203,50 +204,11 @@
       <p id="saved-status" role="status"></p>
       <div id="saved-response" tabindex="0" aria-label="Saved conversation"></div>
     </section>
-    <section id="team-setup" aria-labelledby="team-setup-title" hidden>
-      <div class="team-setup-content">
-        <div class="team-setup-intro">
-          <p class="team-eyebrow">TEAMS</p>
-          <h1 id="team-setup-title">A team for the task</h1>
-          <p id="team-setup-description">Give the team a goal and add any reference files. After you send it, Pi coordinates from Main chat.</p>
-        </div>
-        <form id="team-start">
-          <div id="team-shaping-choice">
-            <label><input id="team-include-product-owner" type="checkbox" aria-describedby="team-shaping-hint"> Include Product Owner for shaping</label>
-            <p id="team-shaping-hint" class="team-setup-hint">The default team is Architect, Backend, Frontend, and Test Lead. Product Owner adds a shaping step before design; Test Lead still verifies the result with Main.</p>
-          </div>
-          <label for="team-brief">What should the team work on?</label>
-          <div class="chat-composer team-start-composer">
-            <textarea id="team-brief" rows="10" maxlength="32000" placeholder="Describe the task and what a good result looks like…"></textarea>
-            <input id="team-files" type="file" multiple hidden>
-            <div class="team-setup-actions">
-              <ul id="team-attachments" class="attachment-list" aria-label="Files in the team draft" hidden></ul>
-              <div class="team-submit-actions">
-                <span class="team-composer-hint">Enter to send · Shift+Enter for a new line</span>
-                <button id="team-attach" type="button" class="secondary team-icon" aria-label="Attach files" title="Attach files">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11-9.2 9.2a6 6 0 0 1-8.5-8.5L14.3 1.2A4 4 0 0 1 20 6.9L9.4 17.5a2 2 0 0 1-2.8-2.8l9.9-9.9"/></svg>
-                </button>
-                <button id="team-submit" type="submit" class="team-icon" aria-label="Send requirement" title="Send requirement (Enter)" aria-keyshortcuts="Enter" disabled>
-                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>
-                </button>
-                <button id="team-cancel-start" type="button" class="secondary team-icon" aria-label="Cancel team preparation" title="Cancel team preparation" hidden>
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-                </button>
-              </div>
-            </div>
-          </div>
-          <p class="team-setup-hint">Defaults: Architect, Test Lead, and optional Product Owner use Sol · medium; implementers use Luna · high. Configure each role with its gear before starting. Up to 10 text files or PNG, JPEG, GIF, and WebP images. The team sees only what you send in Teams; edits stay in a separate retained workspace. After applying, clean or commit the original checkout before starting another task.</p>
-          <p id="team-setup-status" role="status"></p>
-        </form>
-      </div>
-    </section>
     <section id="team-result" aria-labelledby="team-result-title" hidden>
-      <div class="team-setup-content">
+      <div class="team-result-content">
         <div class="team-result-heading">
           <div><p id="team-round" class="team-eyebrow"></p><h1 id="team-result-title" tabindex="-1">Team result</h1></div>
-          <button id="team-feedback" type="button" class="secondary team-icon" aria-label="Give feedback to the same team" title="Give feedback to the same team">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 15a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2zM11.5 7v7M8 10.5h7"/></svg>
-          </button>
+          <button id="team-result-back" type="button" class="secondary">Back to Main</button>
         </div>
         <p id="team-result-note" class="team-result-note"></p>
         <details class="team-requirement"><summary>Original requirement and feedback</summary><div id="team-result-brief" class="team-markdown"></div><section><h3>Latest feedback</h3><p id="team-result-feedback"></p></section></details>
@@ -277,40 +239,14 @@
     <section id="team-conversation" aria-labelledby="team-role-title" hidden>
       <div class="team-heading">
         <h2 id="team-role-title"></h2>
+        <button id="team-role-back" type="button" class="secondary">Back to Main</button>
         <p id="team-blocker-note" role="status" hidden></p>
       </div>
       <div id="team-transcript" tabindex="0" aria-label="Role transcript"></div>
-      <form id="team-direction" class="team-direction" hidden>
-        <label class="team-direction-label" for="team-input">Your direction</label>
-        <div class="chat-composer team-composer">
-          <textarea id="team-input" aria-label="Your direction" rows="2" maxlength="8000" placeholder="Reply to this role…"></textarea>
-          <div class="actions team-composer-actions">
-            <span class="team-composer-hint">Enter to send · Shift+Enter for a new line</span>
-            <button id="team-resume" type="submit" class="composer-icon" aria-label="Send direction and resume role" title="Send direction and resume role (Enter)" aria-keyshortcuts="Enter" disabled>
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6"/></svg>
-            </button>
-          </div>
-        </div>
-      </form>
     </section>
     <aside id="chat-tools" aria-label="Chat tools">
       <div id="chat-tools-resize" class="chat-panel-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Notes and annotations width" aria-controls="chat-tools"></div>
       <div id="chat-tools-content">
-        <section id="helpers-monitor" aria-labelledby="helpers-title" hidden>
-          <div class="helpers-heading">
-            <div><h2 id="helpers-title">Sub-agents</h2><p id="helpers-status" role="status"></p></div>
-            <button id="helpers-fold" type="button" class="secondary" aria-controls="helpers-body" aria-expanded="true" aria-label="Collapse sub-agents" title="Collapse sub-agents">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-            </button>
-          </div>
-          <div id="helpers-body">
-            <div class="helpers-controls">
-              <label class="helpers-permission"><input id="helpers-enabled" type="checkbox"> Let Main use helpers</label>
-              <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
-            </div>
-            <div id="helpers-cards" class="helpers-cards" role="group" aria-label="Helper roster"></div>
-          </div>
-        </section>
         <section id="chat-note" aria-labelledby="chat-note-title" hidden>
           <div class="chat-note-heading">
             <h2 id="chat-note-title">Markdown note</h2>
@@ -354,50 +290,70 @@
       </div>
     </aside>
   </main>
-  <aside id="team-panel" aria-labelledby="team-panel-title" hidden>
-    <div class="team-panel-heading">
-      <div><h2 id="team-panel-title">Agent team</h2><p id="team-task-progress"></p></div>
-      <div class="team-panel-controls">
-        <div class="team-panel-tabs" role="group" aria-label="Team sidebar view">
-          <button id="team-roster-tab" type="button" class="secondary" aria-pressed="true" aria-controls="team-roster-view">Team</button>
-          <button id="team-context-tab" type="button" class="secondary" aria-pressed="false" aria-controls="team-context">Context</button>
-        </div>
-        <button id="team-expand-context" type="button" class="secondary" aria-label="Expand context" aria-haspopup="dialog" aria-controls="team-context-dialog" hidden>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7"/>
-          </svg>
-        </button>
-      </div>
-    </div>
-    <p id="team-attention" role="status"></p>
-    <div id="team-roster-view">
-      <div id="team-roles" role="group" aria-label="Team roles" hidden></div>
-      <div class="team-result-actions">
-        <button id="team-new-task" type="button" class="secondary" hidden>New task</button>
-        <button id="team-open-result" type="button" class="secondary" aria-label="View team result" title="View team result" aria-controls="team-result" hidden><span class="team-result-action-icon" aria-hidden="true">⁉️</span> <span>View team result</span></button>
-        <button id="team-apply-result" type="button" class="secondary" aria-label="Apply team result" title="Apply team result" aria-haspopup="dialog" aria-controls="team-apply-dialog" hidden><span class="team-result-action-icon" aria-hidden="true">✅</span> <span>Apply team result</span></button>
-      </div>
-      <button id="team-stop" type="button" class="secondary team-icon" aria-label="Discard unfinished team task" title="Discard unfinished team task" hidden>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-      </button>
-    </div>
-    <section id="team-context" aria-label="Team context" hidden>
-      <div id="team-context-content">
-        <h3>Task brief</h3><div id="team-task-brief" class="team-markdown"></div>
-        <p id="team-shaping-mode" class="team-setup-hint" hidden></p>
-        <section id="team-planned-changes" hidden><h3>Planned changes</h3><ol id="team-planned-changes-list"></ol></section>
-        <section hidden><h3>Latest feedback</h3><p id="team-task-feedback"></p></section>
-        <section id="team-task-checks" class="team-checks" aria-labelledby="team-task-checks-title" hidden>
-          <h3 id="team-task-checks-title">Test Lead acceptance checks</h3>
-          <p id="team-task-checks-status"></p>
-          <p id="team-task-checks-approval" hidden>See Main chat for the candidate review. If Pi asks for approval in the terminal, review the workspace, the selected tests, and what each test is expected to verify. The tests run locally, not in a sandbox.</p>
-          <ol id="team-task-checks-list"></ol>
+  <aside id="team-panel" aria-labelledby="agents-title" hidden>
+    <details id="agents-disclosure" open>
+      <summary>
+        <span id="agents-title">Agents</span>
+        <span id="team-task-progress" role="status"></span>
+        <span id="agents-helper-summary" role="status"></span>
+      </summary>
+      <div class="agents-content">
+        <section id="team-monitor" aria-labelledby="team-panel-title" hidden>
+          <div class="team-panel-heading">
+            <h2 id="team-panel-title">Team</h2>
+            <div class="team-panel-controls">
+              <div class="team-panel-tabs" role="group" aria-label="Team sidebar view">
+                <button id="team-roster-tab" type="button" class="secondary" aria-pressed="true" aria-controls="team-roster-view">Roster</button>
+                <button id="team-context-tab" type="button" class="secondary" aria-pressed="false" aria-controls="team-context">Context</button>
+              </div>
+              <button id="team-expand-context" type="button" class="secondary" aria-label="Expand context" aria-haspopup="dialog" aria-controls="team-context-dialog" hidden>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M15 3h6v6M21 3l-7 7M9 21H3v-6M3 21l7-7"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <p class="team-panel-hint">Send requirements and references in Main chat.</p>
+          <p id="team-attention" role="status"></p>
+          <button id="team-cancel-start" type="button" class="secondary" hidden>Cancel team preparation</button>
+          <div id="team-roster-view">
+            <div id="team-roles" role="group" aria-label="Team roles" hidden></div>
+            <div class="team-result-actions">
+              <button id="team-open-result" type="button" class="secondary" aria-label="View team result" title="View team result" aria-controls="team-result" hidden><span class="team-result-action-icon" aria-hidden="true">⁉️</span> <span>View team result</span></button>
+              <button id="team-apply-result" type="button" class="secondary" aria-label="Apply team result" title="Apply team result" aria-haspopup="dialog" aria-controls="team-apply-dialog" hidden><span class="team-result-action-icon" aria-hidden="true">✅</span> <span>Apply team result</span></button>
+            </div>
+            <button id="team-stop" type="button" class="secondary team-icon" aria-label="Discard unfinished team task" title="Discard unfinished team task" hidden>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>
+          </div>
+          <section id="team-context" aria-label="Team context" hidden>
+            <div id="team-context-content">
+              <h3>Task brief</h3><div id="team-task-brief" class="team-markdown"></div>
+              <p id="team-shaping-mode" class="team-panel-hint" hidden></p>
+              <section id="team-planned-changes" hidden><h3>Planned changes</h3><ol id="team-planned-changes-list"></ol></section>
+              <section hidden><h3>Latest feedback</h3><p id="team-task-feedback"></p></section>
+              <section id="team-task-checks" class="team-checks" aria-labelledby="team-task-checks-title" hidden>
+                <h3 id="team-task-checks-title">Test Lead acceptance checks</h3>
+                <p id="team-task-checks-status"></p>
+                <p id="team-task-checks-approval" hidden>See Main chat for the candidate review. If Pi asks for approval in the terminal, review the workspace, the selected tests, and what each test is expected to verify. The tests run locally, not in a sandbox.</p>
+                <ol id="team-task-checks-list"></ol>
+              </section>
+              <h3>Working agreement</h3><p>You and Main own the brief and product decisions. Architect owns design and review. Test Lead plans checks before edits; Main runs trusted checks on the reviewed workspace.</p>
+              <details id="team-workspace" hidden><summary>Shared workspace</summary><div id="team-paths"></div></details>
+            </div>
+          </section>
+          <p id="team-status" role="status"></p>
         </section>
-        <h3>Working agreement</h3><p>You and Main own the brief and product decisions. Architect owns design and review. Test Lead plans checks before edits; Main runs trusted checks on the reviewed workspace.</p>
-        <details id="team-workspace" hidden><summary>Shared workspace</summary><div id="team-paths"></div></details>
+        <section id="helpers-monitor" aria-labelledby="helpers-title" hidden>
+          <h2 id="helpers-title">Sub-agents</h2><p id="helpers-status" role="status"></p>
+          <div class="helpers-controls">
+            <label class="helpers-permission"><input id="helpers-enabled" type="checkbox"> Let Main use helpers</label>
+            <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
+          </div>
+          <div id="helpers-cards" class="helpers-cards" role="group" aria-label="Helper roster"></div>
+        </section>
       </div>
-    </section>
-    <p id="team-status" role="status"></p>
+    </details>
   </aside>
   <dialog id="team-context-dialog" aria-labelledby="team-context-title">
     <div class="team-context-dialog-heading">

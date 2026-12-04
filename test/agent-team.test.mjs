@@ -13,7 +13,6 @@ import { startChatServer } from "../src/server.ts";
 import { renderMarkdown } from "../src/markdown.ts";
 import { startChatPage } from "../web/app.js";
 import { mountAgentTeam } from "../web/chat/team.js";
-import { mountAttachmentUi } from "../web/chat/attachments.js";
 import { mountTranscript } from "../web/chat/transcript.js";
 
 test("the model resolver validates exact model and effort pairs without substituting a model", () => {
@@ -153,7 +152,10 @@ test("scoping requires a valid ordered plan and passes it to the next role", asy
   assert.deepEqual(team.snapshot().plannedChanges.map(({ markdown }) => markdown), plan);
   assert.match(team.snapshot().plannedChanges[1].html, /<code>layout<\/code>/);
   assert.match(calls[2].text, /1\. Add a \*\*Compact\*\* toggle\.\n2\. Remember the `layout`\./);
-  for (let i = 2; i < 7; i++) { calls[i].finish("done", "Stage complete"); await turn(); }
+  for (let i = 2; i < 7; i++) {
+    await until(() => calls[i], `stage ${i} did not start after planning`);
+    calls[i].finish("done", "Stage complete");
+  }
   await verifyFixture(team);
   assert.equal(team.snapshot().phase, "done");
   team.start("Use the compact label", undefined, true);
@@ -303,7 +305,7 @@ test("hands off one shared workspace, pauses after two attempts, and resumes bef
   await turn();
   assert.match(calls[1].text, /Backend owns API/);
   calls[1].finish("done", "Acceptance checks ready.");
-  await turn();
+  await until(() => calls[2], "Backend did not start after planning");
   assert.deepEqual(calls.map(({ cwd, writable }) => [cwd, writable]), [[paths.cwd, false], [paths.cwd, false], [paths.cwd, true]]);
   assert.match(calls[2].text, /Backend owns API/);
   calls[2].finish("retry", "First approach failed");
@@ -364,8 +366,8 @@ async function reachBackend(team, calls) {
   await turn();
   calls[0].finish("done", "Scope set");
   await turn();
-  calls[1].finish("done", "Design set");
-  await turn();
+  calls[1].finish("done", "Checks set");
+  await until(() => calls[2], "Backend did not start after planning");
 }
 
 test("stale edits get one re-read retry and one Main chat assist on the same worker, then pause", async (t) => {
@@ -469,7 +471,7 @@ test("team retains the requirement, caps feedback at three reviews, and stops on
     team.start(index ? `Feedback ${index}` : "Original requirement", undefined, index > 0);
     assert.equal(team.dashboardStatus, "working", "initial work and feedback both publish as working");
     for (let stage = 0; stage < 5; stage++) {
-      await turn();
+      await until(() => calls[index * 5 + stage], `round ${index + 1} stage ${stage} did not start`);
       calls[index * 5 + stage].finish("done", "Reviewed work");
     }
     await verifyFixture(team);
@@ -494,7 +496,7 @@ test("a disposed task remains inspectable until a fresh task starts, then the ne
   team.start("Task A");
   const taskA = team.snapshot().taskId;
   for (let stage = 0; stage < 5; stage++) {
-    await turn();
+    await until(() => calls[stage], `stage ${stage} did not start`);
     calls[stage].finish("done", "Task A stage complete");
   }
   await verifyFixture(team);
@@ -716,23 +718,23 @@ test("team API requires the live chat token and same-origin POSTs; close dispose
   const url = new URL(opened.url);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const api = (path, options) => fetch(url.origin + path, options);
-  const start = async (headers) => {
-    const snapshot = await (await api("/api/team", { headers })).json();
-    return api("/api/team", { method: "POST", headers, body: JSON.stringify({ action: "start", attemptGeneration: snapshot.taskGeneration, brief: "Test" }) });
-  };
+  const settings = { action: "settings", role: "po", settings: { model: "openai/gpt-6-luna", effort: "medium" } };
+  const post = (body, credentials = headers) => api("/api/team", { method: "POST", headers: credentials, body: JSON.stringify(body) });
   assert.equal((await api("/api/team")).status, 401);
-  assert.equal((await start({ ...headers, Origin: "http://another.invalid" })).status, 403);
+  assert.equal((await post(settings, { ...headers, Origin: "http://another.invalid" })).status, 403);
   assert.equal((await (await api("/api/response", { headers })).json()).team, true);
   const initial = await (await api("/api/team", { headers })).json();
   assert.equal(initial.settings.po.model, "openai/gpt-6.2-sol");
   assert.equal(initial.settings.backend.effort, "high");
   assert.ok(Array.isArray(initial.modelChoices));
-  const update = await api("/api/team", { method: "POST", headers, body: JSON.stringify({ action: "settings", role: "po", settings: { model: "openai/gpt-6-luna", effort: "medium" } }) });
+  const update = await post(settings);
   assert.equal(update.status, 200);
   assert.equal((await update.json()).settings.po.model, "openai/gpt-6-luna");
-  assert.equal((await start(headers)).status, 202);
-  assert.equal(calls.length, 1);
-  assert.equal((await start(headers)).status, 400);
+  assert.equal((await post({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Old form" })).status, 400);
+  assert.equal(team.snapshot().phase, "idle");
+  team.start("Test");
+  await until(() => calls.length === 1, "team controller did not start");
+  assert.equal((await post(settings)).status, 400);
   opened.close();
   assert.equal(disposed.length, 1);
   assert.equal(team.snapshot().phase, "stopped");
@@ -748,8 +750,7 @@ test("browser Stop cannot discard after a Main-chat branch switch and only disca
   const url = new URL(opened.url);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const post = (body) => fetch(`${url.origin}/api/team`, { method: "POST", headers, body: JSON.stringify(body) });
-  const initial = await (await fetch(`${url.origin}/api/team`, { headers })).json();
-  assert.equal((await post({ action: "start", brief: "Unfinished task", attemptGeneration: initial.taskGeneration })).status, 202);
+  team.start("Unfinished task");
   await until(() => team.snapshot().phase === "active", "team did not become active");
   const taskId = team.snapshot().taskId;
   branchCurrent = false;
@@ -779,8 +780,8 @@ test("closing and reopening the browser view keeps the running team and workspac
     });
   };
   const first = await open();
-  const attemptGeneration = (await (await first("/api/team")).json()).taskGeneration;
-  assert.equal((await first("/api/team", { action: "start", attemptGeneration, brief: "One task" })).status, 202);
+  team.start("One task");
+  await until(() => calls.length === 1, "team controller did not start");
   assert.equal((await first("/api/close", {})).status, 200);
   const second = await open();
   const snapshot = await (await second("/api/team?role=architect")).json();
@@ -806,53 +807,16 @@ function assertPreStartRoster(document) {
   const cards = [...roster.querySelectorAll(".team-card:not([hidden])")];
   assert.equal(roster.closest("#team-panel").hidden, false);
   assert.equal(roster.hidden, false);
-  assert.deepEqual(cards.map((card) => card.querySelector("strong").textContent), [
+  assert.deepEqual(cards.filter(({ dataset }) => dataset.role !== "po").map((card) => card.querySelector("strong").textContent), [
     "Main conversation", "Backend implementer", "Frontend implementer", "Software architect", "Test Lead",
   ]);
   for (const card of cards) {
-    if (card.dataset.role !== "lead") assert.equal(card.querySelector(".team-card-state").textContent, "Not started");
+    if (card.dataset.role !== "lead") assert.equal(card.querySelector(".team-card-state").textContent, card.dataset.role === "po" ? "Optional · not selected" : "Not started");
     assert.equal(card.disabled, true, "there is no role transcript to open yet");
   }
 }
 
-test("served Teams setup opts into Product Owner explicitly without replacing Test Lead", async (t) => {
-  const { team, calls } = mockTeam();
-  t.after(team.close);
-  const opened = await startChatServer({ chat: { getBranch: () => [], isIdle: () => true, team } });
-  t.after(opened.close);
-  const url = new URL(opened.url);
-  const dom = new JSDOM(await (await fetch(opened.url)).text(), { url: opened.url });
-  const { window } = dom;
-  t.after(() => window.close());
-  const $ = (id) => window.document.getElementById(id);
-  const posts = [];
-  const ui = mountAgentTeam(window, { attachmentUi: mountAttachmentUi(window, () => {}), onViewChange() {}, async api(path, body) {
-    if (body) posts.push(body);
-    const response = await fetch(url.origin + path, {
-      headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
-      ...(body && { method: "POST", body: JSON.stringify(body) }),
-    });
-    assert.ok(response.ok, `Teams request returned ${response.status}`);
-    return response.json();
-  } });
-  await ui.refresh();
-  $("team-view-toggle").click();
-  const visibleRoles = () => [...$("team-roles").querySelectorAll(".team-card:not([hidden])")].map(({ dataset }) => dataset.role);
-  assert.deepEqual(visibleRoles(), ["lead", "backend", "frontend", "architect", "testLead"]);
-  $("team-include-product-owner").click();
-  assert.deepEqual(visibleRoles(), ["lead", "po", "backend", "frontend", "architect", "testLead"]);
-  $("team-brief").value = "Shape this brief first";
-  $("team-brief").dispatchEvent(new window.Event("input"));
-  $("team-submit").click();
-  await until(() => calls.length === 1 && $("team-setup").hidden, "the opt-in brief did not start");
-  assert.equal(posts[0].includeProductOwner, true);
-  assert.equal(team.snapshot().includeProductOwner, true);
-  assert.equal(team.snapshot().roles.filter(({ active }) => active).length, 5);
-  assert.match(calls[0].text, /You are the Product owner/);
-  assert.match($("team-shaping-mode").textContent, /shaping included/);
-});
-
-test("served Teams view sends attachments, shows the combined result, and gives feedback to the same workers", async (t) => {
+test("the served Agents panel preserves Main and shows the verified combined Team result", async (t) => {
   const prepared = [];
   const { team, calls } = mockTeam({ prepare: async (options) => {
     prepared.push(options);
@@ -863,7 +827,9 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   const helperStarts = [];
   const helpers = createHelpers({ cwd: "/tmp", models: () => [{ key: JSON.stringify(["openai", "gpt-6-luna"]), label: "Luna (openai)", efforts: ["high"] }],
     resolveModel: async () => ({ provider: "openai", id: "gpt-6-luna" }), openWorker: async () => { helperStarts.push(true); throw new Error("unexpected worker startup"); } });
-  const opened = await startChatServer({ chat: { getBranch: () => branch, isIdle: () => true, team, helpers } });
+  let autoEnabled = false;
+  const teamDelegation = { get: () => autoEnabled, set: (enabled) => { autoEnabled = enabled; } };
+  const opened = await startChatServer({ chat: { getBranch: () => branch, isIdle: () => true, team, teamDelegation, helpers } });
   t.after(opened.close);
   const url = new URL(opened.url);
   for (const asset of ["/app.js", "/chat/page.js", "/chat/team.js", "/chat/team-pets.js", "/chat/team.css", "/chat/helpers.js", "/chat/helpers.css"]) {
@@ -902,15 +868,15 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   };
   await startChatPage(window, { loadNotes: async () => undefined });
   const $ = (id) => window.document.getElementById(id);
-  await until(() => !$("team-view-toggle").hidden && !$("helpers-monitor").hidden, "Teams and helper controls not ready");
+  await until(() => !$("team-monitor").hidden && !$("helpers-monitor").hidden, "Teams and helper controls not ready");
   const helperToggle = $("helpers-enabled");
-  assert.equal($("chat-tools").contains($("helpers-monitor")), true, "helpers live in the left tools column");
+  assert.equal($("chat-tools").contains($("helpers-monitor")), false);
+  assert.equal($("chat-tools").parentElement, window.document.querySelector("main"));
+  assert.deepEqual([...$("chat-tools-content").children].map(({ id }) => id), ["chat-note", "annotations-panel"]);
+  assert.deepEqual([...$("agents-disclosure").querySelectorAll(".agents-content > section")].map(({ id }) => id), ["team-monitor", "helpers-monitor"]);
+  assert.equal((await fetch(url.origin + "/chat/team-form.js", { headers: { Authorization: `Bearer ${url.hash.slice(1)}` } })).status, 404);
   assert.equal($("helpers-cards").contains(helperToggle), false, "permission remains outside the scrollable pet list");
   assert.equal($("helpers-cards").contains($("helpers-stop")), false, "Stop remains outside the scrollable pet list");
-  assert.equal(helperToggle.checked, false, "helper permission starts off");
-  helperToggle.click();
-  await until(() => helpers.snapshot().enabled, "helper permission was not saved");
-  assert.deepEqual(helperStarts, [], "enabling helpers does not launch work");
   const toggle = $("team-view-toggle");
   const composer = $("chat-input");
   composer.value = "Unsent main draft";
@@ -922,68 +888,62 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal(heading.parentElement, controls);
   assert.equal($("response").parentElement, $("conversation"));
   assert.equal($("session-title-status").textContent, "Ready");
-  assert.equal(toggle.getAttribute("aria-label"), "Open Teams");
-  for (const id of ["team-toggle", "team-back", "team-setup-back"]) assert.equal($(id), null);
+  assert.equal(toggle.getAttribute("aria-label"), "Open Agents");
+  for (const id of ["team-setup", "team-start", "team-files", "team-include-product-owner", "team-direction", "team-feedback", "team-new-task"]) assert.equal($(id), null);
   assert.ok(toggle.querySelector("svg.team-mode-icon[aria-hidden=true]"));
-  for (const [id, label] of [["team-attach", "Attach files"], ["team-submit", "Send requirement"]]) {
-    assert.equal($(id).getAttribute("aria-label"), label);
-    assert.equal($(id).textContent.trim(), "");
-    assert.ok($(id).querySelector("svg[aria-hidden=true]"));
-  }
   toggle.click();
-  assert.equal(toggle.getAttribute("aria-label"), "Hide Teams");
+  assert.equal(toggle.getAttribute("aria-label"), "Hide Agents");
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.equal($("team-setup").hidden, false);
   assert.equal(heading.parentElement, controls, "Teams keeps the session toolbar inside the conversation controls wrapper");
   assert.equal(controls.parentElement, $("conversation"));
   assert.equal($("chat-tools-content").hidden, false);
   assert.equal($("team-panel").parentElement, window.document.body, "the team sidebar is outside the notes and the conversation");
-  assert.equal(composer.readOnly, true);
+  assert.equal(composer.readOnly, false);
   assertPreStartRoster(window.document);
   assert.equal($("team-stop").hidden, true);
-  const setupActions = window.document.querySelector(".team-setup-actions");
-  assert.ok(setupActions, "the setup footer exists");
-  assert.equal($("team-attachments").parentElement, setupActions);
-  assert.equal($("team-attachments").nextElementSibling, $("team-attach").parentElement);
-  assert.equal($("team-attach").parentElement, $("team-submit").parentElement, "Attach files and Send requirement share the action group");
-  assert.equal($("team-attach").nextElementSibling, $("team-submit"), "Attach files sits immediately before Send requirement");
-  assert.ok($("team-brief").rows >= 10);
-  $("team-brief").value = "Build the status screen";
-  $("team-brief").dispatchEvent(new window.Event("input"));
-  const drop = new window.Event("drop", { cancelable: true });
-  Object.defineProperty(drop, "dataTransfer", { value: { files: [new window.File(["Use a teal outline."], "acceptance.md", { type: "text/markdown" })] } });
-  $("team-start").dispatchEvent(drop);
-  await until(() => $("team-attachments").children.length === 1 && !$("team-attach").disabled, "Text attachment not ready");
-  const paste = new window.Event("paste", { cancelable: true });
-  Object.defineProperty(paste, "clipboardData", { value: { files: [new window.File([Buffer.from(screenshot, "base64")], "reference.png", { type: "image/png" })] } });
-  $("team-brief").dispatchEvent(paste);
-  await until(() => $("team-attachments").children.length === 2 && !$("team-attach").disabled, "Image attachment not ready");
-
+  const autoDelegate = $("team-auto-delegate");
+  assert.equal(autoDelegate.hidden, false);
+  assert.equal(autoDelegate.closest("form"), $("chat-form"));
+  assert.equal(helperToggle.checked, false, "helper permission starts off");
+  helperToggle.click();
+  await until(() => $("agents-helper-summary").textContent.includes("ready"), "helper permission was not saved");
+  assert.equal(teamDelegation.get(), false, "enabling helpers does not enable Team auto-delegation");
+  helperToggle.click();
+  await until(() => $("agents-helper-summary").textContent.includes("off"));
+  autoDelegate.click();
+  await until(() => autoDelegate.getAttribute("aria-checked") === "true");
+  assert.equal(helpers.snapshot().enabled, false, "enabling Team auto-delegation does not enable helpers");
+  helperToggle.click();
+  await until(() => $("agents-helper-summary").textContent.includes("ready"));
+  assert.deepEqual(helperStarts, [], "enabling helpers does not launch work");
+  const summary = $("agents-disclosure").querySelector("summary");
+  summary.click();
+  assert.equal($("agents-disclosure").open, false);
+  assert.match(summary.textContent, /Team: Not started.*Sub-agents: ready/s);
   toggle.click();
-  assert.equal(toggle.getAttribute("aria-label"), "Open Teams");
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
-  assert.equal($("team-setup").hidden, true);
   assert.equal($("team-panel").hidden, true);
   assert.equal(heading.parentElement, controls);
-  assert.equal($("chat-input"), composer, "the same main composer remains mounted");
+  assert.equal($("chat-input"), composer, "the same Main composer remains mounted");
   assert.equal(composer.value, "Unsent main draft");
   toggle.click();
-  assert.equal($("team-brief").value, "Build the status screen");
-  assert.equal($("team-attachments").children.length, 2);
-  $("team-submit").click();
-  await until(() => $("team-setup-status").classList.contains("error") && !$("team-submit").disabled, "Preparation failure was not reported");
-  assert.match($("team-setup-status").textContent, /Could not prepare/);
-  assert.equal($("team-setup").hidden, false);
-  assert.equal($("team-brief").value, "Build the status screen");
-  assert.equal($("team-attachments").children.length, 2);
+  assert.equal($("agents-disclosure").open, true);
+
+  // Exercise preparation and the reviewed result through the controller. Main's authorization
+  // and exact attachment selection are exercised separately through the extension.
+  const attachments = [
+    { name: "acceptance.md", mimeType: "text/markdown", data: Buffer.from("Use a teal outline.").toString("base64") },
+    { name: "reference.png", mimeType: "image/png", data: screenshot },
+  ];
+  team.start("Build the status screen", attachments);
+  await until(() => team.snapshot().issue.includes("Could not prepare"), "preparation did not fail as arranged");
+  await runPoll();
+  await until(() => summary.textContent.includes("Could not prepare"), "preparation failure not shown in Agents");
   assert.equal(calls.length, 0);
-  const key = (options) => $("team-brief").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true, ...options }));
-  assert.equal(key({ shiftKey: true }), true);
-  assert.equal(key({ isComposing: true }), true);
-  assert.equal(key({ repeat: true }), false);
-  assert.equal(calls.length, 0);
-  assert.equal(key({}), false);
-  await until(() => calls.length === 1 && $("team-setup").hidden, "Start did not reach the runner and show team status");
+  team.start("Build the status screen", attachments);
+  await until(() => calls.length === 1, "Start did not reach the runner");
+  await runPoll();
+  await until(() => !$("team-stop").hidden, "team activity did not reach the sidebar");
   assert.deepEqual(prepared, Array.from({ length: 2 }, () => ({ hasImages: true, workspace: undefined, settings: defaultActiveSettings })));
   assert.equal($("team-panel").hidden, false);
   assert.deepEqual([...$("team-roles").querySelectorAll(".team-card:not([hidden]):not(:disabled) strong")].map((name) => name.textContent), [
@@ -991,7 +951,6 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   ]);
   assert.equal(composer.value, "Unsent main draft");
   assert.equal(composer.readOnly, false);
-  assert.equal(window.document.activeElement, composer);
   const stop = $("team-stop");
   const mainCard = window.document.querySelector('.team-card[data-role="lead"]');
   assert.equal(mainCard.nextElementSibling, stop, "Discard unfinished team task is a separate button in the Main conversation row");
@@ -1012,8 +971,7 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   calls[0].finish("done", "Design ready");
   await turn();
   calls[1].finish("done", "Checks ready");
-  await turn();
-  assert.equal(calls.length, 3);
+  await until(() => calls.length === 3, "preflight did not allow Backend to start");
   calls[2].finish("done", "Backend edited");
   await turn();
   assert.equal(calls.length, 4);
@@ -1114,14 +1072,11 @@ test("served Teams view sends attachments, shows the combined result, and gives 
   assert.equal($("team-result").hidden, true, "reopening the sidebar does not leave Main chat");
   $("team-open-result").click();
   assert.match($("team-result-diff").textContent, /<img src=x>/);
-  $("team-feedback").click();
+  $("team-result-back").click();
   assert.equal($("team-result").hidden, true);
-  assert.equal($("team-setup").hidden, false);
-  assert.equal($("team-submit").getAttribute("aria-label"), "Send feedback");
-  $("team-brief").value = "Make the status easier to read";
-  $("team-brief").dispatchEvent(new window.Event("input"));
-  $("team-submit").click();
-  await until(() => calls.length === 6 && $("team-setup").hidden, "Feedback did not reach the runner");
+  assert.equal(composer.value, "Unsent main draft");
+  team.start("Make the status easier to read", undefined, true);
+  await until(() => calls.length === 6, "Feedback did not reach the runner");
   assert.deepEqual(prepared[2], { hasImages: false, workspace: paths, settings: defaultActiveSettings });
   assert.equal(calls[5].worker, calls[0].worker);
   assert.match(calls[5].text, /Build the status screen[\s\S]+User feedback for round 2:\nMake the status easier to read/);
@@ -1216,7 +1171,7 @@ test("the team result keeps file selection and keyboard focus when a fresh snaps
   assert.match(diff.textContent, /new API/);
 });
 
-test("the composer shows its stop icon while the team is preparing worktrees", async (t) => {
+test("Agents cancels the displayed preparation without taking over Main", async (t) => {
   const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
   t.after(() => dom.window.close());
   const { window } = dom;
@@ -1225,18 +1180,15 @@ test("the composer shows its stop icon while the team is preparing worktrees", a
   const { team, calls } = mockTeam({ prepare: () => prep.promise });
   t.after(() => { team.close(); prep.resolve(paths); });
   const ui = mountAgentTeam(window, { onViewChange() {}, async api(_path, body) {
-    if (body?.action === "start") team.start(body.brief, body.attachments);
     if (body?.action === "cancel-start") team.cancelStart(body.attemptGeneration);
     if (body?.action === "stop") team.discardUnfinished(body.taskId, () => true);
     return team.snapshot();
   } });
   await ui.refresh();
   $("team-view-toggle").click();
-  $("team-brief").value = "Build the status screen";
-  $("team-brief").dispatchEvent(new window.Event("input"));
-  $("team-submit").click();
-  await turn();
-  assert.equal($("team-submit").hidden, true);
+  team.start("Build the status screen");
+  await ui.refresh(true);
+  assert.equal($("team-start"), null);
   assert.equal($("team-cancel-start").hidden, false);
   assertPreStartRoster(window.document);
   $("team-cancel-start").click();
@@ -1353,18 +1305,15 @@ test("team role controls support keyboard selection and dismissal, update one ro
   d.getElementById("team-view-toggle").click();
   const poCard = d.querySelector('.team-card[data-role="po"]').parentElement;
   const testLeadCard = d.querySelector('.team-card[data-role="testLead"]').parentElement;
-  const optIn = d.getElementById("team-include-product-owner");
-  assert.equal(optIn.checked, false);
-  assert.equal(poCard.hidden, true);
+  assert.equal(d.getElementById("team-include-product-owner"), null);
+  assert.equal(poCard.hidden, false, "the optional profile is configurable before a run");
+  assert.equal(poCard.querySelector(".team-card").disabled, true, "a visible gear does not enroll Product Owner");
   assert.equal(testLeadCard.hidden, false);
   const testLeadGear = testLeadCard.querySelector(".team-agent-gear");
   testLeadGear.click();
   assert.match(testLeadGear.getAttribute("aria-label"), /Configure Test Lead/);
   assert.match(testLeadCard.querySelector(".team-agent-settings-status").textContent, /Sol · medium effort/);
-  optIn.click();
-  assert.equal(poCard.hidden, false);
-  assert.equal(testLeadCard.hidden, false, "opt-in adds a shaping role, not a replacement");
-  assert.deepEqual(posts, [], "selecting shaping only updates the unsent brief");
+  assert.deepEqual(posts, [], "opening settings does not start or alter a task");
   const poGear = poCard.querySelector(".team-agent-gear");
   const poPopover = poCard.querySelector(".team-agent-settings");
   const measurePopover = (popover) => Object.defineProperties(popover, {
@@ -1381,7 +1330,7 @@ test("team role controls support keyboard selection and dismissal, update one ro
   assert.equal(poPopover.style.top, "106px", "settings open just beneath the gear when they fit");
   const pointerErrors = [];
   dom.window.addEventListener("error", (event) => pointerErrors.push(event.error));
-  d.getElementById("team-brief").dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
+  d.getElementById("chat-input").dispatchEvent(new dom.window.Event("pointerdown", { bubbles: true }));
   assert.deepEqual(pointerErrors, []);
   assert.equal(poGear.getAttribute("aria-expanded"), "false");
   poGear.click();
@@ -1482,8 +1431,8 @@ test("Main-chat-managed role transcripts and results route the user back to Main
   $("team-view-toggle").click();
   d.querySelector('.team-card[data-role="po"]').click();
   assert.equal($("team-attention").textContent, "Blocked · see Main chat");
-  assert.equal($("team-direction").hidden, true);
-  assert.equal($("team-blocker-note").textContent, "Need a decision");
+  assert.equal($("team-direction"), null);
+  assert.match($("team-blocker-note").textContent, /Need a decision\s+Give direction in Main chat/);
   d.querySelector('.team-card[data-role="lead"]').click();
   assert.equal($("team-panel").hidden, false);
   assert.equal($("team-conversation").hidden, true);
@@ -1503,14 +1452,13 @@ test("Main-chat-managed role transcripts and results route the user back to Main
   $("team-open-result").click();
   assert.equal($("team-result").hidden, false);
   assert.equal($("team-result-brief").querySelector("strong").textContent, "compact mode");
-  assert.equal($("team-feedback").getAttribute("aria-label"), "Discuss the result in Main chat");
-  $("team-feedback").click();
+  $("team-result-back").click();
   assert.equal($("team-panel").hidden, false);
   assert.equal($("team-result").hidden, true);
-  assert.equal($("team-setup").hidden, true);
+  assert.equal($("team-setup"), null);
 });
 
-test("the sidebar opens a pet's transcript and routes direction only to its paused role", async (t) => {
+test("the sidebar opens the selected role transcript without offering a direction form", async (t) => {
   const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
   t.after(() => dom.window.close());
   const d = dom.window.document;
@@ -1527,7 +1475,7 @@ test("the sidebar opens a pet's transcript and routes direction only to its paus
     return { ...snapshot, messages: role ? [{ who: "Agent", text: `Notes for ${role} <img src=x onerror=alert(1)>` }] : undefined };
   } });
   await ui.refresh();
-  assert.equal(d.getElementById("team-attention").textContent, "1 role needs your input");
+  assert.equal(d.getElementById("team-attention").textContent, "Blocked · see Main chat");
   assert.equal(d.getElementById("team-attention-dot").hidden, false);
   const toggle = d.getElementById("team-view-toggle");
   toggle.click();
@@ -1542,13 +1490,10 @@ test("the sidebar opens a pet's transcript and routes direction only to its paus
   await turn();
   assert.match(thread.textContent, /Notes for po/);
   assert.equal(thread.querySelector("img"), null);
-  assert.equal(d.getElementById("team-direction").hidden, false);
-  assert.equal(d.getElementById("team-blocker-note").textContent, "Need a decision");
+  assert.equal(d.getElementById("team-direction"), null);
+  assert.match(d.getElementById("team-blocker-note").textContent, /Need a decision\s+Give direction in Main chat/);
   assert.equal(d.getElementById("team-blocker-note").hidden, false);
-  d.getElementById("team-input").value = "Keep the smaller scope";
-  d.getElementById("team-direction").dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
-  await turn();
-  assert.deepEqual(posts, [{ action: "resume", taskId: "task-pause", role: "po", pause: 1, direction: "Keep the smaller scope" }]);
+  assert.deepEqual(posts, [], "reading either transcript does not send direction");
   lead.click();
   assert.equal(ui.viewingTeam(), false);
   assert.equal(d.getElementById("team-conversation").hidden, true);

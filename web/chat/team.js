@@ -1,9 +1,8 @@
 import { teamPet } from "./team-pets.js";
 import { mountTeamResultViewer } from "./team-result-viewer.js";
 import { mountTeamRoleSettings } from "./team-role-settings.js";
-import { mountTeamForm } from "./team-form.js";
 
-const labels = { queued: "Queued", working: "Working", paused: "Needs you", done: "Done", stopped: "Stopped", inactive: "Not selected" };
+const labels = { queued: "Queued", working: "Working", paused: "Paused", done: "Done", stopped: "Stopped", inactive: "Not selected" };
 const verificationLabels = {
   planned: "Checks planned",
   "planning-blocked": "Planning blocked · resolve coverage",
@@ -15,43 +14,25 @@ const verificationLabels = {
 };
 const observedLabels = { pass: "Pass", fail: "Fail", "not run": "Not run" };
 
-export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
+export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
   const { document } = window;
   const $ = (id) => document.getElementById(id);
   const panel = $("team-panel"), viewToggle = $("team-view-toggle"), autoDelegateToggle = $("team-auto-delegate");
   const rosterTab = $("team-roster-tab"), contextTab = $("team-context-tab");
   const roles = $("team-roles"), transcript = $("team-transcript");
-  const setup = $("team-setup"), resultView = $("team-result");
-  const direction = $("team-direction"), stop = $("team-stop"), cancelStart = $("team-cancel-start");
-  const input = $("team-input"), resume = $("team-resume");
-  const feedbackButton = $("team-feedback"), resultButton = $("team-open-result"), applyButton = $("team-apply-result"), newTaskButton = $("team-new-task");
-  let composingFeedback = false, newTaskSetup = false, showingResult = false, displayedRound = 0, applyInFlight = false;
-  let displayedTaskId;
-  const cards = new Map(), drafts = new Map();
-  let selected, saved = false, opened = false, supported = false, disconnected = false, unavailable = false;
+  const disclosure = $("agents-disclosure"), teamMonitor = $("team-monitor"), teamChip = $("agents-team-chip");
+  const roleView = $("team-conversation"), resultView = $("team-result");
+  const stop = $("team-stop"), cancelStart = $("team-cancel-start");
+  const resultButton = $("team-open-result"), applyButton = $("team-apply-result");
+  let showingResult = false, applyInFlight = false, displayedTaskId;
+  const cards = new Map();
+  let selected, saved = false, opened = false, supported = false, helpersAvailable = false, disconnected = false, unavailable = false;
   let snapshot, pending = false, actionError = "", selection = 0;
   let autoDelegate, savingAutoDelegate = false;
   let transcriptRole, renderedMessages = [];
   const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
   let renderedContext, renderedChecks;
   const resultViewer = mountTeamResultViewer(window);
-  const form = mountTeamForm(window, {
-    attachmentUi, setTooltip,
-    onReadFiles() {
-      actionError = "";
-      syncSetup();
-    },
-    onShapingChange() {
-      roleSettings.close();
-      render();
-    },
-    onSubmit(draft) {
-      return act(composingFeedback
-        ? { action: "feedback", taskId: snapshot?.taskId, ...draft }
-        : { action: "start", attemptGeneration: snapshot?.taskGeneration, ...draft,
-          ...(form.includesProductOwner() ? { includeProductOwner: true } : {}) });
-    },
-  });
   const roleSettings = mountTeamRoleSettings(window, {
     save(role, settings, button) {
       if (pending || disconnected || !snapshot?.canStart) return;
@@ -62,7 +43,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
   function renderRoleSettings() {
     if (!snapshot) return;
     const { roles, settings, modelChoices, phase, canStart } = snapshot;
-    const beforeStart = phase === "idle" || (newTaskSetup && phase === "stopped" && canStart);
+    const beforeStart = phase === "idle" || (phase === "stopped" && canStart);
     roleSettings.render({ roles, settings, modelChoices, beforeStart, pending, disconnected, actionError });
   }
 
@@ -151,12 +132,10 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     if (!roleChanged && showingResult === result) return;
     showingResult = result;
     if (roleChanged) {
-      if (selected) drafts.set(selected, input.value);
       selected = id;
       if (snapshot) snapshot = { ...snapshot, messages: undefined };
-      input.value = drafts.get(id) ?? "";
       selection++;
-      $("team-conversation").hidden = !id;
+      roleView.hidden = !id;
     }
     render();
     onViewChange();
@@ -167,6 +146,8 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     setView(undefined);
     focusMain();
   }
+  $("team-role-back").addEventListener("click", backToMain);
+  $("team-result-back").addEventListener("click", backToMain);
 
   const context = $("team-context"), contextContent = $("team-context-content"), expandContext = $("team-expand-context");
   const contextDialog = $("team-context-dialog"), contextReader = $("team-context-reader"), closeContext = $("team-close-context");
@@ -234,7 +215,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     const dialog = $("team-apply-dialog"), confirm = $("team-apply-confirm");
     if (applyInFlight) return;
     const taskId = dialog.dataset.taskId, round = Number(dialog.dataset.round), applyToken = dialog.dataset.token;
-    if (!snapshot || applyButton.hidden || snapshot.phase !== "done" || taskId !== snapshot.taskId || round !== snapshot.round || applyToken !== snapshot.applyToken) {
+    if (!snapshot || disconnected || applyButton.hidden || snapshot.phase !== "done" || taskId !== snapshot.taskId || round !== snapshot.round || applyToken !== snapshot.applyToken) {
       $("team-apply-status").textContent = "This confirmation is stale. Close it and review the current result.";
       return;
     }
@@ -255,21 +236,31 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     }
   });
 
+  function syncPanel() {
+    const available = supported || helpersAvailable;
+    viewToggle.hidden = saved || !available;
+    panel.hidden = !opened || saved || !available;
+    teamMonitor.hidden = !supported;
+    const label = opened ? "Hide Agents" : "Open Agents";
+    if (viewToggle.getAttribute("aria-label") !== label) {
+      viewToggle.setAttribute("aria-expanded", String(opened));
+      viewToggle.setAttribute("aria-label", label);
+      setTooltip(viewToggle, label);
+    }
+  }
+
   function togglePanel(open) {
     opened = open;
-    const label = open ? "Hide Teams" : "Open Teams";
-    viewToggle.setAttribute("aria-expanded", String(open));
-    viewToggle.setAttribute("aria-label", label);
-    setTooltip(viewToggle, label);
-    if (!open) {
+    syncPanel();
+    if (open) disclosure.open = true;
+    else {
       if (contextDialog.open) contextDialog.close();
-      if (snapshot?.phase === "done") composingFeedback = false;
       roleSettings.close();
       setView(undefined);
     }
     render();
-    if (!setup.hidden) form.focus();
   }
+  disclosure.addEventListener("toggle", () => { if (!disclosure.open) roleSettings.close(); });
   viewToggle.addEventListener("click", () => {
     togglePanel(!opened);
     if (opened) void refresh();
@@ -302,39 +293,21 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     return button;
   }
 
-  function syncSetup() {
+  function syncViews() {
     const phase = snapshot?.phase;
-    const visible = opened && !saved;
-    const disposed = phase === "stopped" && Boolean(snapshot.disposition);
-    const show = visible && (phase === "starting" || (phase === "idle" && !disposed) || (phase === "done" && composingFeedback) || (disposed && newTaskSetup));
     const hasResult = ["done", "finishing", "stopped"].includes(phase) && !!snapshot.result &&
       (snapshot.verification?.status === "verified" || (snapshot.acceptanceChecks === undefined && snapshot.verification === undefined));
-    const showResult = visible && hasResult && showingResult && !show;
-    const changed = setup.hidden === show || resultView.hidden === showResult;
-    const restoreFocus = !setup.hidden && !show && !saved && setup.contains(document.activeElement);
-    setup.hidden = !show;
+    if (!hasResult) showingResult = false;
+    const showResult = opened && !saved && showingResult;
+    const changed = resultView.hidden === showResult;
     resultView.hidden = !showResult;
-    panel.hidden = !visible;
     resultButton.hidden = !hasResult;
-    newTaskButton.hidden = !(disposed && snapshot.canStart);
-    newTaskButton.disabled = pending || disconnected;
     applyButton.hidden = !(hasResult && phase === "done" && snapshot.applyToken);
-    applyButton.disabled = pending || applyInFlight;
-    if (changed) onViewChange();
-    if (restoreFocus) {
-      if (visible && phase === "active") focusMain();
-      else viewToggle.focus();
-    }
-    renderRoleSettings();
+    applyButton.disabled = pending || applyInFlight || disconnected;
     cancelStart.hidden = phase !== "starting";
-    cancelStart.disabled = pending;
-    form.render({
-      locked: pending || (phase === "done" && !composingFeedback) || (disposed && !newTaskSetup),
-      preparing: phase === "starting",
-      feedback: composingFeedback,
-      problem: actionError || snapshot?.issue,
-    });
-    syncDirection();
+    cancelStart.disabled = pending || disconnected;
+    stop.disabled = pending || disconnected;
+    if (changed) onViewChange();
   }
 
   function render() {
@@ -343,18 +316,23 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     const planningBlocked = phase === "active" && snapshot.roles.some(({ id, status }) => id === "testLead" && status === "paused") &&
       acceptanceChecks?.some(({ disposition }) => disposition === "unsupported");
     const checkStatus = verificationLabels[verification?.status ?? (planningBlocked ? "planning-blocked" : acceptanceChecks?.length ? "planned" : "")];
-    const disposedTask = phase === "stopped" && Boolean(disposition);
     const requirement = snapshot.brief ?? "";
     const firstLine = requirement.split("\n").find((line) => line.trim())?.trim().replace(/^[-*#]+\s+/, "") ?? "";
     const title = firstLine.length > 88 ? `${firstLine.slice(0, 87)}…` : firstLine;
     const workingRole = snapshot.roles.find(({ status }) => status === "working");
     const progress = phase === "done" ? (verification ? "Verified · awaiting your decision" : "Reviewed · awaiting your decision") : phase === "finishing" ? "Applying reviewed result" : phase === "stopped" ?
       (disposition === "applied" ? "Applied · team stopped" : disposition === "discarded" ? "Not applied · team stopped" : "Stopped") :
-      phase === "active" && verification ? checkStatus ?? "Paused · see Main chat" :
+      phase === "active" && (verification || planningBlocked) ? checkStatus ?? "Paused · see Main chat" :
       snapshot.roles.some(({ status }) => status === "paused") ? "Paused · see Main chat" :
       workingRole ? `${workingRole.name} working` : "Preparing";
     const roundLabel = `Round ${round}${maxRounds ? ` of ${maxRounds}` : ""}`;
-    $("team-task-progress").textContent = phase === "idle" ? "Not started" : `${progress} · ${roundLabel}`;
+    const activity = disconnected ? "Team status unavailable" : `Team: ${phase === "idle" ? "Not started" : phase === "starting" ? "Preparing" : `${progress} · ${roundLabel}`}`;
+    const warning = actionError || issue;
+    const summary = warning ? `${activity} · ${warning}` : activity;
+    const progressLabel = $("team-task-progress");
+    if (progressLabel.textContent !== summary) progressLabel.textContent = summary;
+    teamChip.hidden = saved || !panel.hidden || (phase === "idle" && !warning && !disconnected);
+    if (teamChip.textContent !== summary) teamChip.textContent = summary;
     renderContext(requirement || (round ? "Requirement supplied as attachments." : "No requirement sent yet."),
       snapshot.taskBrief, Array.isArray(snapshot.plannedChanges) ? snapshot.plannedChanges : [], feedback);
     const shapingMode = $("team-shaping-mode");
@@ -362,38 +340,24 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     shapingMode.textContent = includeProductOwner ? "Product Owner shaping included" : "Default team · Product Owner shaping off";
     renderVerification(acceptanceChecks, verification, checkStatus);
     $("team-task-checks-approval").hidden = !(mainChatManaged && phase === "active" && verification?.status === "awaiting");
-    if (mainChatManaged) {
-      feedbackButton.setAttribute("aria-label", "Discuss the result in Main chat");
-      setTooltip(feedbackButton, "Discuss the result in Main chat");
-    }
     if (!displayedTaskId) displayedTaskId = snapshot.taskId;
     if (snapshot.taskId && snapshot.taskId !== displayedTaskId && phase !== "starting" && phase !== "idle") {
       displayedTaskId = snapshot.taskId;
-      displayedRound = 0;
-      composingFeedback = newTaskSetup = showingResult = false;
-      drafts.clear();
+      showingResult = false;
       selected = undefined;
       selection++;
       snapshot = { ...snapshot, messages: undefined };
       transcriptRole = undefined;
       renderedMessages = [];
       transcript.replaceChildren();
-      $("team-conversation").hidden = true;
+      roleView.hidden = true;
       $("team-workspace").hidden = true;
       $("team-paths").textContent = "";
-      input.value = "";
-      form.reset();
       resultViewer.reset?.();
       if ($("team-apply-dialog").open) $("team-apply-dialog").close();
-      syncSetup();
       onViewChange();
     }
-    if (round > displayedRound) {
-      displayedRound = round;
-      composingFeedback = false;
-      if (!disposedTask) form.reset();
-    }
-    syncSetup();
+    syncViews();
     if (result) {
       $("team-round").textContent = `${progress} · ${roundLabel}`;
       $("team-result-title").textContent = title || "Team result";
@@ -410,19 +374,15 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       resultViewer.render(result);
     }
     const waiting = snapshot.roles.filter(({ status }) => status === "paused").length;
-    const attention = !waiting ? "" : mainChatManaged ? "Blocked · see Main chat" : `${waiting} ${waiting === 1 ? "role needs" : "roles need"} your input`;
-    const roleLabel = (status) => status === "paused" && mainChatManaged ? "Paused" : labels[status];
+    const attention = waiting ? "Blocked · see Main chat" : "";
     if ($("team-attention").textContent !== attention) $("team-attention").textContent = attention;
     $("team-attention-dot").hidden = !waiting;
-    const freshSetup = phase === "idle" || (newTaskSetup && (phase === "stopped" || phase === "starting"));
-    const preStart = freshSetup || phase === "starting";
+    const preStart = phase === "idle" || phase === "starting";
     roles.hidden = false;
     stop.hidden = phase !== "active";
     stop.setAttribute("aria-label", "Discard unfinished team task");
     setTooltip(stop, "Discard unfinished team task and retain its workspace");
-    feedbackButton.hidden = phase !== "done" || round >= maxRounds;
-    newTaskButton.hidden = !(phase === "stopped" && Boolean(disposition) && snapshot.canStart);
-    $("team-status").textContent = actionError || issue || (phase === "stopped" ? (disposition === "applied" ? "Applied. The workspace was retained." : disposition === "discarded" ? "Discarded. The workspace was retained." : "Team stopped. The workspace was retained.") : "");
+    $("team-status").textContent = warning || (phase === "stopped" ? (disposition === "applied" ? "Applied. The workspace was retained." : disposition === "discarded" ? "Discarded. The workspace was retained." : "Team stopped. The workspace was retained.") : "");
     if (workspace && $("team-workspace").hidden) {
       $("team-workspace").hidden = false;
       $("team-paths").textContent = workspace.cwd;
@@ -432,27 +392,26 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     lead.setAttribute("aria-current", String(!preStart && !selected && !showingResult));
     for (const role of snapshot.roles) {
       const button = card(role.id, role.name);
-      const inactive = role.id === "po" && freshSetup && typeof role.active === "boolean"
-        ? !form.includesProductOwner() : role.active === false;
+      const inactive = role.active === false;
+      const optionalProfile = role.id === "po" && inactive && (phase === "idle" || snapshot.canStart);
       const wrapper = button.parentElement;
-      if (inactive && !wrapper.hidden && wrapper.contains(document.activeElement)) roleSettings.close();
-      wrapper.hidden = button.hidden = inactive;
+      const hidden = inactive && !optionalProfile;
+      if (hidden && !wrapper.hidden && wrapper.contains(document.activeElement)) roleSettings.close();
+      wrapper.hidden = button.hidden = hidden;
       button.disabled = preStart || inactive;
       button.setAttribute("aria-current", String(!button.disabled && role.id === selected));
       button.dataset.state = preStart ? "not-started" : role.status;
-      button.querySelector(".team-card-state").textContent = preStart ? "Not started"
-        : (role.id === "testLead" && checkStatus && (verification || role.status === "done") ? checkStatus : roleLabel(role.status));
+      button.querySelector(".team-card-state").textContent = optionalProfile ? "Optional · not selected" : preStart ? "Not started"
+        : (role.id === "testLead" && checkStatus && (verification || role.status === "done") ? checkStatus : labels[role.status]);
     }
     renderRoleSettings();
     const role = snapshot.roles.find(({ id }) => id === selected);
     if (!role) return;
     $("team-role-title").textContent = `${role.name} · ${cards.get(role.id).querySelector(".team-card-state").textContent}`;
-    direction.hidden = mainChatManaged || role.status !== "paused";
     const blocker = $("team-blocker-note");
-    const showBlocker = role.status === "paused" && role.report && !messages?.some(({ who, text }) => who === "Agent" && text === role.report);
-    blocker.hidden = !showBlocker;
-    blocker.textContent = showBlocker ? role.report : "";
-    syncDirection();
+    blocker.hidden = role.status !== "paused";
+    const duplicate = messages?.some(({ who, text }) => who === "Agent" && text === role.report);
+    blocker.textContent = blocker.hidden ? "" : [duplicate ? "" : role.report, "Give direction in Main chat."].filter(Boolean).join("\n");
     if (transcriptRole !== role.id) {
       transcriptRole = role.id;
       transcript.replaceChildren();
@@ -479,7 +438,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
 
   let request = 0, refreshing = false;
   async function refresh(force = false) {
-    if (unavailable || saved || (!force && (pending || refreshing))) return;
+    if (!hasTeam || unavailable || saved || (!force && (pending || refreshing))) return;
     refreshing = true;
     const version = selection, sequence = ++request;
     const current = () => sequence === request && version === selection && !saved;
@@ -492,7 +451,7 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       const reconnecting = disconnected;
       supported = true;
       disconnected = false;
-      viewToggle.hidden = false;
+      syncPanel();
       if (result.roles) snapshot = result;
       if (!savingAutoDelegate) autoDelegate = result.autoDelegate;
       updateAutoDelegate();
@@ -508,16 +467,14 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     }
   }
 
-  async function act(body, button, accepted) {
-    if (pending) return;
+  async function act(body, button) {
+    if (pending || disconnected) return;
     pending = true;
     if (button) button.disabled = true;
     actionError = "";
-    form.clearFileError();
-    syncSetup();
+    syncViews();
     try {
       await api("/api/team", body);
-      accepted?.();
     } catch (error) {
       actionError = error.message;
     } finally {
@@ -527,69 +484,11 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
       await refresh(true);
     }
   }
-  newTaskButton.addEventListener("click", () => {
-    if (newTaskButton.hidden || !snapshot?.canStart) return;
-    newTaskSetup = true;
-    composingFeedback = false;
-    setView(undefined);
-    actionError = "";
-    form.reset();
-    form.configure({
-      title: "A new team task",
-      description: "Start an independent task. The previous result and workspace remain retained.",
-      placeholder: "Describe the task and what a good result looks like…",
-      action: "Start new task",
-    });
-    render();
-    form.focus();
-  });
-  feedbackButton.addEventListener("click", () => {
-    if (snapshot?.mainChatManaged) { backToMain(); return; }
-    if (snapshot?.phase !== "done" || snapshot.round >= snapshot.maxRounds) return;
-    composingFeedback = true;
-    newTaskSetup = false;
-    actionError = "";
-    form.clearFileError();
-    form.configure({
-      title: "Feedback for the team",
-      description: "The same roles will continue from the latest changes in the shared workspace.",
-      placeholder: "What should change in this result?",
-      action: "Send feedback",
-    });
-    syncSetup();
-    form.focus();
-  });
-  function syncDirection() {
-    const role = snapshot?.roles.find(({ id }) => id === selected);
-    input.readOnly = pending || role?.status !== "paused";
-    resume.disabled = pending || role?.status !== "paused" || !input.value.trim();
-  }
-  input.addEventListener("input", syncDirection);
-  input.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    if (!event.repeat && !resume.disabled) direction.requestSubmit();
-  });
-  direction.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const id = selected;
-    const role = snapshot?.roles.find((role) => role.id === id);
-    if (!role || role.status !== "paused") return;
-    const text = input.value;
-    if (!text.trim()) return;
-    const taskId = snapshot?.taskId;
-    void act({ action: "resume", taskId, role: id, pause: role.pause, direction: text }, resume, () => {
-      if (selected === id && input.value === text) input.value = "";
-      if (drafts.get(id) === text) drafts.delete(id);
-    });
-  });
   stop.addEventListener("click", () => {
-    if (snapshot?.taskId) void act({ action: "stop", taskId: snapshot.taskId }, stop);
+    if (snapshot?.phase === "active" && snapshot.taskId) void act({ action: "stop", taskId: snapshot.taskId }, stop);
   });
   cancelStart.addEventListener("click", () => {
-    if (snapshot && snapshot.phase === "starting") void act({ action: "cancel-start", attemptGeneration: snapshot.taskGeneration }, cancelStart, () => {
-      newTaskSetup = false;
-    });
+    if (snapshot?.phase === "starting") void act({ action: "cancel-start", attemptGeneration: snapshot.taskGeneration }, cancelStart);
   });
 
   return {
@@ -597,20 +496,21 @@ export function mountAgentTeam(window, { api, attachmentUi, onViewChange, focusM
     refreshIfChanged(revision) {
       if (revision === undefined || revision !== snapshot?.revision || disconnected) void refresh();
     },
-    viewingTeam: () => Boolean(selected) || !setup.hidden || !resultView.hidden,
-    hasDraft: () => ((["idle", "starting", "done"].includes(snapshot?.phase) || (snapshot?.phase === "stopped" && newTaskSetup)) && form.hasDraft()) || Boolean(input.value.trim()) || [...drafts.values()].some((draft) => draft.trim()),
+    viewingTeam: () => !roleView.hidden || !resultView.hidden,
+    showHelpers() {
+      if (helpersAvailable) return;
+      helpersAvailable = true;
+      syncPanel();
+    },
     setSavedView(value) {
       if (saved === value) return;
       saved = value;
       updateAutoDelegate();
-      if (saved) {
-        viewToggle.hidden = true;
-        togglePanel(false);
-      } else {
-        viewToggle.hidden = !supported;
+      if (saved) togglePanel(false);
+      else {
+        syncPanel();
         void refresh(true);
       }
-      syncSetup();
     },
   };
 }

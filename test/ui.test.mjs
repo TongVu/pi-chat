@@ -188,7 +188,7 @@ test("Main skill dismissal survives polling and pointerdown does not commit befo
   assert.equal(f.posts.length, 0);
 });
 
-test("Main skill picker respects IME composition and is hidden in saved/Teams views", async (t) => {
+test("Main skill picker respects IME composition and stays usable beside Agents", async (t) => {
   const posts = [];
   const f = await fixture(t, { chatFetch: async (path, body) => {
     if (path === "/api/response") return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false,
@@ -213,9 +213,9 @@ test("Main skill picker respects IME composition and is hidden in saved/Teams vi
   assert.equal(teamToggle.hidden, false, "Teams mount is available before exercising view isolation");
   teamToggle.click();
   assert.equal(teamToggle.getAttribute("aria-expanded"), "true");
-  assert.equal(f.$("team-panel").hidden, false, "Teams view is actually open before composer isolation assertions");
-  assert.equal(options.hidden, true);
-  assert.equal(input.readOnly, true);
+  assert.equal(f.$("team-panel").hidden, false, "opening Agents leaves the Main conversation available");
+  assert.equal(input.readOnly, false);
+  assert.equal(input.value, "/skill");
   teamToggle.click();
   assert.equal(teamToggle.getAttribute("aria-expanded"), "false");
   f.$("explorer-toggle").click();
@@ -400,159 +400,169 @@ test("a disposed task can be followed by a fresh round-one task in the same chat
   const f = await fixture(t, { chatFetch: async (path, body) => {
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
       teamPolling: { revision: snapshot.revision, active: snapshot.phase === "active" } });
-    if (!path.startsWith("/api/team")) assert.fail(`Unexpected request: ${path}`);
-    if (!body) return json(snapshot);
-    posts.push(body);
-    snapshot = { ...snapshot, phase: "active", taskId: "task-B", taskGeneration: 5, canStart: false, disposition: undefined,
-      revision: snapshot.revision + 1, round: 1, brief: "Task B", includeProductOwner: false,
-      roles: [{ id: "po", name: "Product owner", status: "inactive", active: false }], workspace: { cwd: "/tmp/task-B" }, result: undefined };
-    return json({ ok: true }, 202);
+    assert.ok(path.startsWith("/api/team"), `Unexpected request: ${path}`);
+    if (body) posts.push(body);
+    return json(snapshot);
   } });
+  for (let i = 0; f.$("team-view-toggle").hidden && i < 50; i++) await tick();
   f.$("team-view-toggle").click();
   await tick();
   const poCard = f.window.document.querySelector('[data-role="po"]');
   assert.equal(poCard.hidden, false, "the finished opt-in team retains its roster");
-  f.$("team-new-task").click();
-  assert.equal(f.$("team-shaping-choice").hidden, false);
-  assert.equal(f.$("team-include-product-owner").checked, false);
-  assert.equal(poCard.hidden, true, "new setup does not inherit the last roster choice");
-  f.$("team-brief").value = "Task B";
-  f.$("team-brief").dispatchEvent(new f.window.Event("input"));
-  f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
-  for (let i = 0; i < 4; i++) await tick();
-  assert.deepEqual(posts, [{ action: "start", attemptGeneration: 4, brief: "Task B" }]);
-  assert.equal(snapshot.taskId, "task-B");
+  assert.equal(f.$("team-new-task"), null);
+  // Main supplies a fresh task snapshot; merely observing it sends no sidebar action.
+  snapshot = { ...snapshot, phase: "active", taskId: "task-B", taskGeneration: 5, canStart: false, disposition: undefined,
+    revision: snapshot.revision + 1, round: 1, brief: "Task B", includeProductOwner: false,
+    roles: [{ id: "po", name: "Product owner", status: "inactive", active: false }], workspace: { cwd: "/tmp/task-B" }, result: undefined };
+  await f.poll();
+  await tick();
+  assert.deepEqual(posts, []);
+  assert.equal(poCard.hidden, true, "the new task does not inherit the last task's choice");
   assert.match(f.$("team-task-progress").textContent, /Round 1 of 3/);
   assert.equal(f.$("team-paths").textContent, "/tmp/task-B");
 });
 
-test("Teams keeps the draft on failed preparation, clears it on acceptance, and starts feedback without old attachments", async (t) => {
-  const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
-  let snapshot = { phase: "stopped", revision: 1, taskId: "task-A", taskGeneration: 30, canStart: true, round: 1, maxRounds: 3,
-    disposition: "discarded", brief: "Task A", workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] }, roles: [], autoDelegate: false };
+test("Agents folds and Team readers preserve Main files, note and annotation drafts", async (t) => {
+  const json = (data) => ({ ok: true, json: async () => data });
+  const team = { phase: "done", revision: 1, taskId: "task-A", round: 1, maxRounds: 3,
+    brief: "Build the status screen", roles: [{ id: "backend", name: "Backend implementer", status: "done" }],
+    result: { files: "", diff: "", changedFiles: [] } };
   const posts = [];
-  const f = await fixture(t, { chatFetch: async (path, body) => {
-    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
-      teamPolling: { revision: snapshot.revision, active: snapshot.phase === "starting" } });
-    if (!path.startsWith("/api/team")) assert.fail(`Unexpected request: ${path}`);
-    if (!body) return json(snapshot);
-    posts.push(body);
-    if (body.action === "start") {
-      snapshot = { ...snapshot, phase: "starting", canStart: false, taskGeneration: snapshot.taskGeneration + 1, revision: snapshot.revision + 1, issue: "" };
-    } else {
-      assert.equal(body.action, "feedback");
-      if (posts.length === 3) return json({ error: "Feedback temporarily unavailable." }, 409);
-      snapshot = { ...snapshot, phase: "active", round: 2, feedback: body.brief, result: undefined, revision: snapshot.revision + 1 };
-    }
-    return json({ ok: true }, 202);
+  const { $, window, select, poll, autosave } = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/markdown") return json(renderMarkdown(body.markdown));
+    if (body) { posts.push({ path, body }); return json({ ok: true }); }
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, sessionId: "live", cursor: null, busy: false, team: true,
+      messages: [{ id: "a1", role: "assistant", ...renderMarkdown("Annotate this sentence.") }] });
+    if (path === "/api/note") return json({ markdown: "Saved note" });
+    if (path.startsWith("/api/team")) return json(team);
+    return json({});
   } });
-  const toggle = f.$("team-view-toggle");
-  for (let i = 0; toggle.hidden && i < 50; i++) await tick();
-  assert.equal(toggle.hidden, false, "Teams control is initialized");
+  const main = $("chat-input"), note = $("chat-note-input"), toggle = $("team-view-toggle");
+  for (let i = 0; (toggle.hidden || note.value !== "Saved note") && i < 50; i++) await tick();
+  assert.equal(toggle.hidden, false);
+  const enter = (input, value) => { input.value = value; input.dispatchEvent(new window.Event("input")); };
+  enter(main, "Unsent Main draft");
+  enter(note, "Edited note");
+  const file = (name) => new window.File([name], name, { type: "text/plain" });
+  Object.defineProperty($("chat-file"), "files", { value: [file("picked.txt")] });
+  $("chat-file").dispatchEvent(new window.Event("change"));
+  for (let i = 0; $("chat-attachments").children.length !== 1 && i < 30; i++) await tick();
+  assert.equal($("chat-attachments").children.length, 1);
+  const drop = new window.Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(drop, "dataTransfer", { value: { files: [file("dropped.txt")], types: ["Files"] } });
+  $("chat-form").dispatchEvent(drop);
+  for (let i = 0; $("chat-attachments").children.length !== 2 && i < 30; i++) await tick();
+  assert.equal($("chat-attachments").children.length, 2);
+  select(0, 8, $("response").querySelector("[data-response-id]"));
+  $("annotate-selection").click();
+  enter($("comment"), "Queued annotation");
+  $("save-annotation").click();
+  await tick();
+  $("annotations").querySelector('[aria-label="Edit annotation"]').click();
+  enter($("comment"), "Pending annotation edit");
+
   toggle.click();
-  await tick();
-  assert.equal(f.$("team-panel").hidden, false, "Teams sidebar opens");
-  assert.equal(f.$("team-new-task").hidden, false, "new task is available");
-  const main = f.$("chat-input");
-  main.value = "An unsent Main chat draft";
-  main.dispatchEvent(new f.window.Event("input"));
-  f.$("team-new-task").click();
-  assert.equal(f.$("team-setup").hidden, false, "setup opens on New task");
-  f.$("team-brief").value = "Implement the next task";
-  f.$("team-brief").dispatchEvent(new f.window.Event("input"));
-  const optIn = f.$("team-include-product-owner");
-  assert.equal(optIn.checked, false);
-  optIn.click();
-  const file = new f.window.File(["reference data"], "reference.txt", { type: "text/plain" });
-  Object.defineProperty(f.$("team-files"), "files", { configurable: true, value: [file] });
-  f.$("team-files").dispatchEvent(new f.window.Event("change"));
-  for (let i = 0; i < 10; i++) await tick();
-  const fileEvent = (target, type, transfer, name) => {
-    const event = new f.window.Event(type, { cancelable: true });
-    const extra = new f.window.File([name], name, { type: "text/plain" });
-    Object.defineProperty(event, transfer, { value: { files: [extra], types: ["Files"] } });
-    assert.equal(target.dispatchEvent(event), false);
-  };
-  const list = f.$("team-attachments");
-  for (const [target, type, transfer, name] of [
-    [f.$("team-brief"), "paste", "clipboardData", "pasted.txt"],
-    [f.$("team-start"), "drop", "dataTransfer", "dropped.txt"],
-  ]) {
-    fileEvent(target, type, transfer, name);
-    const remove = () => list.querySelector(`[aria-label="Remove ${name}"]`);
-    for (let i = 0; !remove() && i < 20; i++) await tick();
-    assert.ok(remove(), `${type} adds an attachment`);
-    remove().click();
-    assert.equal(remove(), null);
-  }
-  const retained = { name: "reference.txt", mimeType: "text/plain", data: Buffer.from("reference data").toString("base64") };
-  assert.equal(f.$("team-setup").hidden, false, "setup is open before submit");
-  const submit = () => f.$("team-start").dispatchEvent(new f.window.Event("submit", { cancelable: true }));
-  submit();
-  submit();
-  for (let i = 0; i < 4; i++) await tick();
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].attemptGeneration, 30);
-  assert.equal(posts[0].includeProductOwner, true);
-  assert.equal(optIn.disabled, true, "the choice cannot change during preparation");
-  assert.deepEqual(posts[0].attachments, [retained]);
-  assert.equal(f.$("team-setup").hidden, false, "HTTP 202 leaves setup open");
-  assert.equal(f.$("team-brief").value, "Implement the next task");
-
-  snapshot = { ...snapshot, phase: "stopped", canStart: true, issue: "Start a new team only from a clean checkout. Commit or otherwise clean the original checkout first; the previous team workspace is retained.", revision: snapshot.revision + 1 };
-  await f.poll();
-  for (let i = 0; i < 3; i++) await tick();
-  assert.equal(f.$("team-setup").hidden, false);
-  assert.equal(f.$("team-brief").value, "Implement the next task");
-  assert.equal(f.$("team-attachments").hidden, false);
-  assert.equal(optIn.checked, true, "a rejected start keeps the choice with the rest of the brief");
-  assert.equal(optIn.disabled, false);
-  assert.match(f.$("team-setup-status").textContent, /clean checkout/i);
-
-  submit();
-  for (let i = 0; i < 4; i++) await tick();
-  assert.equal(posts.length, 2);
-  assert.equal(posts[1].attemptGeneration, 31);
-  assert.equal(posts[1].brief, "Implement the next task");
-  assert.equal(posts[1].includeProductOwner, true);
-  assert.deepEqual(posts[1].attachments, [retained]);
-
-  snapshot = { ...snapshot, phase: "active", taskId: "task-B", brief: posts[1].brief, includeProductOwner: posts[1].includeProductOwner,
-    round: 1, disposition: undefined, result: undefined, revision: snapshot.revision + 1 };
-  await f.poll();
-  await tick();
-  assert.equal(f.$("team-setup").hidden, true, "the accepted task closes setup");
-  assert.equal(f.$("team-brief").value, "");
-  assert.equal(list.hidden, true);
+  const agents = $("agents-disclosure");
+  agents.querySelector("summary").click();
+  assert.equal(agents.open, false);
+  $("chat-tools-toggle").click();
+  assert.equal(agents.open, false, "the left controls do not toggle Agents");
+  $("chat-tools-toggle").click();
+  agents.querySelector("summary").click();
+  $("team-context-tab").click();
+  assert.match($("team-task-brief").textContent, /Build the status screen/);
+  $("team-roster-tab").click();
+  $("team-roles").querySelector('[data-role="backend"]').click();
+  assert.equal($("team-conversation").hidden, false);
+  $("team-role-back").click();
+  $("team-open-result").click();
+  assert.equal($("team-result").hidden, false);
+  $("team-result-back").click();
+  await poll();
+  assert.equal($("chat-input"), main);
   assert.equal(main.readOnly, false);
-  assert.equal(main.value, "An unsent Main chat draft");
+  assert.equal(main.value, "Unsent Main draft");
+  assert.deepEqual([...$("chat-attachments").querySelectorAll('[aria-label^="Remove"]')].map((e) => e.getAttribute("aria-label")).sort(), ["Remove dropped.txt", "Remove picked.txt"]);
+  assert.equal(note.value, "Edited note");
+  assert.equal($("comment").value, "Pending annotation edit");
+  assert.deepEqual(posts, [], "folding and reading do not send or persist any draft");
 
-  snapshot = { ...snapshot, phase: "done", result: { files: "", diff: "", changedFiles: [] }, revision: snapshot.revision + 1 };
-  await f.poll();
+  $("save-annotation").click();
+  await autosave();
+  for (let i = 0; !posts.length && i < 30; i++) await tick();
+  assert.deepEqual(posts.map(({ path }) => path), ["/api/note"]);
+  $("chat-send").click();
   await tick();
-  f.$("team-open-result").click();
-  assert.equal(f.$("team-result").hidden, false);
-  f.$("team-feedback").click();
-  assert.equal(f.$("team-result").hidden, true);
-  assert.equal(f.$("team-setup").hidden, false);
-  assert.equal(f.window.document.activeElement, f.$("team-brief"));
-  assert.equal(f.$("team-brief").value, "");
-  assert.equal(optIn.checked, false, "the prior draft was cleared when accepted");
-  assert.equal(optIn.disabled, true);
-  assert.equal(f.$("team-shaping-choice").hidden, true, "feedback cannot pick a new roster");
-  f.$("team-brief").value = "Please revise the result";
-  f.$("team-brief").dispatchEvent(new f.window.Event("input"));
-  submit();
-  await tick();
-  assert.deepEqual(posts[2], { action: "feedback", taskId: "task-B", brief: "Please revise the result" });
-  assert.equal(f.$("team-setup").hidden, false);
-  assert.equal(f.$("team-setup-status").textContent, "Feedback temporarily unavailable.");
-  assert.equal(f.$("team-brief").value, posts[2].brief);
-  submit();
-  await tick();
-  assert.deepEqual(posts[3], posts[2]);
-  assert.equal(f.$("team-setup").hidden, true);
-  assert.equal(main.value, "An unsent Main chat draft");
+  assert.deepEqual(posts.map(({ path }) => path), ["/api/note", "/api/chat"]);
+  assert.equal(posts[0].body.markdown, "Edited note");
+  assert.equal(posts[1].body.text, "Unsent Main draft");
+  assert.equal(posts[1].body.attachments.length, 2);
+  assert.match($("annotations").textContent, /Pending annotation edit/);
+});
+
+test("Agents keeps concurrent warnings visible and stale verification cannot apply", async (t) => {
+  const json = (data) => ({ ok: true, json: async () => data });
+  const required = { id: "probe", observe: "inspect the status", expected: "Ready", disposition: "required",
+    selection: { file: "test/probe.test.mjs", name: "renders Ready" } };
+  const optional = { id: "visual", observe: "review spacing", expected: "readable", disposition: "optional-manual", reason: "Manual review" };
+  const blocked = { id: "probe", disposition: "unsupported", reason: "No supported runner", observe: required.observe, expected: required.expected };
+  let team = { taskId: "task-A", phase: "active", round: 1, revision: 1, mainChatManaged: true, issue: "Choose directly equivalent evidence",
+    roles: [{ id: "testLead", name: "Test Lead", status: "paused" }], acceptanceChecks: [blocked, optional] };
+  const helper = { revision: 1, enabled: true, cards: {
+    scout: { status: "working", activity: [{ kind: "search", coverage: "limited" }] },
+    verifier: { status: "error", error: "Verifier could not read the fixture" },
+  } };
+  const posts = [];
+  const { $, poll } = await fixture(t, { chatFetch: async (path, body) => {
+    if (body) posts.push({ path, body });
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true, helpersRevision: helper.revision,
+      teamPolling: { active: team.phase === "active", revision: team.revision } });
+    if (path.startsWith("/api/team")) return json(team);
+    if (path === "/api/helpers") return json(helper);
+    return json({});
+  } });
+  const toggle = $("team-view-toggle"), agents = $("agents-disclosure"), summary = agents.querySelector("summary");
+  for (let i = 0; (toggle.hidden || $("helpers-monitor").hidden || $("team-monitor").hidden) && i < 50; i++) await tick();
+  toggle.click();
+  summary.click();
+  assert.equal(agents.open, false);
+  assert.match(summary.textContent, /Planning blocked.*Choose directly equivalent evidence/s);
+  assert.match(summary.textContent, /Helpers working: Scout.*Scout: limited coverage.*Verifier could not read the fixture/s);
+  toggle.click();
+  assert.equal($("team-panel").hidden, true);
+  for (const [id, text] of [["agents-team-chip", /Planning blocked/], ["helpers-chip", /Verifier could not read/]]) {
+    const chip = $(id);
+    assert.equal(chip.hidden, false);
+    assert.equal(chip.closest("#team-panel"), null);
+    assert.match(chip.textContent, text);
+  }
+  toggle.click();
+  $("team-context-tab").click();
+  assert.match($("team-task-checks-list").textContent, /unsupported.*Coverage note: No supported runner/s);
+  assert.match($("team-task-checks-list").textContent, /optional\/manual.*not run — optional\/manual/s);
+  const advance = async (changes) => {
+    team = { ...team, ...changes, revision: team.revision + 1 };
+    await poll();
+    await tick();
+  };
+  for (const [status, label] of [["awaiting", "Awaiting Main verification"], ["failed", "Checks failed"], ["not-run", "Required checks not run"], ["changed", "Candidate changed · re-review required"]]) {
+    await advance({ issue: "", acceptanceChecks: [required, optional], verification: { status }, result: { files: "", diff: "" }, applyToken: "old-token" });
+    assert.equal($("team-task-checks-status").textContent, label);
+    assert.equal($("team-task-checks-approval").hidden, status !== "awaiting");
+    assert.match($("team-task-checks-list").textContent, /Frozen evidence: test\/probe.test.mjs · renders Ready/);
+    assert.equal($("team-open-result").hidden, true);
+    assert.equal($("team-apply-result").hidden, true);
+  }
+  await advance({ phase: "done", verification: { status: "verified", results: [{ id: "probe", status: "pass", details: "Rendered Ready" }] }, applyToken: "verified-token" });
+  assert.match($("team-task-checks-list").textContent, /Expected: Ready.*Observed \(Pass\): Rendered Ready/s);
+  $("team-roster-tab").click();
+  assert.equal($("team-apply-result").hidden, false);
+  $("team-apply-result").click();
+  assert.equal($("team-apply-dialog").open, true);
+  await advance({ applyToken: "new-token" });
+  $("team-apply-confirm").click();
+  assert.match($("team-apply-status").textContent, /stale/i);
+  assert.deepEqual(posts, [], "a stale dialog cannot submit an Apply");
 });
 
 test("installing task B exits task A role transcript without changing the Main chat draft", async (t) => {

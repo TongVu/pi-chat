@@ -461,15 +461,17 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     }, { once: true });
     updateChat(data);
     status("");
-    if (Number.isInteger(data.helpersRevision)) {
-      void import("./helpers.js").then(({ mountHelpers }) => { helpers = mountHelpers(window, { api }); }).catch(() => {});
-    }
-    if (data.team === true) void import("./team.js").then(({ mountAgentTeam }) => {
-      team = mountAgentTeam(window, { api, attachmentUi, setTooltip, status, focusMain: composer.focus, onViewChange() {
+    const hasHelpers = Number.isInteger(data.helpersRevision);
+    if (hasHelpers) void import("./helpers.js").then(({ mountHelpers }) => {
+      helpers = mountHelpers(window, { api, onAvailable: () => team?.showHelpers() });
+    }).catch(() => {});
+    if (data.team === true || hasHelpers) void import("./team.js").then(({ mountAgentTeam }) => {
+      team = mountAgentTeam(window, { api, hasTeam: data.team === true, setTooltip, status, focusMain: composer.focus, onViewChange() {
         annotations.hideSelectionAction();
         updateControls();
       } });
       team.setSavedView(explorer.isSaved());
+      if (!$("helpers-monitor").hidden) team.showHelpers();
       void team.refresh();
     }).catch(() => {}); // Older listeners don't serve the optional team assets.
     let teamActive = data.teamPolling?.active;
@@ -528,7 +530,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   }
 
   window.addEventListener("beforeunload", (event) => {
-    if (composer.hasDraft() || annotations.hasDraft() || notes?.hasPendingAttachments() || team?.hasDraft()) {
+    if (composer.hasDraft() || annotations.hasDraft() || notes?.hasPendingAttachments()) {
       event.preventDefault();
       event.returnValue = "";
     }

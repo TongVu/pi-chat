@@ -5,7 +5,7 @@ const labels = { ready: "Ready", starting: "Starting", working: "Working", done:
 const fileActions = { read: "Read", list: "List paths", search: "Search literal content" };
 const coverageLabels = { complete: "Complete for this scope", limited: "Limited coverage", error: "Request failed" };
 
-export function mountHelpers(window, { api }) {
+export function mountHelpers(window, { api, onAvailable = () => {} }) {
   const { document } = window;
   const root = document.getElementById("helpers-monitor");
   const toggle = document.getElementById("helpers-enabled");
@@ -13,8 +13,7 @@ export function mountHelpers(window, { api }) {
   const status = document.getElementById("helpers-status");
   const cards = document.getElementById("helpers-cards");
   const chip = document.getElementById("helpers-chip");
-  const fold = document.getElementById("helpers-fold");
-  const body = document.getElementById("helpers-body");
+  const summary = document.getElementById("agents-helper-summary");
   const dialog = document.getElementById("helper-dialog");
   const dialogTitle = document.getElementById("helper-dialog-title");
   const dialogPet = document.getElementById("helper-dialog-pet");
@@ -59,15 +58,9 @@ export function mountHelpers(window, { api }) {
     } catch (error) {
       if (body.action === "toggle") toggle.checked = snapshotData.enabled;
       if (visible()) feedback(message, error.message || "Could not update helpers.", true);
+      if (!profile) renderActivity(snapshotData, message.textContent);
     } finally { busy = false; }
   }
-  fold.addEventListener("click", () => {
-    const open = body.hidden;
-    fold.setAttribute("aria-expanded", String(open));
-    fold.setAttribute("aria-label", open ? "Collapse sub-agents" : "Expand sub-agents");
-    fold.title = fold.getAttribute("aria-label");
-    body.hidden = !open;
-  });
   toggle.addEventListener("change", () => void action({ action: "toggle", enabled: toggle.checked }));
   stop.addEventListener("click", () => {
     if (requestId) void action({ action: "stop", requestId });
@@ -242,28 +235,45 @@ export function mountHelpers(window, { api }) {
     requestId = data.requestId;
     stop.hidden = !data.canStop || !requestId;
     feedback(status, data.enabled ? "Allowed for this chat" : "Off for this chat");
-    const active = [];
     for (const [id, { button, state }] of Object.entries(roster)) {
       const current = data.cards[id]?.status ?? "ready";
       button.dataset.state = current;
       state.textContent = label(current);
-      if (["starting", "working"].includes(current)) active.push(names[id]);
     }
-    if (chip) {
-      chip.hidden = !active.length;
-      chip.textContent = active.length ? `Helpers working: ${active.join(", ")}` : "";
-    }
+    renderActivity(data);
     if (dialog.open) renderDialog(data);
+  }
+
+  function renderActivity(data, warning = "") {
+    const active = [], warnings = warning ? [warning] : [];
+    for (const [id, name] of Object.entries(names)) {
+      const card = data?.cards[id];
+      if (["starting", "working"].includes(card?.status)) active.push(name);
+      if (card?.error || card?.status === "error") warnings.push(`${name}: ${card.error || "request failed"}`);
+      if (card?.activity?.some(({ coverage }) => coverage === "error")) warnings.push(`${name}: discovery failed`);
+      if (card?.activity?.some(({ coverage }) => coverage === "limited")) warnings.push(`${name}: limited coverage`);
+    }
+    const activity = active.length ? `Helpers working: ${active.join(", ")}` : "";
+    const current = [activity, ...warnings].filter(Boolean).join(" · ");
+    const text = current || (data ? `Sub-agents: ${data.enabled ? "ready" : "off"}` : "Sub-agents unavailable");
+    if (summary.textContent !== text) summary.textContent = text;
+    if (chip) {
+      chip.hidden = !current;
+      if (chip.textContent !== current) chip.textContent = current;
+    }
   }
   async function loadSnapshot() {
     try {
       const data = await api("/api/helpers");
       if (data.revision < revision) return;
       root.hidden = false;
-      if (data.revision !== revision || !snapshotData) render(data);
+      onAvailable();
+      if (data.revision !== revision || !snapshotData || status.classList.contains("error")) render(data);
+      else renderActivity(data);
     } catch (error) {
       if (error.status === 404 || error.status === 410) return;
       feedback(status, error.message || "Helper monitor is unavailable.", true);
+      renderActivity(undefined, status.textContent);
     } finally {
       refreshInFlight = undefined;
     }

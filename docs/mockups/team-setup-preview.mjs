@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createAgentTeam, prepareTeamWorkspace } from "../../src/agent-team.ts";
 import { saveChatAttachments } from "../../src/chat-attachments.ts";
 import { startChatServer } from "../../src/server.ts";
+import { executeTeamTest, prepareTeamTest } from "../../src/team-checks.ts";
 
 const scratch = await mkdtemp(join(tmpdir(), "pi-chat-team-preview-"));
 const repo = join(scratch, "fixture");
@@ -19,12 +20,13 @@ git("add", "api.js");
 git("-c", "user.name=Preview", "-c", "user.email=preview@example.invalid", "commit", "-m", "chore: seed preview fixture");
 const branch = [];
 const addMessage = (role, content) => branch.push({ id: `preview-${branch.length + 1}`, type: "message", message: { role, content } });
-addMessage("assistant", "**Teams preview · simulated workers.** Open **Teams** in the Main chat composer. The roster stays on the right; **Context** shows the brief, Test Lead checks, and planned changes if you opted into Product Owner shaping. No model requests or changes to your repository.");
-const fixtureCheck = { id: "status-source", observe: "Read the fixture’s API and view source.", expected: "The API exports Ready and the view uses both status.label and status.round from that API." };
+addMessage("assistant", "**Teams preview · simulated workers.** Open **Agents** from the Main composer. To try a task, send `Start preview task: Show the status and round` here. No model requests or changes to your repository.");
+const selection = { file: "status.test.mjs", name: "the view renders the fixture API status and round" };
+const fixtureCheck = { id: "status-view", observe: "Run the named test against the offline API and view.", expected: "The view renders Ready and the round from the fixture API.", disposition: "required", selection };
 const team = createAgentTeam({
   captureBlocker: () => (blocker) => {
     addMessage("assistant", blocker.verification?.status === "awaiting"
-      ? "The fixture awaits verification. Type **Verify preview candidate** to check the two fixture files without executing their code."
+      ? "The fixture awaits verification. Type **Verify preview candidate** to run the offline fixture’s named test."
       : "The simulated team is blocked. Check Teams Context; in the live app Main would investigate or ask for direction.");
     return true;
   },
@@ -56,6 +58,15 @@ const team = createAgentTeam({
           const api = await readFile(join(cwd, "api.js"), "utf8");
           const currentRound = api.match(/round: (\d+)/)?.[1];
           await writeFile(join(cwd, "view.js"), `import { status } from "./api.js";\n\n// Updated after reading the backend in round ${currentRound}.\nexport const renderStatus = () => \`\${status.label} · round \${status.round}\`;\n`);
+          await writeFile(join(cwd, selection.file), `import test from "node:test";
+import assert from "node:assert/strict";
+import { status } from "./api.js";
+import { renderStatus } from "./view.js";
+test(${JSON.stringify(selection.name)}, () => {
+  assert.equal(status.label, "Ready");
+  assert.ok(Number.isInteger(status.round) && status.round > 0);
+  assert.equal(renderStatus(), \`Ready · round \${status.round}\`);
+});\n`);
         }
         const report = `${role}: simulated handoff. Received ${files} text file(s) and ${images.length} image(s) this turn.`;
         const plannedChanges = role === "Product owner" ? ["Show the **status label** and round number together in the preview."] : undefined;
@@ -81,25 +92,23 @@ const server = await startChatServer({
     onSend: async (prompt) => {
       addMessage("user", prompt);
       const command = prompt.trim().toLowerCase();
+      const requirement = prompt.match(/^start preview task:\s*(\S[\s\S]*)$/i)?.[1];
+      if (requirement) {
+        if (!team.snapshot().canStart) addMessage("assistant", "Finish or discard the current fixture task first.");
+        else team.start(requirement);
+        return;
+      }
       if (command === "verify preview candidate") {
         const { verification, workspace } = team.snapshot();
         if (verification?.status !== "awaiting" || !workspace) {
           addMessage("assistant", "There is no current fixture awaiting verification.");
           return;
         }
-        let observation;
         try {
-          const [api, view] = await Promise.all(["api.js", "view.js"].map((file) => readFile(join(workspace.cwd, file), "utf8")));
-          const pass = api.includes('export const status = { label: "Ready"') && view.includes('import { status } from "./api.js"') &&
-            view.includes("${status.label} · round ${status.round}");
-          observation = { status: pass ? "pass" : "fail", details: pass
-            ? "Read both fixture source files: the API exports Ready, and the view references its label and round. No runtime or browser test."
-            : "Read both fixture source files: the expected export, import, or label/round reference was missing." };
-        } catch {
-          observation = { status: "not run", details: "Could not read both fixture source files." };
-        }
-        try {
-          await team.submitEvidence(verification.binding, [{ id: fixtureCheck.id, ...observation }], () => true);
+          const plan = await prepareTeamTest(fixtureCheck, workspace.cwd, { id: fixtureCheck.id, ...selection });
+          const receipt = plan && await executeTeamTest(plan);
+          if (!receipt) throw new Error("The fixture's planned test is missing.");
+          await team.submitEvidence(verification.binding, [receipt], () => true);
         } catch (error) {
           addMessage("assistant", `Could not record fixture verification: ${error.message}`);
         }
@@ -107,7 +116,7 @@ const server = await startChatServer({
       }
       if (command === "discard team result" && team.snapshot().phase === "done") {
         await team.finish("discard", repo, () => true);
-        addMessage("assistant", "Discarded. The simulated workspace is retained. Click **New task** in Teams to begin another task in a separate temporary worktree.");
+        addMessage("assistant", "Discarded. The simulated workspace is retained. Send another `Start preview task:` request here to start a fresh task.");
         return;
       }
       if (command === "apply team result" && team.snapshot().phase === "done") {

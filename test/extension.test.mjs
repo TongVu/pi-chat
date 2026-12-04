@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { JSDOM } from "jsdom";
+import { startChatPage } from "../web/app.js";
 import { createAgentTeam } from "../src/agent-team.ts";
 import { createHelperWorker } from "../src/helper-worker.ts";
 import { executeTeamTest, observedTeamTest, prepareTeamTest, registeredAcceptanceChecks } from "../src/team-checks.ts";
@@ -57,6 +59,25 @@ function fixture(t, { dashboard = false, launchPage = async () => {}, sendUserMe
 
 function openedUrl(notices) {
   return new URL(notices.findLast((message) => message.includes("http://127.0.0.1:")).split(": ").at(-1));
+}
+
+const mainUser = (content) => ({ type: "message", id: randomUUID(), message: { role: "user", content } });
+const delegate = (f, params) => f.tools.get("pi_chat_delegate").execute("call", params, undefined, undefined, f.ctx);
+async function startTeamsFromMain(f, branch, brief) {
+  branch.push(mainUser(`Please delegate this task to Teams: ${brief}`));
+  await delegate(f, { action: "prepare", brief });
+  branch.push(mainUser("Start team"));
+  const result = await delegate(f, { action: "confirm" });
+  assert.equal(result.details.delegation.started, true);
+}
+
+async function waitFor(check, message) {
+  for (let i = 0; i < 100; i++) {
+    const result = await check();
+    if (result) return result;
+    await delay(10);
+  }
+  assert.fail(message);
 }
 
 test("live Main validates skill expansion on direct sends and blocks skill-derived Teams authority", async (t) => {
@@ -457,6 +478,73 @@ test("Main chat can prepare and confirm a note brief without forwarding unrelate
   await assert.rejects(delegate({ action: "confirm" }), /unresolved team task/);
 });
 
+test("The served app delegates through Main and rejects legacy Team mutations", async (t) => {
+  const scratch = await mkdtemp(join(tmpdir(), "pi-chat-agents-main-"));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const branch = [], assignments = [];
+  let team;
+  const f = fixture(t, {
+    sendUserMessage: (content) => {
+      const entry = mainUser(content);
+      f.handlers.get("message_start")({ message: entry.message }, f.ctx);
+      branch.push(entry);
+      f.handlers.get("message_end")({ message: entry.message }, f.ctx);
+    },
+    createTeam: ({ captureBlocker }) => team = createAgentTeam({
+      captureBlocker, prepare: async () => ({ cwd: scratch, head: "fixture" }),
+      async openWorker() {
+        let listener;
+        return { subscribe(fn) { listener = fn; return () => {}; }, dispose() {}, async prompt(text) {
+          assignments.push(text);
+          listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: '{"status":"blocked","report":"Pick a default view"}' }] } });
+        } };
+      },
+    }),
+  });
+  f.ctx.sessionManager.getBranch = () => branch;
+  await f.run();
+  const url = openedUrl(f.notices);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const post = (body) => fetch(`${url.origin}/api/team`, { headers, method: "POST", body: JSON.stringify(body) });
+  assert.equal((await fetch(url.origin + "/chat/team-form.js", { headers })).status, 404);
+  const idle = team.snapshot();
+  assert.equal((await post({ action: "start", attemptGeneration: idle.taskGeneration, brief: "Bypass Main" })).status, 400);
+  assert.equal(team.snapshot().revision, idle.revision);
+
+  const dom = new JSDOM(await (await fetch(url)).text(), { url });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  window.fetch = (path, opts) => fetch(url.origin + path, { ...opts, headers: { ...opts.headers, Origin: url.origin } });
+  await startChatPage(window, { loadNotes: async () => undefined });
+  const $ = (id) => window.document.getElementById(id);
+  await waitFor(() => !$("team-view-toggle").hidden, "served Teams button never appeared");
+  $("team-view-toggle").click();
+  assert.equal($("team-setup"), null);
+  assert.equal($("team-direction"), null);
+  assert.equal($("chat-input").readOnly, false);
+  const postInMain = async (text, count) => {
+    $("chat-input").value = text;
+    $("chat-input").dispatchEvent(new window.Event("input"));
+    await waitFor(() => !$("chat-send").disabled, "Main composer did not become ready");
+    $("chat-send").click();
+    await waitFor(() => branch.length === count && branch.at(-1).message.content === text && !$("chat-input").value, "Main request was not acknowledged");
+  };
+  const brief = "Build a status view and test both parts";
+  await postInMain(`Please delegate this to Teams: ${brief}`, 1);
+  const draft = await delegate(f, { action: "prepare", brief });
+  assert.equal(draft.details.delegation.brief, brief);
+  assert.equal(team.snapshot().phase, "idle", "preparing the brief does not start a worker");
+  await postInMain("Start team", 2);
+  assert.equal((await delegate(f, { action: "confirm" })).details.delegation.started, true);
+  const paused = await waitFor(() => team.snapshot().roles.find(({ status }) => status === "paused"), "team never reached its fixture blocker");
+  const current = team.snapshot();
+  const calls = assignments.length;
+  assert.equal((await post({ action: "resume", role: paused.id, pause: paused.pause, taskId: current.taskId, direction: "Bypass Main" })).status, 400);
+  assert.equal(team.snapshot().revision, current.revision, "rejected direction did not change the task");
+  assert.equal(assignments.length, calls);
+  assert.equal(current.brief, brief);
+});
+
 test("manual and auto delegation both reserve a fresh task slot after disposition", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-next-task-delegation-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -674,21 +762,16 @@ test("completed Teams rounds hand off once to originating Main after evidence", 
     }
     assert.fail("Timed out waiting for the team");
   }
-  const start = async (request, action, brief, attachments) => {
-    const snapshot = await request("/api/team");
-    return request("/api/team", { action, brief, attachments, ...(action === "start" ? { attemptGeneration: snapshot.taskGeneration } : { taskId: snapshot.taskId }) });
-  };
-  const direct = async (request, direction) => {
-    const snapshot = await request("/api/team");
-    const role = await waitFor(async () => (await request("/api/team")).roles.find(({ status }) => status === "paused"));
-    return request("/api/team", { action: "resume", taskId: snapshot.taskId, role: role.id, pause: role.pause, direction });
+  const direct = async (direction) => {
+    const role = await waitFor(() => team.snapshot().roles.find(({ status }) => status === "paused"));
+    team.resume(role.id, role.pause, direction);
   };
   await f.run();
   let request = connect();
   const idle = (await request("/api/response")).teamPolling;
   assert.deepEqual(idle, { revision: 0, active: false });
-  await start(request, "start", "Show the role conversation", [{ name: "spec.txt", mimeType: "text/plain", data: Buffer.from("Attachment payload").toString("base64") }]);
-  await direct(request, "Keep only the reply composer");
+  team.start("Show the role conversation", [{ name: "spec.txt", mimeType: "text/plain", data: Buffer.from("Attachment payload").toString("base64") }]);
+  await direct("Keep only the reply composer");
   await waitFor(() => reviews.length === 1);
   const working = (await request("/api/response")).teamPolling;
   assert.equal(working.active, true);
@@ -713,7 +796,7 @@ test("completed Teams rounds hand off once to originating Main after evidence", 
     taskId: info(delivered[0]).taskId, round: 1, brief: "Show the role conversation", feedback: "", directions: [{ role: "Software architect", text: "Keep only the reply composer" }],
     earlierDirectionsOmitted: false, workspace: { cwd: "/tmp/team-result", head: "base" }, changedFiles: " M ui.js", changesTruncated: false,
     reports: { design: "Stage handoff", checks: "Stage handoff", backend: "Stage handoff", frontend: "Stage handoff", review: "Review notes: preview not run",
-      verify: "Main recorded observed passes for every acceptance check on this candidate." },
+      verify: "Main recorded observed passes for every required acceptance check on this candidate. Optional/manual rows remain visibly unrun." },
     includeProductOwner: false, acceptanceChecks, verification: { binding: awaiting.verification.binding, status: "verified", results: observedPass },
   });
   assert.match(assignments[0], /Attachment payload/);
@@ -729,8 +812,8 @@ test("completed Teams rounds hand off once to originating Main after evidence", 
   assert.doesNotMatch(mainView.messages[0].text, /Show the role conversation|Review notes/);
   assert.equal(delivered.length, 1, "reopening does not re-deliver");
 
-  await start(request, "feedback", "Clarify the send action");
-  await direct(request, "Use a label");
+  team.start("Clarify the send action", undefined, true);
+  await direct("Use a label");
   await waitFor(() => reviews.length === 2);
   reviews[1]();
   await team.submitEvidence((await waitForVerification(() => request("/api/team"))).verification.binding, observedPass, () => true);
@@ -740,8 +823,8 @@ test("completed Teams rounds hand off once to originating Main after evidence", 
   assert.equal(info(delivered[1]).feedback, "Clarify the send action");
   assert.deepEqual(info(delivered[1]).directions, [{ role: "Software architect", text: "Use a label" }]);
 
-  await start(request, "feedback", "Try a smaller label");
-  await direct(request, "Keep the icon too");
+  team.start("Try a smaller label", undefined, true);
+  await direct("Keep the icon too");
   await waitFor(() => reviews.length === 3);
   f.handlers.get("session_before_tree")();
   branch = [];
@@ -758,7 +841,7 @@ test("completed Teams rounds hand off once to originating Main after evidence", 
 test("Teams blocks unsupported required checks before Backend starts", async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "pi-team-plan-block-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  const deliveries = [], assignments = [];
+  const deliveries = [], assignments = [], branch = [];
   let team;
   const checks = [
     { id: "full-suite", observe: "The exact top-level suite reports every test result", expected: "All acceptance assertions pass", disposition: "unsupported", reason: "No registered full-suite runner or exact isolated full-suite test." },
@@ -782,12 +865,12 @@ test("Teams blocks unsupported required checks before Backend starts", async (t)
       },
     }),
   });
+  f.ctx.sessionManager.getBranch = () => branch;
   await f.run();
   const url = openedUrl(f.notices);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const request = (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
-  const initial = await (await request()).json();
-  assert.equal((await request({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Require suite and walkthrough coverage" })).status, 202);
+  await startTeamsFromMain(f, branch, "Require suite and walkthrough coverage");
   for (let i = 0; i < 100 && !deliveries.length; i++) await delay(10);
   assert.equal(deliveries.length, 1);
   const blocker = deliveries[0];
@@ -817,28 +900,25 @@ test("Teams preserves frozen evidence through approved execution and candidate m
   t.after(() => rm(candidateWorkspace, { force: true, recursive: true }));
   const runnerMarker = join(tmpdir(), `pi-team-run-${randomUUID()}.marker`);
   t.after(() => rm(runnerMarker, { force: true }));
-  const source = fileURLToPath(new URL("../", import.meta.url));
-  const markdownCheck = { id: "safe-markdown", observe: "Render Markdown containing script HTML and a strong element.", expected: "The strong element renders and the script tag is not emitted.", disposition: "required", selection: { file: "markdown.test.mjs", name: "renders strong text without executing raw script HTML" } };
+  const statusCheck = { id: "status-view", observe: "Render the status returned by the fixture API.", expected: "The view shows Ready and its round.", disposition: "required", selection: { file: "status.test.mjs", name: "renders the backend status and round" } };
   const optionalManual = { id: "manual-review", observe: "A reviewer manually inspects the visual spacing", expected: "Spacing is comfortable at narrow widths", disposition: "optional-manual", reason: "Manual visual review is tracked but not required for this gate." };
-  const allChecks = [markdownCheck, optionalManual];
-  const chosenTest = { id: markdownCheck.id, ...markdownCheck.selection };
+  const allChecks = [statusCheck, optionalManual];
+  const chosenTest = { id: statusCheck.id, ...statusCheck.selection };
   const testPath = join(candidateWorkspace, chosenTest.file);
+  const fixtureFile = join(candidateWorkspace, "status.mjs");
   const testSource = `import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
-import { renderMarkdown } from "./src/markdown.ts";
+import { viewStatus } from "./status.mjs";
 test(${JSON.stringify(chosenTest.name)}, async () => {
   await writeFile(${JSON.stringify(runnerMarker)}, "started");
-  const { html } = renderMarkdown("**strong text**\\n\\n<script>alert(1)</script>");
-  assert.match(html, /<strong>strong text<\\/strong>/);
-  assert.doesNotMatch(html, /<script>/);
+  assert.equal(viewStatus({ label: "Ready", round: 2 }), "Ready · round 2");
 });
 `;
-  await writeFile(testPath, testSource);
-  const identifyFixture = async () => createHash("sha256").update(await readFile(testPath)).digest("hex");
-  await Promise.all([cp(join(source, "src"), join(candidateWorkspace, "src"), { recursive: true }),
-    cp(join(source, "web"), join(candidateWorkspace, "web"), { recursive: true }),
+  await Promise.all([writeFile(testPath, testSource),
+    writeFile(fixtureFile, 'export const viewStatus = ({ label, round }) => `${label} · round ${round}`;\n'),
     writeFile(join(candidateWorkspace, "package.json"), JSON.stringify({ name: "pi-chat", type: "module" }))]);
+  const identifyFixture = async () => createHash("sha256").update(await readFile(testPath)).update(await readFile(fixtureFile)).digest("hex");
   const f = fixture(t, {
     sendMessage(message, options) { delivered.push({ message, options }); },
     createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
@@ -866,10 +946,6 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   let taskA;
   const coordinate = (params) => f.tools.get("pi_chat_team").execute("call", { taskId: taskA, ...params }, undefined, undefined, f.ctx);
   const request = async (url, body) => {
-    if (body && ["start", "feedback", "resume"].includes(body.action)) {
-      const current = await (await fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}` } })).json();
-      body = { ...body, ...(body.action === "start" ? { attemptGeneration: current.taskGeneration } : { taskId: current.taskId }) };
-    }
     return fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
       ...(body && { method: "POST", body: JSON.stringify(body) }) });
   };
@@ -885,7 +961,7 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   };
   await f.run();
   const url = openedUrl(f.notices);
-  assert.equal((await request(url, { action: "start", brief: "Improve the dashboard" })).status, 202);
+  await startTeamsFromMain(f, branch, "Improve the dashboard");
   const first = await waitFor(1);
   const direction = blocker(first);
   taskA = direction.taskId;
@@ -948,7 +1024,7 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
         description.push(screen.slice(1, -2).join(""));
         component.handleInput("tui.select.pageDown");
       }
-      for (const expected of [candidateWorkspace, fresh.verification.binding.candidateId, markdownCheck.expected, process.execPath,
+      for (const expected of [candidateWorkspace, fresh.verification.binding.candidateId, statusCheck.expected, process.execPath,
         await realpath(testPath), "--test-name-pattern=^", chosenTest.name, "not a sandbox"]) assert.ok(description.join("").includes(expected), expected);
       approvalShown.resolve();
       await operatorAnswer.promise;
@@ -956,7 +1032,7 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
       return approved;
     } finally { component.dispose(); }
   };
-  await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /frozen required plan/);
+  await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /frozen by the accepted plan/);
   const runVerification = coordinate(verify);
   try {
     await Promise.race([approvalShown.promise, runVerification.then(() => assert.fail("verification must wait for approval"))]);
@@ -973,12 +1049,14 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   assert.deepEqual(team.snapshot().verification.results.map(({ id, status }) => [id, status]), allChecks.map(({ id, disposition }) => [id, disposition === "optional-manual" ? "not run" : "pass"]));
   assert.equal(team.snapshot().acceptanceChecks.find(({ id }) => id === optionalManual.id).details, "not run — optional/manual");
   assert.equal(team.snapshot().verification.results.at(-1).details, "not run — optional/manual");
-  assert.match(team.snapshot().verification.results.find(({ id }) => id === markdownCheck.id).details, /Approved candidate Node test: one selected test passed/);
+  assert.match(team.snapshot().verification.results.find(({ id }) => id === statusCheck.id).details, /Approved candidate Node test: one selected test passed/);
   const completion = await waitFor(5);
   assert.equal(completion.message.customType, teamHandoffType);
   assert.match(completion.message.content, /Completed stage/);
   await assert.rejects(() => coordinate({ round: 1, text: "Invented feedback" }), /explicit new user request/);
-  assert.equal((await request(verifyUrl, { action: "feedback", brief: "Bypass Main chat" })).status, 400);
+  const reviewed = team.snapshot();
+  assert.equal((await request(verifyUrl, { action: "feedback", taskId: taskA, brief: "Bypass Main chat" })).status, 400);
+  assert.equal(team.snapshot().revision, reviewed.revision, "the retired action did not change the reviewed task");
   branch.push(user("feedback", "Team feedback: make the list more compact"));
   await coordinate({ round: 1, text: "Make the list more compact" });
   const roundTwoHandoff = await waitFor(6);
@@ -1007,8 +1085,7 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   assert.equal(stopped.phase, "stopped");
   assert.equal(stopped.disposition, "discarded");
   assert.equal(stopped.taskId, taskA);
-  const taskBStart = await request(openedUrl(f.notices), { action: "start", brief: "Start an independent task B" });
-  assert.equal(taskBStart.status, 202);
+  await startTeamsFromMain(f, branch, "Start an independent task B");
   let taskB;
   for (let attempt = 0; attempt < 100; attempt++) {
     const snapshot = await (await request(openedUrl(f.notices))).json();
@@ -1066,8 +1143,7 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
     const url = openedUrl(fixtureApp.notices);
     const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
     const api = (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
-    const initial = await (await api()).json();
-    assert.equal((await api({ action: "start", attemptGeneration: initial.taskGeneration, brief: `Exercise ${mode} acceptance evidence` })).status, 202);
+    await startTeamsFromMain(fixtureApp, branch, `Exercise ${mode} acceptance evidence`);
     const pending = await waitForVerification(async () => (await api()).json());
     assert.match(assignments.find((text) => text.includes("Implement the backend")), /evidence/);
     const blocker = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
@@ -1202,8 +1278,7 @@ test("Teams reports optional manual coverage unrun and completes on required evi
   const url = openedUrl(f.notices);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const api = (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
-  const initial = await (await api()).json();
-  assert.equal((await api({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Require probe evidence; track optional visual review" })).status, 202);
+  await startTeamsFromMain(f, branch, "Require probe evidence; track optional visual review");
   const pending = await waitForVerification(async () => (await api()).json());
   assert.ok(prompts.find((text) => text.includes("Implement the backend"))?.includes(JSON.stringify(plan)));
   assert.ok(prompts.find((text) => text.includes("Architecturally review"))?.includes(JSON.stringify(plan)));
@@ -1218,7 +1293,16 @@ test("Teams reports optional manual coverage unrun and completes on required evi
     const component = factory({ terminal: { rows: 40 }, requestRender() {} }, { fg: (_color, text) => text },
       { matches: (input, key) => input === key }, (value) => { approved = value; });
     try {
-      const shown = component.render(120).join(" ");
+      const pages = [];
+      let previous;
+      while (true) {
+        const page = component.render(120);
+        if (page.at(-2) === previous) break;
+        previous = page.at(-2);
+        pages.push(page.slice(1, -2).join(""));
+        component.handleInput("tui.select.pageDown");
+      }
+      const shown = pages.join("");
       assert.ok(shown.includes(workspace));
       assert.ok(shown.includes(pending.verification.binding.candidateId));
       assert.ok(shown.includes(selection.name));
@@ -1289,9 +1373,8 @@ for (const bounded of [false, true]) test(bounded
     return (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
   };
   await f.run();
-  let request = connect();
-  const initial = await (await request()).json();
-  assert.equal((await request({ action: "start", attemptGeneration: initial.taskGeneration, brief: "Improve the dashboard" })).status, 202);
+  await startTeamsFromMain(f, branch, "Improve the dashboard");
+  const initialMessages = branch.length;
   let delivered = 0;
   const next = async (type = "pi-chat-team-blocker") => {
     delivered++;
@@ -1311,7 +1394,7 @@ for (const bounded of [false, true]) test(bounded
   const review = await next();
   assert.equal(review.payload.stage, "review");
   await f.run();
-  request = connect();
+  const request = connect();
   const reopened = await (await request()).json();
   assert.equal(reopened.roles.find(({ id }) => id === "architect").pause, review.payload.pause);
   assert.equal(messages.length, delivered, "reopening does not resend the pending blocker");
@@ -1334,7 +1417,7 @@ for (const bounded of [false, true]) test(bounded
     assert.match(capped.message.content, /Do not retry until the user responds/);
     await assert.rejects(() => direct(capped.payload, "Try another repair", "backend"), /automatic repair limit/);
     await assert.rejects(() => direct(capped.payload, "Try the other target", "frontend"), /automatic repair limit/);
-    assert.equal(branch.length, 1, "Main never needed a generic Continue message");
+    assert.equal(branch.length, initialMessages, "Main never needed a generic Continue message");
     branch.push({ id: "decision", type: "message", message: { role: "user", content: "Use the existing list layout." } });
     await direct(capped.payload, "Use the existing list layout", "frontend");
   } else {
@@ -1356,7 +1439,7 @@ for (const bounded of [false, true]) test(bounded
     "frontend", "review"]);
   assert.match(stages[3].text, /Main chat direction: Follow the existing data contract/);
   assert.equal(handoff.directions.at(-1).role, "Frontend implementer");
-  assert.equal(branch.length, bounded ? 2 : 1);
+  assert.equal(branch.length, initialMessages + Number(bounded));
 });
 
 test("stop targets the active browser message, not queued, terminal, or later prompts", async (t) => {

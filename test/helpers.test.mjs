@@ -22,13 +22,15 @@ const resolveModel = async (key, effort) => {
 };
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
-test("helpers are opt-in, support one and paired jobs, and enforce total budget across overlaps", async () => {
+test("helpers default on, respect opt-out, and enforce the total budget across overlaps", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-chat-helpers-"));
   try {
     await writeFile(join(root, "source.ts"), "live uncommitted source");
     const waits = [];
     const controller = createHelpers({ cwd: root, models: () => models, resolveModel, createFileTools, openWorker: async () => fakeWorker(async (brief) => { const wait = deferred(); waits.push({ brief, wait }); return wait.promise; }) });
-    assert.equal(controller.snapshot().enabled, false);
+    assert.equal(controller.snapshot().enabled, true);
+    assert.equal(controller.snapshot().canStop, false);
+    controller.setEnabled(false);
     const denied = controller.arm("off", 1);
     assert.equal(denied, undefined);
     controller.setEnabled(true);
@@ -150,17 +152,54 @@ test("Stop during non-cooperative worker startup settles and disposes a late ses
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("independent helper timeout preserves sibling success", async () => {
-  const root = await mkdtemp(join(tmpdir(), "pi-chat-helpers-"));
-  try {
-    const controller = createHelpers({ cwd: root, models: () => models, resolveModel, createFileTools, timeoutMs: 25,
-      openWorker: async () => fakeWorker((brief) => brief === "fast" ? Promise.resolve("sibling success") : new Promise(() => {})) });
-    controller.setEnabled(true); controller.arm("timeout", 11);
-    const result = await controller.dispatch([{ id: "scout", brief: "fast" }, { id: "verifier", brief: "slow" }], { requestId: "timeout", branch: 11 });
-    assert.deepEqual(result.map(({ status }) => status), ["done", "error"]);
-    assert.equal(controller.snapshot().cards.scout.finding, "sibling success");
-    assert.match(controller.snapshot().cards.verifier.error, /timed out/i);
-  } finally { await rm(root, { recursive: true, force: true }); }
+test("idle timeout still stops a stalled helper and preserves sibling success", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = deferred(), ready = deferred();
+  const controller = createHelpers({ cwd: "/fixture", resolveModel, idleTimeoutMs: 90, jobTimeoutMs: 180,
+    createFileTools: async () => ({ search: async () => ({ complete: false, matches: [], reason: "deadline" }) }),
+    openWorker: async ({ tools }) => fakeWorker(async (brief) => {
+      if (brief === "fast") return "sibling success";
+      ready.resolve(tools);
+      return stalled.promise;
+    }) });
+  controller.arm("timeout", 11);
+  const run = controller.dispatch([{ id: "scout", brief: "fast" }, { id: "verifier", brief: "slow" }], { requestId: "timeout", branch: 11 });
+  const tools = await ready.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(controller.snapshot().cards.scout.finding, "sibling success");
+  t.mock.timers.tick(80);
+  await tools.search("literal", "src");
+  t.mock.timers.tick(10);
+  const result = await run;
+  assert.deepEqual(result.map(({ status }) => status), ["done", "error"]);
+  assert.equal(controller.snapshot().cards.scout.finding, "sibling success");
+  assert.match(controller.snapshot().cards.verifier.error, /timed out waiting for file progress/);
+  stalled.resolve("late report");
+});
+
+test("file progress lets a helper finish beyond the idle deadline without extending its hard cap", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ready = { scout: deferred(), verifier: deferred() }, report = { scout: deferred(), verifier: deferred() };
+  const controller = createHelpers({ cwd: "/fixture", resolveModel, createFileTools, idleTimeoutMs: 90, jobTimeoutMs: 180,
+    openWorker: async ({ tools }) => fakeWorker((id) => { ready[id].resolve(tools); return report[id].promise; }) });
+  controller.arm("progress", 12);
+  const run = controller.dispatch([{ id: "scout", brief: "scout" }, { id: "verifier", brief: "verifier" }], { requestId: "progress", branch: 12 });
+  const scout = await ready.scout.promise, verifier = await ready.verifier.promise;
+  t.mock.timers.tick(60);
+  await scout.list("src");
+  await verifier.read("src/live.ts");
+  t.mock.timers.tick(60);
+  assert.equal(controller.snapshot().cards.scout.status, "working", "successful discovery refreshed the idle deadline");
+  assert.equal(controller.snapshot().cards.verifier.status, "working", "successful read refreshed the idle deadline");
+  report.scout.resolve("finding after 120 ms");
+  await verifier.read("src/live.ts");
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(60);
+  const result = await run;
+  assert.equal(result[0].report, "finding after 120 ms");
+  assert.match(result[1].error, /timed out at its total time limit/);
+  assert.equal(controller.snapshot().canStop, false);
+  report.verifier.resolve("late report");
 });
 
 test("helper path validation rejects absolute, traversal, Git, credential and link targets before reader access", async () => {
@@ -314,8 +353,10 @@ test("authenticated helpers API settings do not launch jobs; Stop preserves an a
     assert.equal((await fetch(`${url.origin}/api/helpers`)).status, 401);
     let response = await fetch(`${url.origin}/api/helpers`, { headers });
     let state = await response.json();
-    assert.equal(state.enabled, false);
+    assert.equal(state.enabled, true);
     assert.equal(state.cards.scout.status, "ready");
+    response = await fetch(`${url.origin}/api/helpers`, { method: "POST", headers, body: JSON.stringify({ action: "toggle", enabled: false }) });
+    assert.equal((await response.json()).enabled, false);
     response = await fetch(`${url.origin}/api/helpers`, { method: "POST", headers, body: JSON.stringify({ action: "toggle", enabled: true }) });
     state = await response.json();
     assert.equal(state.enabled, true);

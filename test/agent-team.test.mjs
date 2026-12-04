@@ -904,10 +904,9 @@ test("the served Agents panel preserves Main and shows the verified combined Tea
   const autoDelegate = $("team-auto-delegate");
   assert.equal(autoDelegate.hidden, false);
   assert.equal(autoDelegate.closest("form"), $("chat-form"));
-  assert.equal(helperToggle.checked, false, "helper permission starts off");
-  helperToggle.click();
-  await until(() => $("agents-helper-summary").textContent.includes("ready"), "helper permission was not saved");
-  assert.equal(teamDelegation.get(), false, "enabling helpers does not enable Team auto-delegation");
+  assert.equal(helperToggle.checked, true, "helper permission starts on");
+  assert.equal(teamDelegation.get(), false, "default helper permission does not enable Team auto-delegation");
+  assert.deepEqual(helperStarts, [], "opening the panel does not launch work");
   helperToggle.click();
   await until(() => $("agents-helper-summary").textContent.includes("off"));
   autoDelegate.click();

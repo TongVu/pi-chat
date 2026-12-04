@@ -283,7 +283,8 @@ test("live browser send provenance allows plain text but denies attachment turns
   const url = openedUrl(f.notices);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const post = (body) => fetch(`${url.origin}/api/chat`, { method: "POST", headers, body: JSON.stringify(body) });
-  await fetch(`${url.origin}/api/helpers`, { method: "POST", headers, body: JSON.stringify({ action: "toggle", enabled: true }) });
+  assert.equal((await (await fetch(`${url.origin}/api/helpers`, { headers })).json()).enabled, true);
+  assert.equal(launches.length, 0, "default permission doesn't start a helper");
   assert.equal((await post({ requestId: "00000000-0000-4000-8000-000000000021", text: "Plain browser request" })).status, 200);
   const tool = f.tools.get("pi_chat_helpers");
   await tool.execute("plain", { jobs: [{ id: "scout", brief: "inspect bounded source" }] }, undefined, undefined, f.ctx);
@@ -344,6 +345,7 @@ test("registered helper tool binds the accepted user entry and launches the exac
   const url = openedUrl(f.notices);
   const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
   const api = async (body) => fetch(`${url.origin}/api/helpers`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  await api({ action: "toggle", enabled: false });
   const offSections = {};
   f.handlers.get("before_agent_start")({ messageType: "user", prompt: "Off request", systemPromptOptions: { sections: offSections } }, f.ctx);
   assert.equal(offSections.pi_chat_helpers, undefined);
@@ -386,6 +388,14 @@ test("registered helper tool binds the accepted user entry and launches the exac
   branch.push({ id: "custom-handoff", type: "custom_message", customType: "pi-chat-team-handoff", content: "handoff", display: false });
   await assert.rejects(tool.execute("stale-custom", { jobs: [{ id: "verifier", brief: "not authorized" }] }, undefined, undefined, f.ctx), /custom message or handoff/);
   assert.equal(launches.length, 1);
+
+  await api({ action: "toggle", enabled: false });
+  f.handlers.get("session_before_tree")();
+  await f.run();
+  const reopened = openedUrl(f.notices);
+  const state = await (await fetch(`${reopened.origin}/api/helpers`, { headers: { Authorization: `Bearer ${reopened.hash.slice(1)}` } })).json();
+  assert.equal(state.enabled, false, "navigating within the same chat doesn't undo opt-out");
+  assert.equal(state.cards.scout.status, "ready", "findings don't carry over between branches");
 });
 
 test("a new round after same-session branch navigation republishes Teams status", async (t) => {

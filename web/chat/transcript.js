@@ -150,6 +150,23 @@ export function mountTranscript(window, { fetchImage, isViewingLive, isCommentOp
       turn.append(title, body);
       return turn;
     }
+    if (message.role === "helper-review") {
+      turn.className = "chat-turn helper-review-turn";
+      turn.dataset.entryId = message.id;
+      const { source, jobs, diff, context } = message.preview;
+      const title = document.createElement("h2");
+      title.textContent = "Helper review packet prepared";
+      const body = document.createElement("div");
+      body.textContent = `${source}\nThis preview does not start a helper. Reply ‘Run helper review’ on the next turn to send the packet.`;
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent = "See the exact briefs and evidence";
+      const evidence = document.createElement("pre");
+      evidence.textContent = `${jobs.map(({ id, brief }) => `${id}: ${brief}`).join("\n\n")}\n\nGit diff:\n${diff}${context ? `\n\nSource excerpts:\n${context}` : ""}`;
+      details.append(summary, evidence);
+      turn.append(title, body, details);
+      return turn;
+    }
     const assistant = message.role === "assistant";
     const teamReport = message.role === "team-report";
     const handoff = message.role === "team-handoff";

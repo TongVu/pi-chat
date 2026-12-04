@@ -213,6 +213,7 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
     if (card.status === "ready") runDetails.append(el("p", "helper-launch", "No activity yet."));
     if (launchModel) runDetails.append(el("p", "helper-launch", `Launch settings: ${launchModel} · ${card.effort}`));
     if (card.brief) runDetails.append(el("h4", "", "Assigned brief"), el("p", "helper-text", card.brief));
+    if (card.review) runDetails.append(el("p", "helper-launch", `Approved review packet: ${card.review} · no live workspace access`));
     if (card.activity?.length) {
       const list = el("ul", "helper-activity");
       for (const item of card.activity) {

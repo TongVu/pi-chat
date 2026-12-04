@@ -595,6 +595,21 @@ test("installing task B exits task A role transcript without changing the Main c
   assert.equal(f.$("chat-input").value, "Keep this Main chat draft");
 });
 
+test("Main shows a collapsed, inert preview of a helper review packet before approval", async (t) => {
+  const diff = "diff --git a/task.js b/task.js\n+<img src=x onerror=alert(1)>";
+  const f = await fixture(t, { chatFetch: async (path) => {
+    assert.equal(path, "/api/response");
+    return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, busy: false, messages: [
+      { id: "review", role: "helper-review", preview: { source: "linked checkout", jobs: [{ id: "verifier", brief: "Review task routing" }], diff, context: "Caller excerpt" } },
+    ] }) };
+  } });
+  const card = f.$("response").querySelector(".helper-review-turn");
+  assert.match(card.textContent, /does not start a helper.*Run helper review/s);
+  assert.equal(card.querySelector("details").open, false);
+  assert.ok(card.querySelector("pre").textContent.includes(diff));
+  assert.equal(card.querySelector("img"), null);
+});
+
 test("Auto-delegate to Teams sits beside Teams and reflects the chat preference", async (t) => {
   let enabled = false;
   const posts = [];

@@ -24,6 +24,12 @@ export function renderChatEntry(entry) {
       return { id: entry.id, role: "team-delegation", started, text };
     }
   }
+  if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "pi_chat_helper_review" && !entry.message.isError) {
+    const preview = entry.message.details?.helperReviewPreview;
+    if (typeof preview?.source === "string" && typeof preview.diff === "string" && Array.isArray(preview.jobs)) {
+      return { id: entry.id, role: "helper-review", preview };
+    }
+  }
   const message = visibleChatMessage(entry);
   if (!message) return;
   const rendered = renderMarkdown(message.text);

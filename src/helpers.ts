@@ -36,14 +36,15 @@ export function aggregateHelperUsage(values: unknown[]) {
   }), usages[0]);
 }
 
-export function createHelpers({ cwd, models = () => [], resolveModel, openWorker, createFileTools = createHelperFileTools, idleTimeoutMs = IDLE_TIMEOUT, jobTimeoutMs = JOB_TIMEOUT, now = () => Date.now() }) {
+export function createHelpers({ cwd, models = () => [], resolveModel, openWorker, coding = undefined as ReturnType<typeof import("./coding-worker.ts").createCodingWorker> | undefined, createFileTools = createHelperFileTools, idleTimeoutMs = IDLE_TIMEOUT, jobTimeoutMs = JOB_TIMEOUT, now = () => Date.now() }) {
   let enabled = true;
   let request: any;
   const profiles = Object.fromEntries(IDENTITIES.map((id) => [id, { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT }]));
   const cards = Object.fromEntries(IDENTITIES.map((id) => [id, { id, status: "ready", activity: [] } as Card]));
   let revision = 0;
   const publish = () => { revision++; };
-  const snapshot = () => ({ revision, enabled, canStop: !!request && !request.sealed && [...request.jobs.values()].some((job: any) => !job.done), requestId: request?.id,
+  const currentRevision = () => revision + (coding?.revision ?? 0);
+  const snapshot = () => ({ revision: currentRevision(), coding: coding?.snapshot(), enabled, canStop: !!request && !request.sealed && [...request.jobs.values()].some((job: any) => !job.done), requestId: request?.id,
     models: models().map((item: any) => ({ key: item.key, label: item.label, efforts: item.efforts })), profiles: structuredClone(profiles), cards: structuredClone(cards) });
   const setEnabled = (value: boolean) => {
     if (typeof value !== "boolean") throw new Error("Choose whether Main may use helpers.");
@@ -241,5 +242,5 @@ export function createHelpers({ cwd, models = () => [], resolveModel, openWorker
     });
   };
   return { snapshot, setEnabled, updateProfile, arm, invalidate, stop, dispatch, get enabled() { return enabled; },
-    get revision() { return revision; }, get request() { return request; }, identities: IDENTITIES };
+    get revision() { return currentRevision(); }, get request() { return request; }, identities: IDENTITIES, coding };
 }

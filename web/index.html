@@ -351,6 +351,12 @@
             <button id="helpers-stop" type="button" class="secondary" hidden>Stop helpers</button>
           </div>
           <div id="helpers-cards" class="helpers-cards" role="group" aria-label="Helper roster"></div>
+          <div id="coding-worker" hidden>
+            <label class="helpers-permission"><input id="coding-worker-enabled" type="checkbox"> Allow sandboxed coding worker</label>
+            <p id="coding-worker-status" role="status"></p>
+            <button id="coding-worker-stop" type="button" class="secondary" hidden>Stop coding worker</button>
+            <details id="coding-worker-result" hidden><summary>Worker report</summary><p id="coding-worker-report" class="helper-text"></p></details>
+          </div>
         </section>
       </div>
     </details>

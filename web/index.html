@@ -204,6 +204,16 @@
       <p id="saved-status" role="status"></p>
       <div id="saved-response" tabindex="0" aria-label="Saved conversation"></div>
     </section>
+    <section id="team-approval" aria-labelledby="team-approval-title" hidden>
+      <div class="team-approval-content">
+        <header class="team-result-heading"><div><p class="team-eyebrow">Pi Chat / Teams</p><h1 id="team-approval-title" tabindex="-1">Verification review</h1></div><button id="team-approval-back" type="button" class="secondary">Back to Teams</button></header>
+        <p id="team-approval-status" class="team-approval-status" role="status" aria-live="polite">Awaiting your decision</p>
+        <div id="team-approval-receipt" role="status" hidden></div>
+        <section aria-labelledby="team-approval-changed-title"><h2 id="team-approval-changed-title">What changed and why</h2><h3>Architect reasoning</h3><div id="team-approval-architect" class="team-markdown team-approval-copy"></div><dl class="team-approval-binding"><dt>Worktree</dt><dd id="team-approval-worktree"></dd><dt>Candidate</dt><dd id="team-approval-candidate"></dd><dt>Round</dt><dd id="team-approval-round"></dd></dl><div id="team-approval-diffs"></div><p id="team-approval-limits" class="team-result-note"></p></section>
+        <section aria-labelledby="team-approval-tests-title"><h2 id="team-approval-tests-title">What approval allows</h2><h3>Test Lead rationale</h3><div id="team-approval-testlead" class="team-markdown team-approval-copy"></div><p class="team-approval-warning">Tests load candidate code as your local user; execution is not sandboxed. Approving tests never applies changes.</p><p>Review material is shown before required checks have run and is unverified.</p><div id="team-approval-plans"></div></section>
+        <section aria-labelledby="team-approval-decision-title"><h2 id="team-approval-decision-title">Your decision</h2><fieldset id="team-approval-choices"><legend>Choose one</legend><label><input type="radio" name="team-approval-decision" value="approve"> Approve test run</label><label><input type="radio" name="team-approval-decision" value="decline"> Do not approve</label></fieldset><button id="team-approval-submit" type="button">Record decision</button><p id="team-approval-error" role="alert"></p></section>
+      </div>
+    </section>
     <section id="team-result" aria-labelledby="team-result-title" hidden>
       <div class="team-result-content">
         <div class="team-result-heading">
@@ -319,6 +329,7 @@
           <div id="team-roster-view">
             <div id="team-roles" role="group" aria-label="Team roles" hidden></div>
             <div class="team-result-actions">
+              <button id="team-open-approval" type="button" class="secondary" hidden>Review verification decision</button>
               <button id="team-open-result" type="button" class="secondary" aria-label="View team result" title="View team result" aria-controls="team-result" hidden><span class="team-result-action-icon" aria-hidden="true">⁉️</span> <span>View team result</span></button>
               <button id="team-apply-result" type="button" class="secondary" aria-label="Apply team result" title="Apply team result" aria-haspopup="dialog" aria-controls="team-apply-dialog" hidden><span class="team-result-action-icon" aria-hidden="true">✅</span> <span>Apply team result</span></button>
             </div>

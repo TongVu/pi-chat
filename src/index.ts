@@ -21,6 +21,7 @@ import { teamHandoffType } from "./chat-transcript.ts";
 import { createTeamDelegation, productOwnerDirective } from "./team-delegation.ts";
 import { executeTeamTest, prepareTeamTest, type TeamTestSelection } from "./team-checks.ts";
 import { requestTeamApproval } from "./team-approval.ts";
+import { createTeamBrowserApproval } from "./team-browser-approval.ts";
 import { aggregateHelperUsage, createHelpers, validateHelperJobs, type HelperJob, type ReviewEvidence } from "./helpers.ts";
 import { createHelperWorker } from "./helper-worker.ts";
 import { createHelperFileTools } from "./helper-files.ts";
@@ -75,7 +76,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
   let sessionHelpers: { id: string; cwd: string; branch: number; controller: ReturnType<typeof createHelpers> } | undefined;
   let helperTurn: { id: string; branch: number; chat: NonNullable<typeof sessionHelpers>; accepted: boolean; reviewApproval: boolean; acceptedContent?: string; userEntryId?: string } | undefined;
   let helperReview: { chat: NonNullable<typeof sessionHelpers>; user: string; jobs: HelperJob[]; evidence: ReviewEvidence } | undefined;
-  let sessionTeam: { id: string; team: ReturnType<typeof createAgentTeam>; noteStore: ReturnType<typeof createChatNoteStore>;
+  let sessionTeam: { id: string; team: ReturnType<typeof createAgentTeam>; approval?: ReturnType<typeof createTeamBrowserApproval>; noteStore: ReturnType<typeof createChatNoteStore>;
     delegation: ReturnType<typeof createTeamDelegation>; origin: { branch?: number;
     blocker?: TeamBlocker; blockerUser?: string; guidance: TeamGuidance; completionUser?: string; feedbackUser?: string } } | undefined;
   let dashboard: ReturnType<typeof startDashboard> | undefined;
@@ -328,6 +329,8 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
         if (verify.reissue) {
           if (verify.tests !== undefined) throw new Error("Reissue cannot run any tests.");
           if (turn?.blocker === blocker) throw new Error("Finish the live verification handoff instead of reissuing it.");
+          const approvalState = current.approval?.snapshot()?.state;
+          if (approvalState === "pending" || approvalState === "approved") throw new Error("This verification already has a live browser request.");
           await team.reissueVerification(binding, currentBranch);
           return { content: [{ type: "text", text: "Reissued verification with a new pause. No checks were run and nothing was applied." }], details: undefined };
         }
@@ -367,6 +370,15 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
           }
           await team.validateVerificationCandidate(binding, currentTurn);
           const initiallyTrusted = ctx.isProjectTrusted?.() === true && ctx.hasUI;
+          const browserApproval = initiallyTrusted && available.length > 0 && active ? current.approval : undefined;
+          if (browserApproval) {
+            const review = team.verificationReview(binding);
+            const envelope = { verification: binding, sessionId: current.id, branch, taskGeneration: team.snapshot().taskGeneration };
+            const requestId = browserApproval.stage(envelope, review, plans);
+            // The browser request owns this pause now, even if its listener closes before the turn ends.
+            if (verificationTurn === turn) verificationTurn = undefined;
+            return { content: [{ type: "text", text: `Browser verification request ${requestId} is awaiting the operator's explicit decision. No tests have run and no changes were applied.` }], details: undefined };
+          }
           const approved = initiallyTrusted && available.length > 0 && await requestTeamApproval(ctx.ui, blocker.workspace.cwd, binding.candidateId, available, signal);
           const results = [];
           for (const [index, check] of required.entries()) {
@@ -516,6 +528,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
   };
   const closeTeam = () => {
     queuedVerification = verificationTurn = undefined;
+    sessionTeam?.approval?.invalidate();
     sessionTeam?.team.close();
     sessionTeam = undefined;
     clearInterval(teamPresenceTimer);
@@ -540,6 +553,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
     await Promise.all([owner?.close(), closing?.then((opened) => opened.close(), () => {})]);
   });
   const stopForBranchChange = () => {
+    sessionTeam?.approval?.invalidate();
     sessionHelpers?.controller.invalidate("Pi branch changed");
     helperTurn = undefined;
     teamBranchGeneration++;
@@ -754,6 +768,56 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
           openWorker: async ({ model, thinkingLevel, ...worker }) => createTeamWorker({ ...worker, agentDir: await getAgentDir(), model, thinkingLevel }),
         }) };
         const currentTeam = sessionTeam;
+        const currentScope = (binding: any) => {
+          const snapshot = currentTeam.team.snapshot();
+          const verification = snapshot.verification;
+          return sessionTeam === currentTeam && ctx.sessionManager.getSessionId() === sessionId && binding.sessionId === sessionId &&
+            binding.branch === teamBranchGeneration && currentTeam.origin.branch === teamBranchGeneration &&
+            snapshot.phase === "active" && snapshot.taskGeneration === binding.taskGeneration && verification?.status === "awaiting" &&
+            Object.keys(verification.binding).every((key) => verification.binding[key] === binding.verification[key]);
+        };
+        currentTeam.approval = createTeamBrowserApproval({
+          onChange: () => currentTeam.team.touch(),
+          validate: async (binding: any) => {
+            if (!currentScope(binding)) throw new Error("The Teams task, session, branch, or verification pause is no longer current.");
+            await currentTeam.team.validateVerificationCandidate(binding.verification, () => currentScope(binding));
+          },
+          execute: async (request: any) => {
+            const envelope = request.binding;
+            const binding = envelope.verification;
+            const scope = () => currentScope(envelope);
+            const canRun = () => currentTeam.approval?.isApproved(request.requestId) === true && scope();
+            const checks = currentTeam.team.snapshot().acceptanceChecks.filter((check: any) => check.disposition === "required");
+            const results = [];
+            if (!scope()) throw new Error("The Teams verification scope changed before execution.");
+            for (const [index, check] of checks.entries()) {
+              if (!canRun()) throw new Error("The single-use approval or verification scope was invalidated before the next launch.");
+              await currentTeam.team.validateVerificationCandidate(binding, canRun);
+              const plan = request.plans[index];
+              if (!plan) {
+                results.push({ id: check.id, status: "not run", details: "The frozen host plan is unavailable; no substitute was run." });
+                continue;
+              }
+              const result = await executeTeamTest(plan, undefined, async () => {
+                if (!canRun() || ctx.isProjectTrusted?.() !== true || !ctx.hasUI) return false;
+                const launchPlan = await prepareTeamTest(check, request.packet.worktree, check.selection);
+                if (!launchPlan || JSON.stringify(launchPlan) !== JSON.stringify(plan)) return false;
+                await currentTeam.team.validateVerificationCandidate(binding, canRun);
+                return canRun() && ctx.isProjectTrusted?.() === true && !!ctx.hasUI;
+              });
+              results.push(result);
+            }
+            await currentTeam.team.submitEvidence(binding, results, canRun);
+          },
+          decline: async (request: any) => {
+            const envelope = request.binding;
+            const binding = envelope.verification;
+            const scope = () => currentScope(envelope);
+            await currentTeam.team.validateVerificationCandidate(binding, scope);
+            const checks = currentTeam.team.snapshot().acceptanceChecks.filter((check: any) => check.disposition === "required");
+            await currentTeam.team.submitEvidence(binding, checks.map((check: any) => ({ id: check.id, status: "not run", details: "The operator declined browser approval. Required checks were not run; this is not an implementation defect." })), scope);
+          },
+        });
         teamPresence = createTeamPresence(async () => presenceRegistry(await getAgentDir()), () => ({ id: sessionId }));
         const publishTeamStatus = () => {
           if (sessionTeam !== currentTeam || currentTeam.origin.branch !== teamBranchGeneration || ctx.sessionManager.getSessionId() !== sessionId) {
@@ -781,7 +845,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
         chat: {
           noteStore,
           attachmentDir,
-          team: chatTeam.team,
+          team: Object.assign(chatTeam.team, { verificationApproval: chatTeam.approval }),
           helpers: chatTeam.id === sessionId ? sessionHelpers?.controller : undefined,
           teamDelegation: {
             get: () => delegationCurrent() ? chatTeam.delegation.autoDelegate : undefined,

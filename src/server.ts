@@ -114,13 +114,35 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           return;
         }
       }
+      if (chat.team && url.pathname === "/api/team/verification-approval") {
+        if (req.method === "GET") {
+          const requestId = url.searchParams.get("requestId");
+          if (!requestId || !chat.team.verificationApproval) return reply(404, { error: "No pending Teams review is available." });
+          const packet = await chat.team.verificationApproval.packet(requestId);
+          if (!checkCurrent()) return;
+          reply(200, packet);
+          return;
+        }
+        if (req.method === "POST") {
+          if (!isSameOriginJson(req.headers, origin)) return reply(403, { error: "Expected a same-origin JSON request." });
+          const body = JSON.parse((await readBody(req, 4096)).toString("utf8"));
+          if (!checkCurrent()) return;
+          if (!body || Object.keys(body).sort().join(",") !== "decision,requestId" || typeof body.requestId !== "string" ||
+              !["approve", "decline"].includes(body.decision) || !chat.team.verificationApproval) {
+            throw new Error("Submit only a request ID and an approve or decline decision.");
+          }
+          const receipt = chat.team.verificationApproval.decide(body.requestId, body.decision);
+          reply(200, { requestId: body.requestId, receipt });
+          return;
+        }
+      }
       if (chat.team && url.pathname === "/api/team") {
         if (req.method === "GET") {
           const role = url.searchParams.get("role") ?? undefined;
           const data = chat.team.snapshot(role);
           const autoDelegate = chat.teamDelegation?.get();
           const snapshot = url.searchParams.get("revision") === String(data.revision) ? { revision: data.revision } : data;
-          reply(200, { ...snapshot, autoDelegate });
+          reply(200, { ...snapshot, autoDelegate, verificationApproval: chat.team.verificationApproval?.snapshot() });
           return;
         }
         if (req.method === "POST") {
@@ -171,6 +193,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
                 snapshot.phase !== "active" || !actionCurrent()) {
               throw new Error("Discard unfinished work only from its originating Main chat branch. Reviewed results must be discarded explicitly in Main chat.");
             }
+            chat.team.verificationApproval?.invalidate();
             await chat.team.discardUnfinished(body.taskId, actionCurrent);
             if (!checkCurrent()) return;
           }

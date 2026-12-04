@@ -458,7 +458,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
   let directions: TeamDirection[] = [], earlierDirectionsOmitted = false;
   let publishHandoff: ReturnType<NonNullable<typeof captureHandoff>> | undefined;
   let publishBlocker: TeamEscalation | undefined;
-  let revision = 0, round = 0;
+  let revision = 0, applyRevision = 0, round = 0;
   let taskId = randomBytes(24).toString("hex");
   let taskGeneration = 0;
   let startingFrom: string | undefined;
@@ -466,7 +466,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
   const teamInstance = randomBytes(24).toString("hex");
   let applyToken: string | undefined;
   let applyTokenBinding: string | undefined;
-  const change = () => { revision++; };
+  const change = (affectsApply = true) => { revision++; if (affectsApply) applyRevision++; };
   const append = (role, who, text) => {
     role.messages.push({ who, text: text.slice(0, 12_000) });
     if (role.messages.length > 200) role.messages.shift();
@@ -568,7 +568,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (phase !== "done" || !current() || !outcome) return;
       if (canApplyPatch(outcome)) {
         applyToken = randomBytes(32).toString("hex");
-        applyTokenBinding = `${teamInstance}:${taskId}:${round}:${revision + 1}:${JSON.stringify(outcome)}`;
+        applyTokenBinding = `${teamInstance}:${taskId}:${round}:${applyRevision + 1}:${JSON.stringify(outcome)}`;
       }
       change();
       return;
@@ -777,6 +777,19 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (phase === "active") return Object.values(jobs).includes("paused") ? "blocked" : "working";
       if (phase === "done" && outcome && !disposition) return "review-ready";
       return undefined;
+    },
+    // Approval receipt polling must not invalidate the separately guarded Apply token.
+    touch() { change(false); },
+    verificationReview(binding: VerificationBinding) {
+      if (!verification || verification.status !== "awaiting" || !reviewedOutcome || !workspace ||
+          Object.keys(verification.binding).some((key) => verification.binding[key] !== binding[key])) {
+        throw new Error("No reviewed candidate is available for this verification request.");
+      }
+      return structuredClone({ worktree: workspace.cwd, candidateId: binding.candidateId, round: binding.round,
+        architectReasoning: `${reports.design ?? ""}\n\n${reports.review ?? ""}`.slice(0, 8000), testLeadRationale: (reports.checks ?? "").slice(0, 8000),
+        diff: reviewedOutcome.diff, files: reviewedOutcome.files, changedFiles: reviewedOutcome.changedFiles ?? [],
+        truncated: reviewedOutcome.truncated, patchCheck: reviewedOutcome.patchCheck,
+        checks: acceptanceChecks.filter(({ disposition }) => disposition === "required") });
     },
     snapshot(role?) {
       if (role !== undefined && !Object.hasOwn(state, role)) throw new Error("Unknown team role.");
@@ -989,8 +1002,10 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
           jobs.verify = role.status = "done";
           schedule();
         } else {
+          const declined = observations.some(({ details }) => details.includes("operator declined browser approval"));
           role.report = pending.status === "failed" ? "Main observed a failed acceptance check. Route the defect to the earliest appropriate implementer."
-            : "Required checks were not run. Main must arrange trusted execution and request a fresh verification pause.";
+            : declined ? "The operator declined browser verification. Required checks were not run; this is a user decision, not an implementation defect. Do not route routine repair to an implementer."
+              : "Required checks were not run. Main must arrange trusted execution and request a fresh verification pause.";
           change();
           reportBlocker("verify");
         }
@@ -1003,7 +1018,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     },
     validateApplyToken(token: unknown) {
       return verification?.status === "verified" && typeof token === "string" && !!applyToken && token === applyToken && phase === "done" &&
-        applyTokenBinding === `${teamInstance}:${taskId}:${round}:${revision}:${JSON.stringify(outcome)}`;
+        applyTokenBinding === `${teamInstance}:${taskId}:${round}:${applyRevision}:${JSON.stringify(outcome)}`;
     },
     async finish(action: "apply" | "discard", cwd: string, isCurrent: () => boolean) {
       if (phase !== "done" || !workspace || !outcome || verification?.status !== "verified" || !isCurrent()) throw new Error("Wait for the verified Teams result before finishing.");
@@ -1020,7 +1035,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
               phase = "done";
               applyToken = randomBytes(32).toString("hex");
               change();
-              applyTokenBinding = `${teamInstance}:${taskId}:${round}:${revision}:${JSON.stringify(outcome)}`;
+              applyTokenBinding = `${teamInstance}:${taskId}:${round}:${applyRevision}:${JSON.stringify(outcome)}`;
             }
           }
           throw error;

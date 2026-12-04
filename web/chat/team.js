@@ -21,13 +21,15 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   const rosterTab = $("team-roster-tab"), contextTab = $("team-context-tab");
   const roles = $("team-roles"), transcript = $("team-transcript");
   const disclosure = $("agents-disclosure"), teamMonitor = $("team-monitor"), teamChip = $("agents-team-chip");
-  const roleView = $("team-conversation"), resultView = $("team-result");
+  const roleView = $("team-conversation"), resultView = $("team-result"), approvalView = $("team-approval");
+  const choices = [...approvalView.querySelectorAll('input[name="team-approval-decision"]')];
   const stop = $("team-stop"), cancelStart = $("team-cancel-start");
   const resultButton = $("team-open-result"), applyButton = $("team-apply-result");
   let showingResult = false, applyInFlight = false, displayedTaskId;
   const cards = new Map();
   let selected, saved = false, opened = false, supported = false, helpersAvailable = false, disconnected = false, unavailable = false;
   let snapshot, pending = false, actionError = "", selection = 0;
+  let approvalSummary, approvalPacket, approvalSubmitting, approvalOpen = false, approvalLoad = 0;
   let autoDelegate, savingAutoDelegate = false;
   let transcriptRole, renderedMessages = [];
   const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
@@ -129,7 +131,9 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
 
   function setView(id, result = false) {
     const roleChanged = id !== selected;
-    if (!roleChanged && showingResult === result) return;
+    if (!roleChanged && showingResult === result && !approvalOpen) return;
+    approvalOpen = false;
+    approvalLoad++;
     showingResult = result;
     if (roleChanged) {
       selected = id;
@@ -294,20 +298,28 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   }
 
   function syncViews() {
+    const showApproval = approvalOpen && !saved;
+    const approvalChanged = approvalView.hidden === showApproval;
+    approvalView.hidden = !showApproval;
+    roleView.hidden = showApproval || !selected;
     const phase = snapshot?.phase;
     const hasResult = ["done", "finishing", "stopped"].includes(phase) && !!snapshot.result &&
       (snapshot.verification?.status === "verified" || (snapshot.acceptanceChecks === undefined && snapshot.verification === undefined));
     if (!hasResult) showingResult = false;
-    const showResult = opened && !saved && showingResult;
+    const showResult = opened && !saved && showingResult && !approvalOpen;
     const changed = resultView.hidden === showResult;
     resultView.hidden = !showResult;
     resultButton.hidden = !hasResult;
+    const approvalButton = $("team-open-approval");
+    approvalButton.hidden = !approvalSummary || approvalSummary.state !== "pending";
+    approvalButton.disabled = disconnected || approvalSubmitting === approvalSummary?.requestId;
+    syncApprovalDecision();
     applyButton.hidden = !(hasResult && phase === "done" && snapshot.applyToken);
     applyButton.disabled = pending || applyInFlight || disconnected;
     cancelStart.hidden = phase !== "starting";
     cancelStart.disabled = pending || disconnected;
     stop.disabled = pending || disconnected;
-    if (changed) onViewChange();
+    if (changed || approvalChanged) onViewChange();
   }
 
   function render() {
@@ -339,7 +351,11 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     shapingMode.hidden = !round || typeof includeProductOwner !== "boolean";
     shapingMode.textContent = includeProductOwner ? "Product Owner shaping included" : "Default team · Product Owner shaping off";
     renderVerification(acceptanceChecks, verification, checkStatus);
-    $("team-task-checks-approval").hidden = !(mainChatManaged && phase === "active" && verification?.status === "awaiting");
+    const approvalHint = $("team-task-checks-approval");
+    approvalHint.hidden = !(mainChatManaged && phase === "active" && verification?.status === "awaiting");
+    approvalHint.textContent = approvalSummary?.state === "pending"
+      ? "Open Review verification decision when ready. No browser countdown. Tests run locally, not in a sandbox."
+      : "See Main chat for the candidate review. If Pi asks for approval in the terminal, review the workspace, the selected tests, and what each test is expected to verify. The tests run locally, not in a sandbox.";
     if (!displayedTaskId) displayedTaskId = snapshot.taskId;
     if (snapshot.taskId && snapshot.taskId !== displayedTaskId && phase !== "starting" && phase !== "idle") {
       displayedTaskId = snapshot.taskId;
@@ -436,6 +452,133 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     if (follow) transcript.scrollTop = transcript.scrollHeight;
   }
 
+  function syncApprovalDecision() {
+    const matches = approvalPacket?.requestId && approvalPacket.requestId === approvalSummary?.requestId;
+    const enabled = approvalOpen && matches && !disconnected && approvalSummary.state === "pending" && approvalSubmitting !== approvalSummary.requestId;
+    for (const choice of choices) choice.disabled = !enabled;
+    $("team-approval-submit").disabled = !enabled || !choices.some(choice => choice.checked);
+    const receipt = matches ? approvalSummary.receipt : undefined;
+    $("team-approval-receipt").hidden = !receipt;
+    $("team-approval-receipt").textContent = receipt?.message ?? "";
+    $("team-approval-status").textContent = receipt ? "Decision recorded" : matches && approvalSummary.state === "pending"
+      ? "Awaiting your decision" : "Review unavailable";
+  }
+
+  function clearApprovalPacket() {
+    approvalPacket = undefined;
+    for (const choice of choices) choice.checked = false;
+    for (const part of ["worktree", "candidate", "round", "architect", "testlead", "diffs", "limits", "plans"]) {
+      $(`team-approval-${part}`).textContent = "";
+    }
+  }
+
+  function updateApprovalSummary(summary) {
+    if (summary?.requestId !== approvalSummary?.requestId && approvalOpen) {
+      approvalLoad++;
+      clearApprovalPacket();
+      $("team-approval-error").textContent = "The pending review changed. Open the current request before deciding.";
+    }
+    // A poll issued before a successful POST may still report that same request as pending.
+    if (summary?.state === "pending" && summary.requestId === approvalSummary?.requestId && approvalSummary.receipt) return;
+    approvalSummary = summary;
+  }
+
+  function renderApprovalPacket(packet) {
+    approvalPacket = packet;
+    $("team-approval-worktree").textContent = packet.worktree ?? "Unavailable";
+    $("team-approval-candidate").textContent = packet.candidateId ?? "Unavailable";
+    $("team-approval-round").textContent = String(packet.round ?? packet.binding?.verification?.round ?? "Unavailable");
+    $("team-approval-architect").textContent = packet.architectReasoning ?? "No Architect reasoning was included.";
+    $("team-approval-testlead").textContent = packet.testLeadRationale ?? "No Test Lead rationale was included.";
+    const files = Array.isArray(packet.changedFiles) ? packet.changedFiles : [];
+    const diffs = $("team-approval-diffs");
+    diffs.replaceChildren();
+    for (const file of files) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      const pre = document.createElement("pre");
+      summary.textContent = `${file.status ?? "Changed"} · ${file.path ?? "File"}`;
+      const { start, end } = file;
+      const hasRange = typeof packet.diff === "string" && Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start && end <= packet.diff.length;
+      pre.textContent = hasRange ? packet.diff.slice(start, end) : "Diff unavailable for this file.";
+      details.append(summary, pre);
+      diffs.append(details);
+    }
+    if (!files.length) {
+      const pre = document.createElement("pre"); pre.textContent = packet.diff || packet.files || "No file diff was included."; diffs.append(pre);
+    }
+    $("team-approval-limits").textContent = packet.truncated ? "The change preview is truncated; some candidate changes may not be shown." : "The displayed diff is the available candidate review preview.";
+    const plans = $("team-approval-plans"); plans.replaceChildren();
+    const checks = Array.isArray(packet.checks) ? packet.checks : [];
+    const hostPlans = Array.isArray(packet.plans) ? packet.plans : [];
+    checks.forEach((check, index) => {
+      const section = document.createElement("article");
+      const heading = document.createElement("h3"); heading.textContent = check.id ?? `Required check ${index + 1}`;
+      const description = document.createElement("p");
+      description.textContent = `${check.selection ? `Frozen test: ${check.selection.file} · ${check.selection.name}\n` : ""}Observe: ${check.observe ?? "Not specified"}\nExpected: ${check.expected ?? "Not specified"}`;
+      const plan = hostPlans[index];
+      const command = document.createElement("pre");
+      command.textContent = plan ? `Executable: ${plan.executable}\nArguments: ${JSON.stringify(plan.args)}` : "No executable host plan is available for this check.";
+      section.append(heading, description, command); plans.append(section);
+    });
+    $("team-approval-error").textContent = "";
+    syncApprovalDecision();
+  }
+
+  async function openApproval() {
+    const id = approvalSummary?.requestId;
+    if (!id || disconnected || approvalSummary.state !== "pending" || approvalSubmitting === id) return;
+    approvalOpen = true;
+    clearApprovalPacket();
+    $("team-approval-error").textContent = "";
+    const load = ++approvalLoad;
+    const current = () => approvalOpen && load === approvalLoad && approvalSummary?.requestId === id;
+    syncViews();
+    $("team-approval-title").focus();
+    try {
+      const packet = await api(`/api/team/verification-approval?requestId=${encodeURIComponent(id)}`);
+      if (!current()) return;
+      if (packet.requestId !== id) throw new Error("The server did not return the selected review.");
+      renderApprovalPacket(packet);
+    } catch (error) {
+      if (current()) $("team-approval-error").textContent = `${error.message} Refresh Teams status; do not resubmit a decision.`;
+    }
+  }
+  $("team-open-approval").addEventListener("click", () => void openApproval());
+  $("team-approval-back").addEventListener("click", () => {
+    approvalOpen = false;
+    approvalLoad++;
+    syncViews();
+    if (!$("team-open-approval").hidden) $("team-open-approval").focus();
+    else focusMain();
+  });
+  $("team-approval-choices").addEventListener("change", syncApprovalDecision);
+  $("team-approval-submit").addEventListener("click", async () => {
+    const requestId = approvalPacket?.requestId;
+    const decision = choices.find(choice => choice.checked)?.value;
+    if (!approvalOpen || disconnected || !requestId || requestId !== approvalSummary?.requestId ||
+        approvalSummary.state !== "pending" || approvalSubmitting === requestId || !decision) return;
+    approvalSubmitting = requestId;
+    $("team-approval-error").textContent = "";
+    syncApprovalDecision();
+    try {
+      const result = await api("/api/team/verification-approval", { requestId, decision });
+      if (requestId !== approvalSummary?.requestId) return;
+      if (result.requestId !== requestId) throw new Error("The response did not match this approval request.");
+      if (approvalSummary.state === "pending") {
+        approvalSummary = { ...approvalSummary, state: decision === "approve" ? "approved" : "declined", receipt: result.receipt };
+      }
+    } catch (error) {
+      if (requestId === approvalSummary?.requestId) {
+        $("team-approval-error").textContent = `${error.message} Refresh status to check whether the decision was recorded. It will not be resent automatically.`;
+        await refresh(true);
+      }
+    } finally {
+      if (approvalSubmitting === requestId) approvalSubmitting = undefined;
+      syncViews();
+    }
+  });
+
   let request = 0, refreshing = false;
   async function refresh(force = false) {
     if (!hasTeam || unavailable || saved || (!force && (pending || refreshing))) return;
@@ -453,9 +596,11 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       disconnected = false;
       syncPanel();
       if (result.roles) snapshot = result;
+      updateApprovalSummary(result.verificationApproval);
       if (!savingAutoDelegate) autoDelegate = result.autoDelegate;
       updateAutoDelegate();
       if (result.roles || reconnecting) render();
+      else syncViews();
     } catch (error) {
       if (!current()) return;
       disconnected = true;
@@ -496,7 +641,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     refreshIfChanged(revision) {
       if (revision === undefined || revision !== snapshot?.revision || disconnected) void refresh();
     },
-    viewingTeam: () => !roleView.hidden || !resultView.hidden,
+    viewingTeam: () => !roleView.hidden || !resultView.hidden || !approvalView.hidden,
     showHelpers() {
       if (helpersAvailable) return;
       helpersAvailable = true;

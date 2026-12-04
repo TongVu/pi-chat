@@ -89,7 +89,7 @@ export async function validatePlannedTeamTest(check: Check, cwd: string, selecti
 
 // Execute only the immutable host-shaped plan that was shown to the operator.
 // Test modules load candidate code as the local user. This is not a sandbox.
-export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, signal?: AbortSignal, canLaunch?: () => boolean) {
+export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, signal?: AbortSignal, canLaunch?: () => boolean | Promise<boolean>) {
   const { check, cwd, executable, args, name, registered } = plan;
   const notRun = (details: string) => ({ id: check.id, status: "not run" as const, details });
   if (signal?.aborted) return notRun("The approved runner was interrupted.");
@@ -99,7 +99,10 @@ export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, sig
     const opts = { cwd, signal, timeout: 45_000, maxBuffer: 512 * 1024,
       env: { HOME: temp, TMPDIR: temp, PI_CHAT_VERIFICATION_CANDIDATE: await realpath(cwd) } };
     let stdout = "", code: unknown = 0;
-    if (canLaunch && !canLaunch()) return notRun("Execution unavailable: project trust or UI capability was withdrawn before launch. No test was started.");
+    const allowed = canLaunch?.() ?? true;
+    if (!(typeof allowed === "boolean" ? allowed : await allowed) || signal?.aborted) {
+      return notRun("Execution unavailable: project trust, approval, candidate scope, or host plan was withdrawn before launch. No test was started.");
+    }
     try { ({ stdout } = await exec(executable, args, opts)); }
     catch (error) {
       stdout = typeof error.stdout === "string" ? error.stdout : "";

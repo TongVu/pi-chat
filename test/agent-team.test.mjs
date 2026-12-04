@@ -8,6 +8,7 @@ import { setImmediate as turn, setTimeout as delay } from "node:timers/promises"
 import { JSDOM } from "jsdom";
 import { assistTeamStaleEdit, createAgentTeam, identifyTeamCandidate, inspectTeamWorkspace, prepareTeamWorkspace, resolveTeamModel, teamModelChoices, teamRoleDefaults, teamThinkingLevel, teamWritePath } from "../src/agent-team.ts";
 import { teamHandoffType, teamReportType } from "../src/chat-transcript.ts";
+import { createTeamBrowserApproval } from "../src/team-browser-approval.ts";
 import { createHelpers } from "../src/helpers.ts";
 import { startChatServer } from "../src/server.ts";
 import { renderMarkdown } from "../src/markdown.ts";
@@ -232,6 +233,39 @@ test("invalid plans block before edits; failed and not-run evidence require fres
   assert.equal(handoffs.length, 1);
   assert.deepEqual(handoffs[0].verification.results, passing);
   assert.ok(team.snapshot().applyToken);
+});
+
+test("approval polling revisions do not invalidate the verified result Apply token", async (t) => {
+  const { team, calls } = mockTeam();
+  t.after(team.close);
+  team.start("Keep Apply authorization independent from browser receipts");
+  await until(() => calls.length === 1);
+  calls[0].finish("done", "Design ready");
+  await until(() => calls.length === 2);
+  calls[1].finish("done", "Checks planned", undefined, checks);
+  await until(() => calls.length === 3);
+  calls[2].finish("done", "Backend complete");
+  await until(() => calls.length === 4);
+  calls[3].finish("done", "Frontend complete");
+  await until(() => calls.length === 5);
+  calls[4].finish("done", "Review complete");
+  await until(() => team.snapshot().verification?.status === "awaiting");
+  const binding = team.snapshot().verification.binding;
+  const gate = createTeamBrowserApproval({
+    onChange: () => team.touch(),
+    validate: async request => team.validateVerificationCandidate(request.verification, () => true),
+    execute: async request => team.submitEvidence(request.binding.verification, passing, () => true),
+  });
+  const id = gate.stage({ verification: binding, sessionId: "test-session", branch: 1, taskGeneration: team.snapshot().taskGeneration }, {}, []);
+  const before = team.snapshot().revision;
+  gate.decide(id, "approve");
+  await until(() => gate.snapshot().state === "completed" && typeof team.snapshot().applyToken === "string");
+  const after = team.snapshot();
+  assert.ok(after.revision > before, "approval/verification transitions are visible to Teams polling");
+  assert.equal(team.validateApplyToken(after.applyToken), true);
+  assert.equal(after.verification.status, "verified");
+  assert.equal(calls.length, 5, "verification completes without starting another worker or applying changes");
+  team.close();
 });
 
 test("blocked Test Lead reports retain valid checklist rows in the blocker and snapshot", async (t) => {

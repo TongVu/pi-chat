@@ -1087,8 +1087,8 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   const verificationHandoff = await waitFor(3);
   assert.equal(verificationHandoff.message.customType, "pi-chat-team-blocker");
   await f.run();
-  const verifyUrl = openedUrl(f.notices);
-  const currentVerification = () => waitForVerification(async () => (await request(verifyUrl)).json());
+  let verifyUrl = openedUrl(f.notices);
+  const currentVerification = () => waitForVerification(() => team.snapshot());
   const pending = await currentVerification();
   const verificationRequest = ({ taskId, round, pause, stage, candidateId }, extras = {}) => ({ taskId, round, pause, verify: { stage, candidateId, ...extras } });
   const prior = verificationRequest(pending.verification.binding);
@@ -1138,6 +1138,7 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
     } finally { component.dispose(); }
   };
   await assert.rejects(() => coordinate(verificationRequest(fresh.verification.binding, { tests: [chosenTest, chosenTest] })), /frozen by the accepted plan/);
+  await f.run("close"); // Exercise the terminal path, not a live browser decision.
   const runVerification = coordinate(verify);
   try {
     await Promise.race([approvalShown.promise, runVerification.then(() => assert.fail("verification must wait for approval"))]);
@@ -1160,8 +1161,11 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   assert.match(completion.message.content, /Completed stage/);
   await assert.rejects(() => coordinate({ round: 1, text: "Invented feedback" }), /explicit new user request/);
   const reviewed = team.snapshot();
+  await f.run();
+  verifyUrl = openedUrl(f.notices);
   assert.equal((await request(verifyUrl, { action: "feedback", taskId: taskA, brief: "Bypass Main chat" })).status, 400);
   assert.equal(team.snapshot().revision, reviewed.revision, "the retired action did not change the reviewed task");
+  await f.run("close");
   branch.push(user("feedback", "Team feedback: make the list more compact"));
   await coordinate({ round: 1, text: "Make the list more compact" });
   const roundTwoHandoff = await waitFor(6);
@@ -1186,6 +1190,7 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   await assert.rejects(() => coordinate({ round: 2, finish: "discard" }), /exactly/);
   branch.push(user("discard", "Discard team result"));
   await coordinate({ round: 2, finish: "discard" });
+  await f.run();
   const stopped = await (await request(openedUrl(f.notices))).json();
   assert.equal(stopped.phase, "stopped");
   assert.equal(stopped.disposition, "discarded");
@@ -1290,6 +1295,10 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
         return approved;
       } finally { component.dispose(); }
     };
+    // This fixture is explicitly exercising the legacy terminal approval fallback.
+    // Close the live browser listener before calling the authentic verify handoff.
+    const closed = await fetch(`${url.origin}/api/close`, { method: "POST", headers, body: "{}" });
+    assert.equal(closed.status, 200);
     let response;
     if (mode === "mutation") {
       await assert.rejects(() => tool.execute("call", verifyParams, undefined, undefined, fixtureApp.ctx), /candidate changed/);
@@ -1392,34 +1401,20 @@ test("Teams reports optional manual coverage unrun and completes on required evi
   f.handlers.get("message_end")({ message: { ...verificationHandoff, role: "custom" } }, f.ctx);
   f.ctx.isProjectTrusted = () => true;
   f.ctx.hasUI = true;
-  f.ctx.ui.custom = async (factory, options) => {
-    assert.equal(options.blocked.kind, "permission");
-    let approved;
-    const component = factory({ terminal: { rows: 40 }, requestRender() {} }, { fg: (_color, text) => text },
-      { matches: (input, key) => input === key }, (value) => { approved = value; });
-    try {
-      const pages = [];
-      let previous;
-      while (true) {
-        const page = component.render(120);
-        if (page.at(-2) === previous) break;
-        previous = page.at(-2);
-        pages.push(page.slice(1, -2).join(""));
-        component.handleInput("tui.select.pageDown");
-      }
-      const shown = pages.join("");
-      assert.ok(shown.includes(workspace));
-      assert.ok(shown.includes(pending.verification.binding.candidateId));
-      assert.ok(shown.includes(selection.name));
-      component.handleInput("a");
-      return approved;
-    } finally { component.dispose(); }
-  };
+  f.ctx.ui.custom = () => assert.fail("A live browser request must not use terminal approval");
   const result = await f.tools.get("pi_chat_team").execute("call", {
     taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
     verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: check.id, ...selection }] },
   }, undefined, undefined, f.ctx);
-  assert.match(result.content[0].text, /verified/);
+  assert.match(result.content[0].text, /awaiting the operator/);
+  const { verificationApproval: { requestId } } = await (await api()).json();
+  const endpoint = `${url.origin}/api/team/verification-approval`;
+  const packet = await (await fetch(`${endpoint}?requestId=${requestId}`, { headers })).json();
+  assert.equal(packet.worktree, workspace);
+  assert.equal(packet.candidateId, pending.verification.binding.candidateId);
+  assert.deepEqual(packet.plans.map(({ name }) => name), [selection.name]);
+  const recorded = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({ requestId, decision: "approve" }) });
+  assert.equal(recorded.status, 200);
   let receipt;
   for (let attempt = 0; attempt < 100 && !receipt; attempt++) {
     receipt = deliveries.findLast(({ customType }) => customType === teamHandoffType);

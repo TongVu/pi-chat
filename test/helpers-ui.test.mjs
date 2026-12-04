@@ -97,37 +97,6 @@ test("helper roster opens separate settings and preserves keyboard search during
   assert.equal(document.getElementById("helpers-status").textContent, "Allowed for this chat");
 });
 
-test("the separate coding worker toggle does not start work and Stop targets the visible job", async (t) => {
-  const window = setup(t), { document } = window;
-  const state = snapshot(), calls = [];
-  state.coding = { supported: true, enabled: false };
-  const ui = mountHelpers(window, { api: async (_path, body) => {
-    if (body) {
-      calls.push(body);
-      state.revision++;
-      if (body.action === "coding-toggle") state.coding.enabled = body.enabled;
-      if (body.action === "coding-stop") state.coding.state = "stopped";
-    }
-    return structuredClone(state);
-  } });
-  await ui.refresh(true);
-  const toggle = document.getElementById("coding-worker-enabled"), stop = document.getElementById("coding-worker-stop");
-  assert.equal(toggle.checked, false);
-  toggle.click();
-  await tick();
-  assert.deepEqual(calls, [{ action: "coding-toggle", enabled: true }]);
-  assert.equal(document.getElementById("helpers-enabled").checked, false);
-  assert.equal(stop.hidden, true);
-  Object.assign(state.coding, { id: "job-from-main", state: "working" });
-  await ui.refresh(++state.revision);
-  assert.equal(stop.hidden, false);
-  assert.match(document.getElementById("helpers-chip").textContent, /Coding worker: working/);
-  stop.click();
-  await tick();
-  assert.deepEqual(calls.at(-1), { action: "coding-stop", id: "job-from-main" });
-  assert.equal(stop.hidden, true);
-});
-
 test("helper revision hints skip unchanged snapshots and fetch changed state", async (t) => {
   const window = setup(t);
   const state = snapshot(); let gets = 0;

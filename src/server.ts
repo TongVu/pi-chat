@@ -104,8 +104,6 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           if (!checkCurrent()) return;
           if (body?.action === "toggle" && typeof body.enabled === "boolean" && Object.keys(body).sort().join(",") === "action,enabled") chat.helpers.setEnabled(body.enabled);
           else if (body?.action === "profile" && Object.keys(body).sort().join(",") === "action,effort,id,model") chat.helpers.updateProfile(body.id, { model: body.model, effort: body.effort });
-          else if (chat.helpers.coding && body?.action === "coding-toggle" && typeof body.enabled === "boolean" && Object.keys(body).sort().join(",") === "action,enabled") chat.helpers.coding.setEnabled(body.enabled);
-          else if (chat.helpers.coding && body?.action === "coding-stop" && typeof body.id === "string" && Object.keys(body).sort().join(",") === "action,id") chat.helpers.coding.stop(body.id);
           else if (body?.action === "stop" && typeof body.requestId === "string" && Object.keys(body).sort().join(",") === "action,requestId") {
             const stopped = chat.helpers.stop(body.requestId);
             reply(200, { ...chat.helpers.snapshot(), stopAccepted: stopped });

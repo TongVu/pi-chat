@@ -4,11 +4,7 @@
 .helpers-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0; }
 .helpers-permission { display: flex; align-items: center; gap: 6px; min-height: 28px; font-size: 12px; cursor: pointer; }
 .helpers-permission input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
-#helpers-stop, #coding-worker-stop { padding: 4px 8px; color: var(--helper-error, #ffb4a6); font-size: 12px; }
-#coding-worker { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
-#coding-worker-status { margin: 2px 0 6px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-#coding-worker-report { max-height: 240px; overflow: auto; }
-#coding-worker-status.error { color: var(--helper-error, #ffb4a6); }
+#helpers-stop { padding: 4px 8px; color: var(--helper-error, #ffb4a6); font-size: 12px; }
 .helpers-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.25rem), 1fr)); gap: 8px; }
 button.helper-card { position: relative; display: grid; justify-items: center; align-content: center; gap: 3px; min-width: 0; padding: 12px 6px; background: var(--panel); font-size: 13px; line-height: 1.25; overflow-wrap: anywhere; }
 button.helper-card:hover { border-color: var(--accent); background: color-mix(in srgb, var(--panel), var(--accent) 10%); }

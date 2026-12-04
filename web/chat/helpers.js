@@ -22,12 +22,6 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
   const closeDialog = document.getElementById("helper-dialog-close");
   const profileControls = document.getElementById("helper-profile-controls");
   const profileStatus = document.getElementById("helper-profile-status");
-  const coding = document.getElementById("coding-worker");
-  const codingToggle = document.getElementById("coding-worker-enabled");
-  const codingStatus = document.getElementById("coding-worker-status");
-  const codingStop = document.getElementById("coding-worker-stop");
-  const codingResult = document.getElementById("coding-worker-result");
-  const codingReport = document.getElementById("coding-worker-report");
   const runDetails = document.getElementById("helper-run-details");
   let selected, renderedProfile, renderedRun;
   let revision = -1;
@@ -48,14 +42,13 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
     node.textContent = text;
   }
   async function action(body) {
-    const resetToggle = () => {
-      if (body.action === "toggle") toggle.checked = !!snapshotData?.enabled;
-      if (body.action === "coding-toggle") codingToggle.checked = !!snapshotData?.coding?.enabled;
-    };
-    if (busy) { resetToggle(); return; }
+    if (busy) {
+      if (body.action === "toggle") toggle.checked = snapshotData.enabled;
+      return;
+    }
     busy = true;
     const profile = body.action === "profile";
-    const message = profile ? profileStatus : body.action.startsWith("coding-") ? codingStatus : status;
+    const message = profile ? profileStatus : status;
     const visible = () => !profile || (dialog.open && selected === body.id);
     feedback(message, body.action === "stop" ? "Stopping helpers…" : "Saving…");
     try {
@@ -63,7 +56,7 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
       if (Number.isInteger(data?.revision) && data.revision >= revision) render(data);
       if (profile && visible()) feedback(message, "Saved for this chat.");
     } catch (error) {
-      resetToggle();
+      if (body.action === "toggle") toggle.checked = snapshotData.enabled;
       if (visible()) feedback(message, error.message || "Could not update helpers.", true);
       if (!profile) renderActivity(snapshotData, message.textContent);
     } finally { busy = false; }
@@ -71,10 +64,6 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
   toggle.addEventListener("change", () => void action({ action: "toggle", enabled: toggle.checked }));
   stop.addEventListener("click", () => {
     if (requestId) void action({ action: "stop", requestId });
-  });
-  codingToggle.addEventListener("change", () => void action({ action: "coding-toggle", enabled: codingToggle.checked }));
-  codingStop.addEventListener("click", () => {
-    if (snapshotData?.coding?.id) void action({ action: "coding-stop", id: snapshotData.coding.id });
   });
 
   const roster = Object.fromEntries(Object.entries(names).map(([id, name]) => {
@@ -247,18 +236,6 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
     requestId = data.requestId;
     stop.hidden = !data.canStop || !requestId;
     feedback(status, data.enabled ? "Allowed for this chat" : "Off for this chat");
-    const worker = data.coding;
-    coding.hidden = !worker;
-    if (worker) {
-      codingToggle.checked = worker.enabled;
-      codingToggle.disabled = !worker.supported;
-      codingStop.hidden = !["preparing", "working"].includes(worker.state);
-      codingResult.hidden = !worker.report;
-      codingReport.textContent = [worker.report, worker.patchIssue].filter(Boolean).join("\n\n");
-      feedback(codingStatus, worker.error ?? (worker.state === "preparing" ? "Preparing snapshot…" : worker.state === "working" ? "Working in parallel…" :
-        worker.state === "done" ? "Finished · Main can collect the result" : worker.state === "stopped" ? "Stopped" :
-        !worker.supported ? "Requires Linux and Bubblewrap" : worker.enabled ? "Ready · isolated snapshot, offline shell" : "Off for this chat"), !!worker.error);
-    }
     for (const [id, { button, state }] of Object.entries(roster)) {
       const current = data.cards[id]?.status ?? "ready";
       button.dataset.state = current;
@@ -277,8 +254,6 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
       if (card?.activity?.some(({ coverage }) => coverage === "error")) warnings.push(`${name}: discovery failed`);
       if (card?.activity?.some(({ coverage }) => coverage === "limited")) warnings.push(`${name}: limited coverage`);
     }
-    if (["preparing", "working"].includes(data?.coding?.state)) warnings.push(`Coding worker: ${data.coding.state}`);
-    if (data?.coding?.error) warnings.push(`Coding worker: ${data.coding.error}`);
     const activity = active.length ? `Helpers working: ${active.join(", ")}` : "";
     const current = [activity, ...warnings].filter(Boolean).join(" · ");
     const text = current || (data ? `Sub-agents: ${data.enabled ? "ready" : "off"}` : "Sub-agents unavailable");

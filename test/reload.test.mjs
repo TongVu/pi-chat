@@ -623,8 +623,7 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
     assert.equal(received.status, 200, await received.clone().text());
     await session.waitForIdle();
     const afterText = await state(`?after=${followUp.cursor}`);
-    assert.match(afterText.messages[0].text, /Attached file: "consoleText"/);
-    assert.doesNotMatch(afterText.messages[0].text, /Build failed/);
+    assert.equal(afterText.messages[0].text.trim(), "Transformed: Attached file: consoleText");
     const logReference = sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "user").message.content[0].text;
     const logPath = JSON.parse(logReference.match(/^Local path: (.*)$/m)[1]);
     assert.equal(await readFile(logPath, "utf8"), log);
@@ -636,7 +635,7 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
     const afterImage = await state(`?after=${afterText.cursor}`);
     const imageMessage = afterImage.messages[0];
     assert.equal(imageMessage.imageCount, 2);
-    assert.doesNotMatch(imageMessage.text, /\[Image attached\]/);
+    assert.equal(imageMessage.text.trim(), "Transformed: Look at this picture\nAttached file: notes.md");
     assert.doesNotMatch(JSON.stringify(afterImage), /iVBORw0KGgo/);
     const imageUrl = `${url.origin}/api/image?${new URLSearchParams({ id: imageMessage.id, index: "1" })}`;
     assert.equal((await fetch(imageUrl)).status, 401);
@@ -646,7 +645,10 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
     assert.equal(Buffer.from(await preview.arrayBuffer()).toString("base64"), image.data);
     const saved = ["project-one", "project-two"].map((project) => {
       const manager = SessionManager.create(join(cwd, project));
-      const entryId = manager.appendMessage({ role: "user", content: [{ type: "image", mimeType: image.mimeType, data: image.data }], timestamp: Date.now() });
+      const entryId = manager.appendMessage({ role: "user", content: [
+        { type: "text", text: '--- Attached file: "mock.html" ---\n<div>Saved file contents</div>\n--- End attached file ---' },
+        { type: "image", mimeType: image.mimeType, data: image.data },
+      ], timestamp: Date.now() });
       manager.appendMessage(fauxAssistantMessage(`Saved reply for **${project}**.`));
       manager.appendSessionInfo(project === "project-one" ? "Renamed browser chat" : project);
       return { manager, entryId };
@@ -663,6 +665,7 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
     const savedState = await get(`/api/session?${new URLSearchParams({ id })}`);
     const snapshot = await savedState.json();
     assert.equal(savedState.status, 200, JSON.stringify(snapshot));
+    assert.equal(snapshot.messages[0].text.trim(), "Attached file: mock.html");
     assert.match(snapshot.messages[1].html, /<strong>project-one<\/strong>/);
     const savedImage = await get(`/api/image?${new URLSearchParams({ id: saved[0].entryId, index: "0", session: id })}`);
     assert.equal(savedImage.status, 200);

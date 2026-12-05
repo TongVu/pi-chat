@@ -68,6 +68,27 @@ export function inlineAttachmentBlocks(items: (ImageAttachment | TextAttachment)
   });
 }
 
+function attachmentLabel(quotedName: string) {
+  // Escape Markdown punctuation so filenames are displayed literally.
+  return `Attached file: ${JSON.parse(quotedName).replace(/[!-/:-@\[-`{-~]/g, "\\$&")}`;
+}
+
+export function summarizeTextAttachments(text: string) {
+  // Pi joins submitted text blocks with newlines before saving the message.
+  // Consume the entire attachment suffix, even if a file contains an end marker.
+  const inline = /(^|\n|(?<= ))--- Attached file: ("(?:[^"\\\x00-\x1f]|\\["\\])*") ---\n([\s\S]*)\n--- End attached file ---\s*$/.exec(text);
+  if (inline) {
+    const labels = [attachmentLabel(inline[2])];
+    for (const [, name] of inline[3].matchAll(/\n--- End attached file ---\n+--- Attached file: ("(?:[^"\\\x00-\x1f]|\\["\\])*") ---\n/g)) {
+      labels.push(attachmentLabel(name));
+    }
+    const caption = text.slice(0, inline.index);
+    return `${caption}${caption && inline[1] ? "\n\n" : ""}${labels.join("\n\n")}`;
+  }
+  return text.replace(/(^|\n|(?<= ))Attached file: ("(?:[^"\\\x00-\x1f]|\\["\\])*") \(\d+ bytes\)\nLocal path: "(?:[^"\\\n]|\\.)*"\nSearch or read relevant excerpts from this file rather than loading it in full\.(?=\n|$)/g,
+    (_, prefix, name) => `${prefix ? "\n\n" : ""}${attachmentLabel(name)}`);
+}
+
 export function parseNoteAttachments(files) {
   return parseAttachments(files, { textLimit: NOTE_TEXT_FILES_LIMIT }).items;
 }

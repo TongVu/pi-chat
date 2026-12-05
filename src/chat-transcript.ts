@@ -1,5 +1,5 @@
 import { userImageBlocks, visibleChatMessage } from "./annotations.ts";
-import { imageMimeType } from "./chat-attachments.ts";
+import { imageMimeType, summarizeTextAttachments } from "./chat-attachments.ts";
 import { renderMarkdown } from "./markdown.ts";
 
 export const teamReportType = "pi-chat-team-report";
@@ -31,7 +31,7 @@ export function renderChatEntry(entry) {
   }
   const message = visibleChatMessage(entry);
   if (!message) return;
-  const rendered = renderMarkdown(message.text);
+  const rendered = renderMarkdown(message.role === "user" ? summarizeTextAttachments(message.text) : message.text);
   return message.role === "assistant"
     ? { ...message, ...rendered, markdown: message.text }
     : { ...message, ...rendered };

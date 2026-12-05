@@ -81,9 +81,10 @@ and 10 MiB combined, before and after conversion. The same image limits apply
 across an annotation batch. To edit an original file already on Pi’s machine,
 paste its full path into your message instead of attaching it.
 
-UTF-8 build logs can contain ANSI color codes, which are removed from inline
-text. If text attachments total more than 512 KiB, Pi Chat saves the original
-bytes in a private `.pi-chat-attachments` directory under Pi's session storage
+Sent text attachments appear by filename in the conversation, without their
+contents. UTF-8 build logs can contain ANSI color codes, which are removed from
+inline text. If text attachments total more than 512 KiB, Pi Chat saves the
+original bytes in a private `.pi-chat-attachments` directory under Pi's session storage
 (or Pi's agent directory for in-memory sessions). Pi receives their
 local paths instead of their contents and can search or read excerpts with its
 file tools. These copies stay on disk after the chat closes so resumed chats

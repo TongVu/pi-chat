@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory dashboard · Design preview</title>
+<link rel="stylesheet" href="../../web/dashboard.css">
+<style>
+.preview-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 16px; padding:7px 14px; border-bottom:1px solid var(--border); background:var(--side); }
+body { height:100dvh; display:grid; grid-template-rows:auto minmax(0,1fr); }
+.app { height:auto; min-height:0; }
+body[data-factory] .stats { border-top:5px solid transparent; border-image:repeating-linear-gradient(135deg,#d8a02c 0 8px,#39352d 8px 16px) 1; padding-top:10px; }
+body[data-factory] .stat .pill { font:600 11px ui-monospace,monospace; text-transform:uppercase; letter-spacing:.05em; }
+body[data-factory] .stat .dot { animation:none; }
+body[data-factory] .card { background:#fffefa; }
+body[data-factory]:not([data-layout="compact"]) .pet-stage::before { inset:auto 0 0; height:12px; border-top:2px solid #777162; background:repeating-linear-gradient(90deg,transparent 0 7px,#77716255 7px 9px),#dad3c2; opacity:1; }
+body[data-factory]:not([data-layout="compact"]) .pet-stage[data-pet="error"]::before { background:repeating-linear-gradient(135deg,#d8a02c 0 6px,#39352d 6px 12px); }
+body[data-factory]:not([data-layout="compact"]) .pet-stage :is(.pet-caption,.pet-indicators) { bottom:18px; }
+body[data-factory]:not([data-layout="compact"]) .pet-stage .pet-sprite { translate:0 -5px; }
+@media (prefers-reduced-motion:no-preference) {
+  body[data-factory]:not([data-layout="compact"]) .pet-stage[data-pet="working"]::before { animation:conveyor .36s steps(4) infinite; }
+}
+@keyframes conveyor { to { background-position:9px 0,0 0; } }
+body[data-paused] :is(.app *, .app *::before, .app *::after) { animation-play-state:paused !important; }
+</style>
+</head>
+<body data-factory>
+<header class="preview-bar">
+  <p><strong>Design preview</strong> · Sample sessions only</p>
+  <div class="layout-switch" role="group" aria-label="Preview theme and motion">
+    <button id="current" type="button" aria-pressed="false">Current</button>
+    <button id="factory" type="button" aria-pressed="true">Factory</button>
+    <button id="pause" type="button" aria-pressed="false">Pause motion</button>
+  </div>
+</header>
+<p id="loading" role="status">Loading dashboard preview…</p>
+<script type="module">
+const $ = id => document.getElementById(id);
+try {
+  const response = await fetch('../../web/dashboard.html');
+  if (!response.ok) throw new Error('Dashboard template unavailable');
+  const template = new DOMParser().parseFromString(await response.text(), 'text/html');
+  $('loading').replaceWith(template.querySelector('.app'), template.querySelector('#pet-stage'));
+  document.querySelector('.brand img').src = '../../web/logo.png';
+  const data = [
+    ['working', 'Dashboard theme', 'Trying a factory status board and workstation details.', 'Working at station', 'pi-chat'],
+    ['ready', 'Session filters', 'Confirmed project and status filters work together.', 'Ready', 'pi-chat'],
+    ['error', 'Preview build', 'Preview stopped before generating the assets.', 'Needs attention', 'pi-chat'],
+    ['disconnected', 'Git graph notes', 'Disconnected while comparing branch history.', 'Disconnected', 'pi-chat'],
+    ['ready', 'Update project docs', 'Draft changes are ready for review.', 'Ready', 'docs']
+  ];
+  const states = { working:'Working', ready:'Ready', error:'Errors', disconnected:'Disconnected' };
+  const pill = (state, label = states[state]) => `<span class="pill"><span class="dot ${state}" aria-hidden="true"></span>${label}</span>`;
+  const selected = (id, value) => $(id).setAttribute('aria-pressed', String(value));
+  let project = '', status = '';
+  $('projects').innerHTML = ['pi-chat', 'docs'].map(name => `<button type="button" class="project-heading" data-project="${name}">${name}</button>`).join('');
+  $('legend').innerHTML = Object.keys(states).map(state => pill(state)).join('');
+  for (const id of ['refresh', 'create-chat']) $(id).disabled = true;
+  function render() {
+    const query = $('session-filter').value.trim().toLowerCase();
+    const scope = data.filter(([,title,,,name]) => (!project || name === project) && `${title} ~/Projects/${name}`.toLowerCase().includes(query));
+    $('heading').textContent = project || 'All sessions';
+    const active = document.activeElement?.dataset.status;
+    $('stats').innerHTML = Object.keys(states).map(state => `<button type="button" class="stat" data-status="${state}" aria-pressed="${status === state}" aria-controls="sessions">${pill(state)}<b>${scope.filter(([s]) => s === state).length}</b></button>`).join('');
+    if (active) $('stats').querySelector(`[data-status="${active}"]`).focus();
+    $('clear-status-filter').hidden = !status;
+    const visible = scope.filter(([state]) => !status || state === status);
+    $('summary').textContent = `${visible.length} of ${scope.length} sample sessions`;
+    $('sessions').replaceChildren();
+    for (const name of new Set(visible.map(item => item[4]))) {
+      const section = document.createElement('section');
+      section.className = 'section';
+      section.innerHTML = `${project ? '' : `<h2>${name}</h2><p class="directory">~/Projects/${name}</p>`}<div class="grid"></div>`;
+      for (const [state,title,description,caption,group] of visible.filter(item => item[4] === name)) {
+        const card = document.createElement('article');
+        card.className = 'card';
+        card.innerHTML = `<header class="card-heading">${pill(state, state === 'error' ? 'Error' : undefined)}<h3>${title}</h3></header><div class="card-content"><div class="card-copy"><p>${description}</p></div></div><div class="row"><time>Updated 2m ago</time><button class="open" type="button" disabled>Open chat</button></div>`;
+        const pet = $('pet-stage').content.firstElementChild.cloneNode(true);
+        pet.dataset.pet = state;
+        pet.querySelector('.pet-caption').textContent = caption;
+        card.querySelector('.card-content').append(pet);
+        section.querySelector('.grid').append(card);
+      }
+      $('sessions').append(section);
+    }
+    if (!visible.length) $('sessions').textContent = 'No matching sample sessions.';
+  }
+  $('stats').onclick = event => { const state = event.target.closest('[data-status]')?.dataset.status; if (state) { status = status === state ? '' : state; render(); } };
+  $('clear-status-filter').onclick = () => { status = ''; render(); $('stats').querySelector('button').focus(); };
+  $('projects').onclick = event => { const name = event.target.closest('[data-project]')?.dataset.project; if (name) { project = name; status = ''; document.querySelector('[data-view="all"]').removeAttribute('aria-current'); render(); } };
+  const all = document.querySelector('[data-view="all"]');
+  document.querySelector('[data-view="attention"]').disabled = true;
+  all.onclick = () => { project = status = ''; all.setAttribute('aria-current','true'); render(); };
+  $('session-filter').oninput = render;
+  for (const [id, layout] of [['layout-pet-stage','stage'], ['layout-compact','compact']]) {
+    $(id).onclick = () => { document.body.dataset.layout = layout; selected('layout-pet-stage', layout === 'stage'); selected('layout-compact', layout === 'compact'); };
+  }
+  for (const id of ['current','factory']) {
+    $(id).onclick = () => { document.body.toggleAttribute('data-factory', id === 'factory'); selected('factory',id === 'factory'); selected('current',id === 'current'); };
+  }
+  $('pause').onclick = () => { selected('pause',document.body.toggleAttribute('data-paused')); };
+  render();
+} catch (error) {
+  if ($('loading')) $('loading').textContent = 'Preview unavailable. Serve this file alongside web/dashboard.html.';
+  console.error(error);
+}
+</script>
+</body>
+</html>

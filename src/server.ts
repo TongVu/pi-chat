@@ -33,6 +33,30 @@ const assets = {
   "/logo.png": ["logo.png", "image/png"],
 };
 const NOTE_BODY_LIMIT = 256 * 1024;
+const markdownCache = new Map();
+function cachedMarkdown(source) {
+  if (typeof source !== "string") return undefined;
+  if (markdownCache.has(source)) return markdownCache.get(source);
+  let rendered;
+  try { rendered = renderMarkdown(source); } catch { /* Optional formatting must not hide the raw response. */ }
+  if (markdownCache.size >= 512) markdownCache.delete(markdownCache.keys().next().value);
+  markdownCache.set(source, rendered);
+  return rendered;
+}
+function projectHelperMarkdown(snapshot) {
+  for (const card of Object.values(snapshot.cards ?? {})) {
+    if (typeof card.finding === "string") card.findingMarkdown = cachedMarkdown(card.finding);
+  }
+  return snapshot;
+}
+function projectTeamMarkdown(data) {
+  if (!data || data.revision === undefined) return data;
+  return {
+    ...data,
+    roles: data.roles?.map((role) => ({ ...role, reportMarkdown: cachedMarkdown(role.report) })),
+    messages: data.messages?.map((message) => ({ ...message, ...(message.who === "Agent" ? { markdown: cachedMarkdown(message.text) } : {}) })),
+  };
+}
 
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -96,7 +120,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
       const url = new URL(req.url, origin);
       if (chat.helpers && url.pathname === "/api/helpers") {
         if (req.method === "GET") {
-          reply(200, chat.helpers.snapshot());
+          reply(200, projectHelperMarkdown(chat.helpers.snapshot()));
           return;
         }
         if (req.method === "POST") {
@@ -107,11 +131,11 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           else if (body?.action === "profile" && Object.keys(body).sort().join(",") === "action,effort,id,model") chat.helpers.updateProfile(body.id, { model: body.model, effort: body.effort });
           else if (body?.action === "stop" && typeof body.requestId === "string" && Object.keys(body).sort().join(",") === "action,requestId") {
             const stopped = chat.helpers.stop(body.requestId);
-            reply(200, { ...chat.helpers.snapshot(), stopAccepted: stopped });
+            reply(200, { ...projectHelperMarkdown(chat.helpers.snapshot()), stopAccepted: stopped });
             return;
           }
           else throw new Error("Unknown helpers action.");
-          reply(200, chat.helpers.snapshot());
+          reply(200, projectHelperMarkdown(chat.helpers.snapshot()));
           return;
         }
       }
@@ -121,7 +145,10 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           if (!requestId || !chat.team.verificationApproval) return reply(404, { error: "No pending Teams review is available." });
           const packet = await chat.team.verificationApproval.packet(requestId);
           if (!checkCurrent()) return;
-          reply(200, packet);
+          reply(200, packet && { ...packet,
+            architectReasoningMarkdown: cachedMarkdown(packet.architectReasoning),
+            testLeadRationaleMarkdown: cachedMarkdown(packet.testLeadRationale),
+          });
           return;
         }
         if (req.method === "POST") {
@@ -140,9 +167,10 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
       if (chat.team && url.pathname === "/api/team") {
         if (req.method === "GET") {
           const role = url.searchParams.get("role") ?? undefined;
-          const data = chat.team.snapshot(role);
+          const current = chat.team.snapshot(role);
+          const unchanged = url.searchParams.get("revision") === String(current.revision);
+          const snapshot = unchanged ? { revision: current.revision } : projectTeamMarkdown(current);
           const autoDelegate = chat.teamDelegation?.get();
-          const snapshot = url.searchParams.get("revision") === String(data.revision) ? { revision: data.revision } : data;
           reply(200, { ...snapshot, autoDelegate, verificationApproval: chat.team.verificationApproval?.snapshot() });
           return;
         }

@@ -90,6 +90,14 @@ refs with distinct tips. Click a result or press Enter for a unique match in the
 active tab. Ctrl-C stops the dashboard and removes the fixture. Run `npm test`
 for the representative API and UI regression checks.
 
+For the combined offline helper-progress and Teams Markdown preview, run
+`npm run preview:combined` and open its printed loopback URL. In the page, open
+**Agents**, select **Scout** to view a fixture finding after model-side progress
+crosses the preview's 250 ms idle interval, then select **Frontend implementer**
+to view the Teams Agent transcript. The fixture uses no live provider or project
+file access; protected API responses still require the page token. Stop with
+Ctrl-C. The focused smoke test is `node --test test/combined-preview.test.mjs`.
+
 ### Find an earlier prompt and branch from a reply
 
 Hover over the message dots to preview the prompts you sent. Click a dot or a

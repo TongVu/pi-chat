@@ -4,7 +4,9 @@ import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
 import { JSDOM } from "jsdom";
 import { renderMarkdown } from "../src/markdown.ts";
+import { startChatServer } from "../src/server.ts";
 import { startChatPage } from "../web/app.js";
+import { mountAgentTeam } from "../web/chat/team.js";
 const logo = await readFile(new URL("../web/logo.png", import.meta.url));
 // The dashboard still uses the classic shared tooltip script. Test it in the window's realm.
 const tooltipScript = new Script(await readFile(new URL("../web/tooltips.js", import.meta.url), "utf8"), { filename: "web/tooltips.js" });
@@ -688,9 +690,11 @@ test("Agents keeps concurrent warnings visible and stale verification cannot app
 
 test("installing task B exits task A role transcript without changing the Main chat draft", async (t) => {
   const json = (data) => ({ ok: true, json: async () => data });
+  const prose = "## Agent report\n\n- reviewed safely\n\n[good](https://example.com) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>";
+  const rendered = renderMarkdown(prose);
   let snapshot = { phase: "active", revision: 1, taskId: "task-A", taskGeneration: 1, canStart: false, round: 1, maxRounds: 3,
-    brief: "Task A", roles: [{ id: "frontend", name: "Frontend implementer", status: "paused", pause: 1, report: "Needs direction" }] };
-  const roleMessages = [{ who: "Agent", text: "Task A role transcript" }];
+    brief: "Task A", roles: [{ id: "frontend", name: "Frontend implementer", status: "paused", pause: 1, report: prose, reportMarkdown: rendered }] };
+  const roleMessages = [{ who: "Agent", text: prose, markdown: rendered }, { who: "User", text: "Keep <img> literal" }];
   const f = await fixture(t, { chatFetch: async (path) => {
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
       teamPolling: { revision: snapshot.revision, active: true } });
@@ -703,7 +707,13 @@ test("installing task B exits task A role transcript without changing the Main c
   f.$("team-roles").querySelector('[data-role="frontend"]').click();
   for (let i = 0; i < 3; i++) await tick();
   assert.equal(f.$("team-conversation").hidden, false);
-  assert.match(f.$("team-transcript").textContent, /Task A role transcript/);
+  assert.match(f.$("team-transcript").textContent, /Agent report/);
+  assert.ok(f.$("team-transcript").querySelector("h2"));
+  assert.equal(f.$("team-transcript").querySelector('a[href="https://example.com/"]')?.textContent, "good");
+  assert.equal(f.$("team-transcript").querySelectorAll("a").length, 1);
+  assert.equal(f.$("team-transcript").querySelector("img, [onerror]"), null);
+  assert.equal(f.$("team-transcript").querySelectorAll("section")[1].querySelector("img"), null, "non-Agent text remains plain");
+  assert.equal(f.$("team-blocker-note").querySelectorAll(".team-markdown").length, 0, "duplicate paused report is not repeated");
   f.$("chat-input").value = "Keep this Main chat draft";
   assert.equal(f.$("chat-input").readOnly, true, "Main composer is guarded while inspecting a role");
 
@@ -714,6 +724,105 @@ test("installing task B exits task A role transcript without changing the Main c
   assert.equal(f.$("team-conversation").hidden, true, "A's transcript is hidden at the task boundary");
   assert.equal(f.$("chat-input").readOnly, false, "page controls return to Main chat");
   assert.equal(f.$("chat-input").value, "Keep this Main chat draft");
+});
+
+test("Teams role views render safe Markdown for Agent responses and paused reports without stale content", async (t) => {
+  const makeText = (heading, detail) => [`## ${heading}`, "", `- ${detail}`, "", "[good](https://example.com) [bad](javascript:alert(1))", "", "<img src=x onerror=alert(1)>"].join("\n");
+  const transcriptA = makeText("Task A agent", "same as paused report");
+  const transcriptB = makeText("Task B agent", "new task response");
+  const backendA = makeText("Task A Backend agent", "backend response");
+  const backendB = makeText("Task B Backend agent", "replacement backend response");
+  const reportB = makeText("Distinct paused report", "needs a decision");
+  const userText = "User input <img src=x> remains plain.";
+  let state = { taskId: "task-A", revision: 1, report: transcriptA, messages: [{ who: "Agent", text: transcriptA }, { who: "User", text: userText }] };
+  const roles = () => [
+    { id: "frontend", name: "Frontend implementer", status: "paused", pause: 1, report: state.report, model: "openai/gpt-6-luna", effort: "high" },
+    { id: "backend", name: "Backend implementer", status: "done", pause: 0, report: "", model: "openai/gpt-6-luna", effort: "high" },
+  ];
+  const team = {
+    snapshot(role) {
+      const roleMessages = role === "frontend" ? state.messages : role === "backend"
+        ? [{ who: "Agent", text: state.taskId === "task-A" ? backendA : backendB }, { who: "User", text: userText }] : undefined;
+      return { phase: "active", revision: state.revision, taskId: state.taskId, taskGeneration: state.revision,
+        round: 1, maxRounds: 3, canStart: false, brief: "Preview role", mainChatManaged: true,
+        roles: roles(), settings: { frontend: { model: "openai/gpt-6-luna", effort: "high" }, backend: { model: "openai/gpt-6-luna", effort: "high" } },
+        modelChoices: [{ key: "openai/gpt-6-luna", label: "GPT-6 Luna", efforts: ["high"] }], messages: roleMessages && structuredClone(roleMessages) };
+    },
+  };
+  const server = await startChatServer({ chat: { team }, closeTeamOnClose: false });
+  t.after(server.close);
+  const url = new URL(server.url), origin = url.origin;
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: origin };
+  let holdRole = false, releaseStale;
+  const api = async (path, body) => {
+    const response = await fetch(new URL(path, origin), { method: body ? "POST" : "GET",
+      headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body && JSON.stringify(body) });
+    const data = await response.json();
+    if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+    if (!body && path.includes("role=") && holdRole) {
+      holdRole = false;
+      return new Promise((resolve) => { releaseStale = () => resolve(data); });
+    }
+    return data;
+  };
+  const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const dom = new JSDOM(page, { url: server.url });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new window.Event("close")); };
+  const authenticatedRole = await api("/api/team?role=frontend");
+  assert.equal(authenticatedRole.messages[0].text, transcriptA);
+  assert.equal(authenticatedRole.roles[0].report, transcriptA);
+  assert.equal(authenticatedRole.messages[1].text, userText);
+  const ui = mountAgentTeam(window, { api, onViewChange() {} });
+  await ui.refresh(true);
+  ui.showHelpers();
+  window.document.getElementById("team-view-toggle").click();
+  window.document.querySelector('#team-roles [data-role="frontend"]').click();
+  for (let i = 0; i < 5; i++) await tick();
+  const firstRow = window.document.querySelector("#team-transcript section");
+  assert.equal(window.document.getElementById("team-blocker-note").querySelectorAll(".team-markdown").length, 0, "a paused report duplicated in the Agent transcript is shown only once");
+  await ui.refresh(true);
+  assert.equal(window.document.querySelector("#team-transcript section"), firstRow, "an unchanged poll preserves rendered transcript rows");
+  releaseStale = undefined;
+  holdRole = true;
+  void ui.refresh(true);
+  for (let i = 0; i < 20 && !releaseStale; i++) await tick();
+  assert.equal(typeof releaseStale, "function", "role transcript was returned through the authenticated Teams API");
+  window.document.querySelector('#team-roles [data-role="backend"]').click();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.match(window.document.getElementById("team-transcript").textContent, /Task A Backend agent/);
+  releaseStale();
+  for (let i = 0; i < 3; i++) await tick();
+  assert.match(window.document.getElementById("team-transcript").textContent, /Task A Backend agent/);
+  assert.doesNotMatch(window.document.getElementById("team-transcript").textContent, /Task A agent/);
+  releaseStale = undefined;
+  holdRole = true;
+  void ui.refresh(true);
+  for (let i = 0; i < 20 && !releaseStale; i++) await tick();
+  assert.equal(typeof releaseStale, "function");
+  state = { taskId: "task-B", revision: 2, report: reportB, messages: [{ who: "Agent", text: transcriptB }, { who: "User", text: userText }] };
+  await ui.refresh(true);
+  releaseStale();
+  for (let i = 0; i < 3; i++) await tick();
+  assert.doesNotMatch(window.document.getElementById("team-transcript").textContent, /Task A Backend agent/);
+  window.document.querySelector('#team-roles [data-role="frontend"]').click();
+  for (let i = 0; i < 5; i++) await tick();
+  const transcript = window.document.getElementById("team-transcript");
+  const agentBody = transcript.querySelector("section .team-markdown");
+  assert.ok(agentBody.querySelector("h2"));
+  assert.equal(agentBody.querySelectorAll("a").length, 1);
+  assert.equal(agentBody.querySelector("img, [onerror]"), null);
+  assert.equal(transcript.querySelectorAll("section")[1].querySelector("img"), null);
+  assert.equal(window.document.getElementById("team-blocker-note").querySelectorAll(".team-markdown").length, 1, "distinct paused report is rendered once");
+  const reportBody = window.document.getElementById("team-blocker-note").querySelector(".team-markdown");
+  assert.ok(reportBody.querySelector("h2"));
+  assert.equal(reportBody.querySelectorAll("a").length, 1);
+  assert.equal(reportBody.querySelector("img, [onerror]"), null);
+  assert.equal(window.document.getElementById("team-blocker-note").querySelector(":scope > p")?.textContent, "See Main chat for the next step.", "fixed blocker guidance stays plain");
+  assert.match(transcript.textContent, /Task B agent/);
+  assert.equal(state.messages[0].text, transcriptB, "raw transcript text remains unchanged");
 });
 
 test("Main shows a collapsed, inert preview of a helper review packet before approval", async (t) => {

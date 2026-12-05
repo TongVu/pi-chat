@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
 import { createHelpers } from "../src/helpers.ts";
+import { renderMarkdown } from "../src/markdown.ts";
+import { startChatServer } from "../src/server.ts";
 import { mountHelpers } from "../web/chat/helpers.js";
 
 const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
@@ -169,6 +171,95 @@ test("concurrent helper revision refreshes coalesce and fetch the newest revisio
   await Promise.all([first, concurrent]);
   assert.equal(gets, baseline + 2, "a newer pending revision is fetched after the coalesced response");
   assert.equal(cardFor(window.document, "Scout").querySelector(".helper-state").textContent, "Working");
+});
+
+test("helper finding Markdown is rendered safely while raw finding and controls remain intact", async (t) => {
+  const window = setup(t), state = snapshot();
+  const finding = "## Scout report\n\n- reviewed files\n\n```js\nconst ok = true;\n```\n\n[good](https://example.com) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>";
+  state.cards.scout = { id: "scout", status: "done", finding, findingMarkdown: renderMarkdown(finding) };
+  const ui = mountHelpers(window, { api: async () => structuredClone(state) });
+  await ui.refresh(true);
+  cardFor(window.document, "Scout").click();
+  const details = window.document.getElementById("helper-run-details");
+  const report = details.querySelector(".helper-text");
+  assert.ok(report.querySelector("h2"));
+  assert.ok(report.querySelector("ul li"));
+  assert.ok(report.querySelector("pre code"));
+  assert.equal(report.querySelector('a[href="https://example.com/"]')?.textContent, "good");
+  assert.equal(report.querySelectorAll("a").length, 1);
+  assert.equal(report.querySelector("img, [onerror]"), null);
+  assert.match(report.textContent, /<img src=x onerror=alert\(1\)>/);
+  assert.equal(state.cards.scout.finding, finding, "raw finding remains available unchanged");
+  assert.equal(details.querySelector(".helper-state"), null);
+  assert.ok(window.document.getElementById("helper-dialog-close"));
+});
+
+test("Helper run details render safe Markdown from authenticated findings without stale content", async (t) => {
+  const prose = (heading, item) => [`## ${heading}`, "", `- ${item}`, "", "[good](https://example.com) [bad](javascript:alert(1))", "", "```js", "const ok = true;", "```", "", "<img src=x onerror=alert(1)>"].join("\n");
+  const state = snapshot();
+  state.revision = 1; state.canStop = true; state.requestId = "markdown-stop";
+  state.cards.scout = { id: "scout", status: "done", brief: "Scout brief stays plain", finding: prose("Scout latest", "read source"), activity: [] };
+  state.cards.verifier = { id: "verifier", status: "done", brief: "Verifier brief stays plain", finding: prose("Verifier latest", "checked boundary"), activity: [] };
+  let delayNext, finishDelayed;
+  const helpers = {
+    snapshot: () => structuredClone(state),
+    stop: (id) => {
+      if (id !== state.requestId) return false;
+      state.revision = 3; state.canStop = false;
+      state.cards.scout.finding = prose("Scout newest", "latest scan");
+      state.cards.verifier.finding = prose("Verifier newest", "latest check");
+      return true;
+    },
+    setEnabled() {}, updateProfile() {},
+  };
+  const server = await startChatServer({ chat: { helpers } });
+  t.after(server.close);
+  const url = new URL(server.url), origin = url.origin;
+  const auth = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: origin };
+  let delayedPromise;
+  const api = async (path, body) => {
+    const response = await fetch(new URL(path, origin), { method: body ? "POST" : "GET",
+      headers: { ...auth, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body && JSON.stringify(body) });
+    const data = await response.json();
+    if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+    if (path === "/api/helpers" && !body && delayNext) {
+      delayNext = false;
+      delayedPromise = new Promise((resolve) => { finishDelayed = () => resolve(data); });
+      return delayedPromise;
+    }
+    return data;
+  };
+  const window = setup(t), ui = mountHelpers(window, { api });
+  await ui.refresh(true);
+  for (const [id, name] of [["scout", "Scout"], ["verifier", "Verifier"]]) {
+    cardFor(window.document, name).click();
+    const report = [...window.document.querySelectorAll("#helper-run-details .helper-text")].at(-1);
+    assert.ok(report.querySelector("h2"));
+    assert.ok(report.querySelector("ul li"));
+    assert.ok(report.querySelector("pre code"));
+    assert.equal(report.querySelector('a[href="https://example.com/"]')?.textContent, "good");
+    assert.equal(report.querySelectorAll("a").length, 1);
+    assert.equal(report.querySelector("img, [onerror]"), null);
+    assert.equal(state.cards[id].finding.includes("<img src=x"), true, "raw finding remains unchanged");
+    assert.match(window.document.querySelector("#helper-run-details .helper-text").textContent, /brief stays plain/);
+  }
+  state.revision = 2;
+  state.cards.scout.finding = prose("Scout stale", "older poll");
+  delayNext = true;
+  const oldPoll = ui.refresh(2);
+  for (let i = 0; i < 10 && !finishDelayed; i++) await tick();
+  assert.equal(typeof finishDelayed, "function", "older poll came from the authenticated helper API");
+  window.document.getElementById("helpers-stop").click();
+  for (let i = 0; i < 100 && ![...window.document.querySelectorAll("#helper-run-details .helper-text")].at(-1)?.textContent.includes("Verifier newest"); i++) await tick();
+  assert.match([...window.document.querySelectorAll("#helper-run-details .helper-text")].at(-1).textContent, /Verifier newest/, "newer authenticated snapshot is displayed before the held older poll resolves");
+  assert.equal(state.revision, 3);
+  finishDelayed();
+  await oldPoll;
+  cardFor(window.document, "Scout").click();
+  const latestReport = [...window.document.querySelectorAll("#helper-run-details .helper-text")].at(-1);
+  assert.match(latestReport.textContent, /Scout newest/);
+  assert.doesNotMatch(latestReport.textContent, /Scout stale/);
+  assert.equal(window.document.getElementById("helpers-stop").hidden, true);
 });
 
 test("helper cards render coverage independently of worker reports; stop is exposed", async (t) => {

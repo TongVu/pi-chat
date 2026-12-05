@@ -64,7 +64,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   let approvalSummary, approvalPacket, approvalBinding, approvalSubmitting, approvalOpen = false, approvalLoad = 0;
   let autoDelegate, savingAutoDelegate = false;
   let transcriptRole, renderedMessages = [];
-  let renderedContext, renderedChecks;
+  let renderedBlocker, renderedContext, renderedChecks;
   const resultViewer = mountTeamResultViewer(window);
   const roleSettings = mountTeamRoleSettings(window, {
     save(role, settings, button) {
@@ -467,7 +467,22 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     const blocker = $("team-blocker-note");
     blocker.hidden = role.status !== "paused";
     const duplicate = messages?.some(({ who, text }) => who === "Agent" && text === role.report);
-    blocker.textContent = blocker.hidden ? "" : [duplicate ? "" : role.report, "See Main chat for the next step."].filter(Boolean).join("\n");
+    const blockerKey = JSON.stringify([snapshot.taskId, role.id, role.status, role.report, role.reportMarkdown?.html, duplicate]);
+    if (blockerKey !== renderedBlocker) {
+      renderedBlocker = blockerKey;
+      blocker.replaceChildren();
+      if (!blocker.hidden) {
+        if (!duplicate && role.report) {
+          const report = document.createElement("div");
+          report.className = "team-markdown";
+          renderTeamMarkdown(report, role.reportMarkdown?.html, role.report);
+          blocker.append(report, document.createTextNode("\n"));
+        }
+        const guidance = document.createElement("p");
+        guidance.textContent = "See Main chat for the next step.";
+        blocker.append(guidance);
+      }
+    }
     if (transcriptRole !== role.id) {
       transcriptRole = role.id;
       transcript.replaceChildren();
@@ -479,12 +494,15 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       transcript.replaceChildren();
       renderedMessages = [];
     }
-    for (const { who, text } of messages.slice(renderedMessages.length)) {
+    for (const { who, text, markdown } of messages.slice(renderedMessages.length)) {
       const row = document.createElement("section");
       const label = document.createElement("strong");
-      const body = document.createElement("p");
+      const body = document.createElement(who === "Agent" ? "div" : "p");
       label.textContent = who;
-      body.textContent = text;
+      if (who === "Agent") {
+        body.className = "team-markdown";
+        renderTeamMarkdown(body, markdown?.html, text);
+      } else body.textContent = text;
       row.append(label, body);
       transcript.append(row);
     }
@@ -528,8 +546,8 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     $("team-approval-worktree").textContent = packet.worktree ?? "Unavailable";
     $("team-approval-candidate").textContent = packet.candidateId ?? "Unavailable";
     $("team-approval-round").textContent = String(packet.round ?? packet.binding?.verification?.round ?? "Unavailable");
-    $("team-approval-architect").textContent = packet.architectReasoning ?? "No Architect reasoning was included.";
-    $("team-approval-testlead").textContent = packet.testLeadRationale ?? "No Test Lead rationale was included.";
+    renderTeamMarkdown($("team-approval-architect"), packet.architectReasoningMarkdown?.html, packet.architectReasoning ?? "No Architect reasoning was included.");
+    renderTeamMarkdown($("team-approval-testlead"), packet.testLeadRationaleMarkdown?.html, packet.testLeadRationale ?? "No Test Lead rationale was included.");
     const files = Array.isArray(packet.changedFiles) ? packet.changedFiles : [];
     const diffs = $("team-approval-diffs");
     diffs.replaceChildren();

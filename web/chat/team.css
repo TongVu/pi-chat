@@ -191,7 +191,9 @@ button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb,
 #team-transcript section { padding: 10px 0; border-bottom: 1px solid var(--border); }
 #team-transcript strong { color: var(--muted); font-size: 12px; }
 #team-transcript p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0 0; font-size: 14px; }
+#team-transcript .team-markdown { margin: 4px 0 0; font-size: 14px; }
 #team-blocker-note { flex-basis: 100%; margin: 0; max-height: 22vh; overflow: auto; color: var(--team-warning, #e0ad70); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+#team-blocker-note > p { margin: 4px 0 0; }
 @media (max-width: 600px) {
   #team-result:not([hidden]) { padding: 14px 10px; }
   .team-agent-model-options { position: static; max-height: 140px; }

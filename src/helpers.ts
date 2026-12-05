@@ -130,7 +130,7 @@ export function createHelpers({ cwd, models = () => [], resolveModel, openWorker
       const expire = (error: string) => { if (finish(job, "error", error)) dispose(job); };
       const resetIdle = () => {
         clearTimeout(job.idleTimer);
-        job.idleTimer = setTimeout(expire, idleTimeoutMs, "Helper timed out waiting for file progress or a report. Try a narrower brief.");
+        job.idleTimer = setTimeout(expire, idleTimeoutMs, "Helper timed out waiting for model or file progress or a report. Try a narrower brief.");
       };
       resetIdle();
       job.deadline = setTimeout(expire, jobTimeoutMs, "Helper timed out at its total time limit. Try a narrower brief.");
@@ -200,7 +200,7 @@ export function createHelpers({ cwd, models = () => [], resolveModel, openWorker
         job.session = worker;
         if (!worker.model || worker.model.provider !== model.model?.provider || worker.model.id !== model.model?.id) throw new Error("The helper session did not use the selected model. Choose a valid model and retry.");
         if (!worker.thinkingLevel || worker.thinkingLevel !== job.profile.effort) throw new Error("The helper session did not use the selected effort. Choose a valid effort and retry.");
-        const runPromise = Promise.resolve().then(() => worker.run(job.brief, { signal: job.controller.signal }));
+        const runPromise = Promise.resolve().then(() => worker.run(job.brief, { signal: job.controller.signal, onProgress: madeProgress }));
         const runResult = await race(runPromise);
         if (isTerminal(runResult)) return runResult.terminal;
         if (job.done || request !== turn || turn.sealed) return await job.terminal;

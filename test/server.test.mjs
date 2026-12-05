@@ -64,6 +64,36 @@ test("loopback app requires token for response, serves safe static assets", asyn
   assert.equal((await fetch(`${f.base}/not-a-file`, { headers: f.headers })).status, 404);
 });
 
+test("authenticated helper and Teams snapshots project safe Markdown without changing raw prose", async (t) => {
+  const prose = "## Report\n\n- item\n\n```js\nconst x = 1;\n```\n\n[ok](https://example.com) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>";
+  const packet = { requestId: "review-A", architectReasoning: prose, testLeadRationale: prose };
+  const helperSnapshot = { revision: 3, cards: { scout: { finding: prose } } };
+  const teamSnapshot = { revision: 7, roles: [{ id: "scout", report: prose }], messages: [{ who: "Agent", text: prose }, { who: "User", text: prose }] };
+  const f = await fixture(t, { chat: {
+    helpers: { snapshot: () => structuredClone(helperSnapshot) },
+    team: { snapshot: () => structuredClone(teamSnapshot), close() {}, verificationApproval: {
+      packet: async (id) => id === packet.requestId ? structuredClone(packet) : undefined,
+      snapshot: () => ({ requestId: packet.requestId, state: "pending" }),
+    } },
+  } });
+  assert.equal((await fetch(`${f.base}/api/helpers`)).status, 401);
+  const helpers = await (await fetch(`${f.base}/api/helpers`, { headers: f.headers })).json();
+  assert.equal(helpers.cards.scout.finding, prose);
+  assert.match(helpers.cards.scout.findingMarkdown.html, /<h2>Report<\/h2>/);
+  assert.doesNotMatch(helpers.cards.scout.findingMarkdown.html, /javascript:|<img/);
+  const teams = await (await fetch(`${f.base}/api/team?role=scout`, { headers: f.headers })).json();
+  assert.equal(teams.messages[0].text, prose);
+  assert.equal(typeof teams.messages[0].markdown.text, "string");
+  assert.match(teams.messages[0].markdown.html, /<h2>Report<\/h2>/);
+  assert.equal(teams.messages[1].markdown, undefined, "non-Agent transcript remains unprojected");
+  assert.equal(teams.roles[0].report, prose);
+  assert.ok(teams.roles[0].reportMarkdown);
+  const approval = await (await fetch(`${f.base}/api/team/verification-approval?requestId=review-A`, { headers: f.headers })).json();
+  assert.equal(approval.architectReasoning, prose);
+  assert.ok(approval.architectReasoningMarkdown);
+  assert.ok(approval.testLeadRationaleMarkdown);
+});
+
 test("authenticated live response advertises helper revisions without fetching helper details", async (t) => {
   let revision = 0;
   const f = await fixture(t, { chat: { helpers: { get revision() { return revision; } } } });

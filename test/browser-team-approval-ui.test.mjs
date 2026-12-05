@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
 import { JSDOM } from "jsdom";
+import { renderMarkdown } from "../src/markdown.ts";
+import { startChatServer } from "../src/server.ts";
 import { startChatPage } from "../web/app.js";
 import { mountAgentTeam } from "../web/chat/team.js";
 
@@ -10,11 +12,16 @@ const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8
 const logo = await readFile(new URL("../web/logo.png", import.meta.url));
 const tooltips = new Script(await readFile(new URL("../web/tooltips.js", import.meta.url), "utf8"));
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-const packet = (requestId) => ({ requestId, worktree: "/tmp/candidate", candidateId: "candidate-A", round: 2,
-  architectReasoning: "Architect reviewed the integrated candidate.", testLeadRationale: "This direct assertion checks the behavior.",
+const packet = (requestId) => {
+  const architectReasoning = "## Architect review\n\n- inspect candidate\n\n[good](https://example.com) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>";
+  const testLeadRationale = "## Test Lead rationale\n\n- verify behavior\n\n<img src=x onerror=alert(1)>";
+  return { requestId, worktree: "/tmp/candidate", candidateId: "candidate-A", round: 2,
+  architectReasoning, architectReasoningMarkdown: renderMarkdown(architectReasoning),
+  testLeadRationale, testLeadRationaleMarkdown: renderMarkdown(testLeadRationale),
   changedFiles: [{ path: "test/example.test.mjs", status: "M", start: 0, end: 17 }, { path: "outside-preview.js", status: "M", start: null, end: null }], diff: "+assert.ok(true)\n", truncated: true,
   checks: [{ id: "direct-check", observe: "Run named assertion.", expected: "It passes.", selection: { file: "test/example.test.mjs", name: "checks behavior" } }],
-  plans: [{ executable: "/usr/bin/node", args: ["--test", "--test-name-pattern", "checks behavior", "test/example.test.mjs"] }] });
+  plans: [{ executable: "/usr/bin/node", args: ["--test", "--test-name-pattern", "checks behavior", "test/example.test.mjs"] }] };
+};
 
 async function mounted(t, { afterTeam, repair } = {}) {
   const dom = new JSDOM(html, { url: "http://127.0.0.1:12345/?tab=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#test-token", runScripts: "outside-only" });
@@ -67,8 +74,12 @@ test("Teams shows an unverified browser review with candidate diffs and exact ho
   assert.equal(f.$("team-approval-worktree").textContent, "/tmp/candidate");
   assert.equal(f.$("team-approval-candidate").textContent, "candidate-A");
   assert.equal(f.$("team-approval-round").textContent, "2");
-  assert.match(f.$("team-approval-architect").textContent, /Architect reviewed/);
-  assert.match(f.$("team-approval-testlead").textContent, /direct assertion/);
+  assert.ok(f.$("team-approval-architect").querySelector("h2"));
+  assert.ok(f.$("team-approval-testlead").querySelector("h2"));
+  assert.equal(f.$("team-approval-architect").querySelector('a[href="https://example.com/"]')?.textContent, "good");
+  assert.equal(f.$("team-approval-architect").querySelectorAll("a").length, 1);
+  assert.equal(f.$("team-approval-architect").querySelector("img, [onerror]"), null);
+  assert.equal(f.$("team-approval-testlead").querySelector("img"), null);
   assert.match(f.$("team-approval-diffs").textContent, /assert\.ok/);
   const [shown, unavailable] = f.$("team-approval-diffs").querySelectorAll("details");
   assert.equal(shown.open, false, "file diffs are expandable");
@@ -84,6 +95,76 @@ test("Teams shows an unverified browser review with candidate diffs and exact ho
   assert.match(f.document.body.textContent, /unverified/i);
   assert.equal(f.document.querySelectorAll("#team-approval textarea").length, 0);
   assert.equal(f.document.querySelectorAll('input[name="team-approval-decision"]:checked').length, 0);
+});
+
+test("Expanded Teams approval renders safe Markdown for the current packet only", async (t) => {
+  const id = (requestId) => requestId === "request-A" ? "candidate-A" : "candidate-B";
+  const makePacket = (requestId) => ({ ...packet(requestId), candidateId: id(requestId),
+    architectReasoning: [`## ${id(requestId)} Architect`, "", "- reviewed the current candidate", "", "[good](https://example.com) [bad](javascript:alert(1)) <img src=x onerror=alert(1)>"].join("\n"),
+    testLeadRationale: [`## ${id(requestId)} Test Lead`, "", "- scoped check", "", "[safe](https://example.com) [unsafe](javascript:alert(1)) <img src=x onerror=alert(1)>"].join("\n"),
+  });
+  let state = { requestId: "request-A", revision: 1, pause: 1 }, delayedFinish, submits = 0;
+  const binding = () => ({ taskId: "task-A", round: 2, stage: "verification", pause: state.pause, candidateId: id(state.requestId) });
+  const team = {
+    snapshot: () => ({ phase: "active", revision: state.revision, taskId: "task-A", round: 2, maxRounds: 3, roles: [], settings: {}, modelChoices: [],
+      acceptanceChecks: [], verification: { status: "awaiting", binding: binding() }, mainChatManaged: true }),
+    verificationApproval: {
+      snapshot: () => ({ requestId: state.requestId, state: "pending" }),
+      async packet(requestId) { return requestId === state.requestId ? makePacket(requestId) : undefined; },
+      decide() { submits++; return { message: "Recorded." }; },
+    },
+  };
+  const server = await startChatServer({ chat: { team }, closeTeamOnClose: false });
+  t.after(server.close);
+  const url = new URL(server.url), origin = url.origin;
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: origin };
+  const api = async (path, body) => {
+    const response = await fetch(new URL(path, origin), { method: body ? "POST" : "GET",
+      headers: { ...headers, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body && JSON.stringify(body) });
+    const data = await response.json();
+    if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+    if (!body && path.includes("verification-approval?") && path.includes("request-A")) {
+      return new Promise((resolve) => { delayedFinish = () => resolve(data); });
+    }
+    return data;
+  };
+  const dom = new JSDOM(html, { url: server.url });
+  t.after(() => dom.window.close());
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  const ui = mountAgentTeam(dom.window, { api, onViewChange() {} });
+  await ui.refresh(true);
+  dom.window.document.getElementById("team-view-toggle").click();
+  dom.window.document.getElementById("team-open-approval").click();
+  for (let i = 0; i < 20 && !delayedFinish; i++) await tick();
+  assert.equal(typeof delayedFinish, "function", "approval packet was fetched from the authenticated API");
+  state = { requestId: "request-B", revision: 2, pause: 2 };
+  await ui.refresh(true);
+  assert.equal(dom.window.document.getElementById("team-approval").hidden, true, "superseding the request closes the older packet");
+  delayedFinish();
+  for (let i = 0; i < 3; i++) await tick();
+  assert.doesNotMatch(dom.window.document.getElementById("team-approval").textContent, /candidate-A/);
+  const currentPacket = await api("/api/team/verification-approval?requestId=request-B");
+  assert.match(currentPacket.architectReasoning, /candidate-B Architect/);
+  assert.match(currentPacket.testLeadRationale, /candidate-B Test Lead/);
+  assert.match(currentPacket.architectReasoningMarkdown.html, /<h2>candidate-B Architect<\/h2>/);
+  assert.equal(currentPacket.candidateId, "candidate-B");
+  assert.match(currentPacket.diff, /assert\.ok/);
+  dom.window.document.getElementById("team-open-approval").click();
+  const architect = dom.window.document.getElementById("team-approval-architect");
+  const testLead = dom.window.document.getElementById("team-approval-testlead");
+  for (let i = 0; i < 50 && !architect.querySelector("h2"); i++) await tick();
+  assert.ok(architect.querySelector("h2"));
+  assert.ok(testLead.querySelector("h2"));
+  assert.match(architect.textContent, /candidate-B Architect/);
+  assert.match(testLead.textContent, /candidate-B Test Lead/);
+  assert.equal(architect.querySelectorAll("a").length, 1);
+  assert.equal(architect.querySelector("img, [onerror]"), null);
+  assert.equal(testLead.querySelectorAll("a").length, 1);
+  assert.equal(testLead.querySelector("img, [onerror]"), null);
+  assert.equal(dom.window.document.querySelectorAll("#team-approval textarea").length, 0);
+  assert.equal(submits, 0, "opening review never submits a decision");
+  assert.equal(currentPacket.architectReasoning.includes("javascript:"), true, "raw Architect prose remains unchanged");
+  assert.equal(currentPacket.testLeadRationale.includes("javascript:"), true, "raw Test Lead prose remains unchanged");
 });
 
 test("Teams browser decisions require explicit submission and recover receipts without resending", async (t) => {

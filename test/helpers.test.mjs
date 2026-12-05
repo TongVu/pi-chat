@@ -22,6 +22,29 @@ const resolveModel = async (key, effort) => {
 };
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
+function progressWorkerFixture({ onPrompt } = {}) {
+  const subscriptions = [];
+  let disposed = 0, aborted = 0;
+  const manager = { entries: [], getBranch() { return this.entries; } };
+  const sdk = {
+    SettingsManager: { inMemory: () => ({}) }, createExtensionRuntime: () => ({}),
+    SessionManager: { inMemory: () => manager },
+    createAgentSession: async (options) => {
+      const listeners = new Set();
+      subscriptions.push(listeners);
+      return { session: {
+        model: options.model, thinkingLevel: options.thinkingLevel,
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+        async prompt(input) { await onPrompt?.(options, listeners, manager, input); },
+        abort() { aborted++; }, dispose() { disposed++; },
+      } };
+    },
+  };
+  const openWorker = (config) => createHelperWorker({ cwd: config.cwd, agentDir: "/unused", model: config.model.model,
+    thinkingLevel: config.thinkingLevel, tools: config.tools, sdk });
+  return { openWorker, get listeners() { return new Set(subscriptions.flatMap((set) => [...set])); }, manager, get disposed() { return disposed; }, get aborted() { return aborted; } };
+}
+
 test("helpers default on, respect opt-out, and enforce the total budget across overlaps", async () => {
   const root = await mkdtemp(join(tmpdir(), "pi-chat-helpers-"));
   try {
@@ -152,6 +175,121 @@ test("Stop during non-cooperative worker startup settles and disposes a late ses
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("SDK model progress after the last file result lets a helper finish beyond the idle deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ready = deferred(), final = deferred();
+  const fixture = progressWorkerFixture({ onPrompt: async (options, listeners, manager) => {
+    await options.customTools.find(({ name }) => name === "helper_search").execute("tool", { query: "needle", path: "src" });
+    ready.resolve();
+    await final.promise;
+    manager.entries.push({ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "finalized finding" }] } });
+  } });
+  const controller = createHelpers({ cwd: "/fixture", resolveModel, createFileTools, idleTimeoutMs: 90, jobTimeoutMs: 400, openWorker: fixture.openWorker });
+  controller.arm("model-active", 31);
+  const run = controller.dispatch([{ id: "scout", brief: "inspect" }], { requestId: "model-active", branch: 31 });
+  await ready.promise;
+  assert.equal(controller.snapshot().cards.scout.activity[0].coverage, "complete");
+  const emit = (type, delta) => { for (const listener of fixture.listeners) listener({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type, delta } }); };
+  t.mock.timers.tick(80);
+  emit("text_delta", "A meaningful partial answer");
+  t.mock.timers.tick(80);
+  emit("thinking_delta", "considering evidence");
+  t.mock.timers.tick(80);
+  emit("toolcall_delta", JSON.stringify({ path: "src/live.ts" }));
+  t.mock.timers.tick(10);
+  assert.equal(controller.snapshot().cards.scout.status, "working", "each meaningful delta extends idle beyond the previous deadline");
+  assert.equal(controller.snapshot().cards.scout.finding, undefined, "streamed content is never published as a partial finding");
+  assert.equal(controller.snapshot().cards.scout.activity.length, 1, "model output is not file activity");
+  t.mock.timers.tick(30);
+  final.resolve();
+  const result = await run;
+  assert.equal(result[0].report, "finalized finding");
+  assert.equal(controller.snapshot().cards.scout.finding, "finalized finding");
+  assert.equal(fixture.listeners.size, 0);
+});
+
+test("SDK noise cannot prevent idle expiry after genuine helper progress stops", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ready = deferred(), final = deferred();
+  const fixture = progressWorkerFixture({ onPrompt: async (options, listeners) => {
+    await options.customTools.find(({ name }) => name === "helper_search").execute("tool", { query: "needle", path: "src" });
+    ready.resolve();
+    await final.promise;
+  } });
+  const controller = createHelpers({ cwd: "/fixture", resolveModel, createFileTools, idleTimeoutMs: 90, jobTimeoutMs: 180, openWorker: fixture.openWorker });
+  controller.arm("model-idle", 32);
+  const run = controller.dispatch([{ id: "verifier", brief: "inspect" }], { requestId: "model-idle", branch: 32 });
+  await ready.promise;
+  t.mock.timers.tick(60);
+  for (const listener of fixture.listeners) listener({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type: "text_delta", delta: "real progress" } });
+  t.mock.timers.tick(29);
+  for (const listener of fixture.listeners) {
+    listener({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type: "text_delta", delta: "   " } });
+    listener({ type: "turn_start" });
+    listener({ type: "tool_execution_start" });
+  }
+  t.mock.timers.tick(1);
+  assert.equal(controller.snapshot().cards.verifier.status, "working", "genuine model progress renewed idle");
+  t.mock.timers.tick(59);
+  assert.equal(controller.snapshot().cards.verifier.status, "working", "noise did not move the renewed deadline");
+  t.mock.timers.tick(1);
+  const result = await run;
+  assert.equal(result[0].status, "error");
+  assert.match(result[0].error, /timed out waiting for model or file progress/);
+  assert.equal(controller.snapshot().cards.verifier.finding, undefined);
+  assert.equal(fixture.listeners.size, 0, "idle expiry disposes and unsubscribes exactly once");
+  final.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(controller.snapshot().cards.verifier.finding, undefined, "late settlement cannot publish a finding");
+  assert.equal(fixture.disposed, 1);
+  assert.equal(fixture.aborted, 1);
+});
+
+test("SDK model progress cannot extend the hard deadline or affect a replacement helper job", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ready = { old: deferred(), replacement: deferred() }, pending = { old: deferred(), replacement: deferred() };
+  const fixture = progressWorkerFixture({ onPrompt: async (options, listeners, manager, input) => {
+    const job = input.includes("replacement") ? "replacement" : "old";
+    ready[job].resolve([...listeners]);
+    await pending[job].promise;
+    manager.entries.push({ type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: `${job} finding` }] } });
+  } });
+  const controller = createHelpers({ cwd: "/fixture", resolveModel, createFileTools, idleTimeoutMs: 90, jobTimeoutMs: 180, openWorker: fixture.openWorker });
+  controller.arm("model-hard-old", 33);
+  const oldRun = controller.dispatch([{ id: "scout", brief: "old" }], { requestId: "model-hard-old", branch: 33 });
+  const oldListeners = await ready.old.promise;
+  for (const time of [60, 60, 50]) {
+    t.mock.timers.tick(time);
+    for (const listener of oldListeners) listener({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type: "thinking_delta", delta: "ongoing reasoning" } });
+  }
+  t.mock.timers.tick(10);
+  assert.equal(controller.snapshot().cards.scout.status, "error");
+  assert.match(controller.snapshot().cards.scout.error, /total time limit/);
+  assert.equal(fixture.listeners.size, 0);
+  assert.equal(fixture.disposed, 1, "hard expiry disposes the old worker");
+  assert.equal(fixture.aborted, 1, "hard expiry aborts the old session");
+  controller.arm("model-hard-new", 34);
+  const replacementRun = controller.dispatch([{ id: "scout", brief: "replacement" }], { requestId: "model-hard-new", branch: 34 });
+  const newListeners = await ready.replacement.promise;
+  assert.equal(newListeners.length, 1);
+  assert.equal(fixture.listeners.size, 1);
+  t.mock.timers.tick(60);
+  for (const listener of oldListeners) listener({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type: "text_delta", delta: "late old progress" } });
+  pending.old.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(30);
+  assert.equal(controller.snapshot().cards.scout.status, "error", "stale old progress cannot extend the replacement idle deadline");
+  assert.match(controller.snapshot().cards.scout.error, /timed out waiting for model or file progress/);
+  assert.equal(controller.snapshot().cards.scout.finding, undefined);
+  assert.equal(fixture.listeners.size, 0);
+  pending.replacement.resolve();
+  assert.equal((await replacementRun)[0].status, "error");
+  assert.equal((await oldRun)[0].status, "error");
+  assert.equal(controller.snapshot().cards.scout.finding, undefined, "late reports from either worker cannot alter the replacement card");
+  assert.equal(fixture.disposed, 2);
+  assert.equal(fixture.aborted, 2);
+});
+
 test("idle timeout still stops a stalled helper and preserves sibling success", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const stalled = deferred(), ready = deferred();
@@ -173,7 +311,7 @@ test("idle timeout still stops a stalled helper and preserves sibling success", 
   const result = await run;
   assert.deepEqual(result.map(({ status }) => status), ["done", "error"]);
   assert.equal(controller.snapshot().cards.scout.finding, "sibling success");
-  assert.match(controller.snapshot().cards.verifier.error, /timed out waiting for file progress/);
+  assert.match(controller.snapshot().cards.verifier.error, /timed out waiting for model or file progress/);
   stalled.resolve("late report");
 });
 

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createAgentTeam, prepareTeamWorkspace } from "../../src/agent-team.ts";
 import { saveChatAttachments } from "../../src/chat-attachments.ts";
+import { createHelpers } from "../../src/helpers.ts";
 import { startChatServer } from "../../src/server.ts";
 import { executeTeamTest, prepareTeamTest } from "../../src/team-checks.ts";
 
@@ -16,13 +17,23 @@ await mkdir(repo);
 const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", repo, ...args], { stdio: "pipe" });
 git("init");
 await writeFile(join(repo, "api.js"), 'export const status = { label: "Not started", round: 0 };\n');
-git("add", "api.js");
-git("-c", "user.name=Preview", "-c", "user.email=preview@example.invalid", "commit", "-m", "chore: seed preview fixture");
+await writeFile(join(repo, "package.json"), '{"type":"module"}\n');
+git("add", "api.js", "package.json");
+git("-c", "user.name=Preview", "-c", "user.email=preview@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "chore: seed preview fixture");
 const branch = [];
 const addMessage = (role, content) => branch.push({ id: `preview-${branch.length + 1}`, type: "message", message: { role, content } });
 addMessage("assistant", "**Teams preview · simulated workers.** Open **Agents** from the Main composer. To try a task, send `Start preview task: Show the status and round` here. No model requests or changes to your repository.");
 const selection = { file: "status.test.mjs", name: "the view renders the fixture API status and round" };
 const fixtureCheck = { id: "status-view", observe: "Run the named test against the offline API and view.", expected: "The view renders Ready and the round from the fixture API.", disposition: "required", selection };
+const modelChoices = [
+  { key: "openai/gpt-6.2-astra", label: "GPT-6.2 Astra (openai)", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { key: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol (openai)", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { key: "openai/gpt-6-luna", label: "GPT-6 Luna (openai)", efforts: ["low", "medium", "high", "xhigh"] },
+];
+const helperModels = modelChoices.map((choice) => ({ ...choice, key: JSON.stringify(choice.key.split("/")) }));
+const helpers = createHelpers({ cwd: repo, models: () => helperModels,
+  openWorker: async () => { throw new Error("Sub-agents do not run in this offline preview."); },
+});
 const team = createAgentTeam({
   captureBlocker: () => (blocker) => {
     addMessage("assistant", blocker.verification?.status === "awaiting"
@@ -31,11 +42,7 @@ const team = createAgentTeam({
     return true;
   },
   captureHandoff: () => () => { addMessage("assistant", "The simulated team finished. **View team result** in the sidebar to inspect the combined changes. Type exactly **Discard team result** to retain this fixture workspace and start another task, or use sidebar Apply to apply only to the disposable fixture checkout."); return true; },
-  modelChoices: [
-    { key: "openai/gpt-6.2-astra", label: "GPT-6.2 Astra (openai)", efforts: ["low", "medium", "high", "xhigh", "max"] },
-    { key: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol (openai)", efforts: ["low", "medium", "high", "xhigh", "max"] },
-    { key: "openai/gpt-6-luna", label: "GPT-6 Luna (openai)", efforts: ["low", "medium", "high", "xhigh"] },
-  ],
+  modelChoices,
   prepare: async ({ workspace }) => workspace ?? prepareTeamWorkspace(repo, scratch),
   saveAttachments: (items) => saveChatAttachments(scratch, "preview", items),
   openWorker: async ({ cwd, writable }) => {
@@ -69,9 +76,8 @@ test(${JSON.stringify(selection.name)}, () => {
 });\n`);
         }
         const report = `${role}: simulated handoff. Received ${files} text file(s) and ${images.length} image(s) this turn.`;
-        const plannedChanges = role === "Product owner" ? ["Show the **status label** and round number together in the preview."] : undefined;
         const acceptanceChecks = role === "Test Lead" ? [fixtureCheck] : undefined;
-        listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report, plannedChanges, acceptanceChecks }) }] } });
+        listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "done", report, acceptanceChecks }) }] } });
       },
     };
   },
@@ -82,6 +88,7 @@ const server = await startChatServer({
   onClose: cleanup,
   chat: {
     team,
+    helpers,
     getBranch: () => branch,
     isIdle: () => true,
     getSessionName: () => "Teams preview",

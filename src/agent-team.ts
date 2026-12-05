@@ -14,7 +14,6 @@ const exec = promisify(execFile);
 export const teamThinkingLevel = "high";
 export const maxTeamRounds = 3;
 export const teamRoleDefaults = {
-  po: { model: "openai/gpt-6.2-sol", effort: "medium" },
   architect: { model: "openai/gpt-6.2-sol", effort: "medium" },
   backend: { model: "openai/gpt-6-luna", effort: "high" },
   frontend: { model: "openai/gpt-6-luna", effort: "high" },
@@ -33,7 +32,6 @@ export function resolveTeamModel(availableModels, getThinkingLevels, requested =
 }
 
 const roles = {
-  po: "Product owner",
   backend: "Backend implementer",
   frontend: "Frontend implementer",
   architect: "Software architect",
@@ -47,8 +45,7 @@ const noProgressLimit = 2;
 type DispatchKind = "normal" | "automatic" | "user-decision";
 const observedTools = new Set(["read", "grep", "find", "ls", "team_edit", "team_write"]);
 const stages = {
-  scope: { role: "po", needs: [], task: "Define scope, acceptance criteria, and the product constraints for both implementers." },
-  design: { role: "architect", needs: ["scope"], task: "Define the smallest viable design. Tell the implementers who should change what and how their changes must work together. Flag consequential decisions for the user." },
+  design: { role: "architect", needs: [], task: "Define the smallest viable design. Tell the implementers who should change what and how their changes must work together. Flag consequential decisions for the user." },
   checks: { role: "testLead", needs: ["design"], task: "Before edits, establish concrete observable acceptance checks and expected results for the integrated candidate. Use stable IDs. Identify evidence that Main can actually observe. Do not run checks or make product decisions; block and ask Main about consequential ambiguity." },
   backend: { role: "backend", needs: ["checks"], task: "Implement the backend share of the design, including relevant tests. Leave your edits in the shared checkout and tell the frontend what actually changed in the code." },
   frontend: { role: "frontend", needs: ["backend"], task: "Read the backend changes in the shared checkout, then implement and wire the frontend so the result works together. Make the relevant edits and tests; do not leave frontend and backend integration to the user." },
@@ -298,13 +295,6 @@ export async function createTeamWorker({ cwd, writable, agentDir, model, thinkin
 }
 
 const reportFormat = 'Finish with only a JSON object {"status":"done"|"blocked"|"retry","report":"brief, evidence-based report"}. Use done when the assigned step is complete, including if no changes are needed; blocked for a decision or missing prerequisite; retry only when another attempt could help. For blocked, tell Main chat what you tried, what happened, and the smallest decision or prerequisite you need. Stop at a blocker or after two attempts without new evidence. Never claim a test passed without running it.';
-const scopePlanFormat = ' For a successful scope report, also include "plannedChanges": an ordered array of 1–20 Markdown strings, one concrete user-visible change per item. Omit the plan if blocked or retrying.';
-function validatedPlan(value: unknown): string[] | undefined {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 20 ||
-      value.some((item) => typeof item !== "string" || !item.trim() || item.length > 4000) ||
-      value.reduce((size, item) => size + item.length, 0) > 12_000) return;
-  return value;
-}
 function teamMarkdown(markdown: string) {
   try { return { markdown, html: renderMarkdown(markdown).html }; }
   catch { return { markdown, html: null }; }
@@ -355,7 +345,7 @@ function resultOf(text) {
   try {
     const result = JSON.parse(text?.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1") ?? "");
     if (["done", "blocked", "retry"].includes(result?.status) && typeof result.report === "string" && result.report.trim()) {
-      return { status: result.status, report: result.report.trim().slice(0, 2400), plannedChanges: validatedPlan(result.plannedChanges), acceptanceChecks: validatedChecks(result.acceptanceChecks) };
+      return { status: result.status, report: result.report.trim().slice(0, 2400), acceptanceChecks: validatedChecks(result.acceptanceChecks) };
     }
   } catch { /* A malformed final response counts as an unsuccessful attempt. */ }
 }
@@ -408,7 +398,6 @@ export type TeamHandoff = {
   changesTruncated: boolean;
   patchCheck?: PatchCheck;
   reports: Record<string, string>;
-  includeProductOwner: boolean;
   acceptanceChecks: AcceptanceCheck[];
   verification: Verification;
 };
@@ -455,7 +444,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       return { settings: fallback, reason: `Using role defaults: ${error.message}` };
     }
   }
-  const state = Object.fromEntries(Object.entries(roles).map(([id, name]) => [id, { id, name, status: id === "po" ? "inactive" : "queued", messages: [], report: "", pause: 0 }]));
+  const state = Object.fromEntries(Object.entries(roles).map(([id, name]) => [id, { id, name, status: "queued", messages: [], report: "", pause: 0 }]));
   const jobs = Object.fromEntries(Object.keys(stages).map((id) => [id, "queued"]));
   const reports = {};
   const workers = new Map();
@@ -465,7 +454,6 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
   let workspace: TeamWorkspace | undefined;
   let outcome: Awaited<ReturnType<typeof inspectTeamWorkspace>> | undefined;
   let reviewedOutcome: typeof outcome;
-  let includeProductOwner = false;
   let acceptanceChecks: AcceptanceCheck[] = [];
   let verification: Verification | undefined;
   let evidenceInFlight: Verification | undefined;
@@ -474,7 +462,6 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
   let disposition: "applied" | "discarded" | undefined;
   let brief = "", feedback = "";
   let taskBrief: ReturnType<typeof teamMarkdown> | null = null;
-  let plannedChanges: ReturnType<typeof teamMarkdown>[] = [];
   let directions: TeamDirection[] = [], earlierDirectionsOmitted = false;
   let publishHandoff: ReturnType<NonNullable<typeof captureHandoff>> | undefined;
   let publishBlocker: TeamEscalation | undefined;
@@ -610,7 +597,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         try {
           if (!publish({ taskId, round, brief, feedback, directions, earlierDirectionsOmitted, workspace: { ...workspace },
             changedFiles: outcome.files, changesTruncated: outcome.truncated, ...(outcome.patchCheck && { patchCheck: outcome.patchCheck }),
-            reports: { ...reports }, includeProductOwner, acceptanceChecks: structuredClone(acceptanceChecks), verification: structuredClone(verification) })) {
+            reports: { ...reports }, acceptanceChecks: structuredClone(acceptanceChecks), verification: structuredClone(verification) })) {
             issue = "Main chat changed before the handoff. The result is still available in Teams.";
           }
         } catch {
@@ -625,7 +612,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       change();
       return;
     }
-    const next = Object.entries(stages).find(([id, stage]) => jobs[id] === "queued" && stage.needs.every((need) => jobs[need] === "done" || jobs[need] === "skipped"));
+    const next = Object.entries(stages).find(([id, stage]) => jobs[id] === "queued" && stage.needs.every((need) => jobs[need] === "done"));
     if (next) void run(next[0], undefined, repair.started.has(next[0]) ? "automatic" : "normal");
   }
   async function promptWorker({ id, worker, role, writable, root, currentTask, text, images, kind, assignment }) {
@@ -760,7 +747,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (cancelAttempt === cleanup) cancelAttempt = undefined;
     };
     cancelAttempt = cleanup;
-    let result: { status: string; report: string; plannedChanges?: string[]; acceptanceChecks?: AcceptanceCheck[] } | undefined;
+    let result: { status: string; report: string; acceptanceChecks?: AcceptanceCheck[] } | undefined;
     try {
       if (!currentTask()) return;
       if (kind === "automatic" && stopReason()) return { result: { status: "blocked", report: assignment.text } };
@@ -809,12 +796,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     role.report = "";
     change();
     const handoffs = Object.entries(reports).map(([from, report]) => `${from}: ${report}`);
-    if (id !== "scope" && plannedChanges.length) {
-      handoffs.push(`Product Owner’s planned changes, in order:\n${plannedChanges.map(({ markdown }, index) => `${index + 1}. ${markdown}`).join("\n")}`);
-    }
     if (acceptanceChecks.length) handoffs.push(`Test Lead acceptance checks (fixed for this round):\n${JSON.stringify(acceptanceChecks)}`);
     if (id === "checks") handoffs.push(`Host-registered checks for Pi Chat only (use exact records only when applicable; never drop requirements just to fit this registry):\n${JSON.stringify(registeredAcceptanceChecks)}`);
-    const completionFormat = reportFormat + (id === "scope" ? scopePlanFormat : id === "checks" ? checksFormat : "");
+    const completionFormat = reportFormat + (id === "checks" ? checksFormat : "");
     const writable = ["backend", "frontend"].includes(stage.role);
     let result;
     let inspecting = true;
@@ -880,11 +864,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
                 result = { status: "blocked", report: `Planning blocked before implementers start. Required criteria have no supported runner: ${validation.unsupported.map(({ id, reason }) => `${id}: ${reason}`).join("; ")}. Main must find directly equivalent supported evidence for each criterion or ask the user for an explicit requirement/coverage trade-off; a narrower check cannot substitute.` };
               } else break;
             } else result = { status: "retry", report: "A successful Test Lead plan needs 1–12 concrete, uniquely identified checks with an explicit executable or optional/manual disposition." };
-          } else if (id !== "scope") break;
-          else if (result.plannedChanges) {
-            plannedChanges = result.plannedChanges.map(teamMarkdown);
-            break;
-          } else result = { status: "retry", report: "A successful scope report must include 1–20 nonempty plannedChanges Markdown items (up to 4000 characters each and 12,000 total)." };
+          } else break;
         }
         if (stopReason()) {
           if (attemptResult.stale) result = { status: "blocked", report: "Could not recover the exact-match edit. Inspect the current workspace and intended change." };
@@ -972,8 +952,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (role !== undefined && !Object.hasOwn(state, role)) throw new Error("Unknown team role.");
       return { phase, revision, taskId, taskGeneration, repair: repairSummary(),
         ...(phase === "active" && cancellationUnacknowledged && { cancellationUnacknowledged: true as const }),
-        canStart: phase === "idle" || (phase === "stopped" && !!disposition), round, maxRounds: maxTeamRounds, brief, taskBrief, plannedChanges, feedback, disposition, mainChatManaged: !!captureBlocker, workspace, result: outcome, includeProductOwner, acceptanceChecks: structuredClone(acceptanceChecks.map((check) => check.disposition === "optional-manual"
-        ? { ...check, status: "not run", details: "not run — optional/manual" } : check)), verification: verification && structuredClone(verification), ...(phase === "done" && outcome && applyToken ? { applyToken } : {}), issue, modelChoices, settings: structuredClone(settings), roles: Object.values(state).map(({ messages, ...data }) => ({ ...data, active: data.id !== "po" || includeProductOwner, ...settings[data.id], settingsFallback: settingsFallbacks[data.id] })), messages: role === undefined ? undefined : state[role].messages };
+        canStart: phase === "idle" || (phase === "stopped" && !!disposition), round, maxRounds: maxTeamRounds, brief, taskBrief, feedback, disposition, mainChatManaged: !!captureBlocker, workspace, result: outcome, acceptanceChecks: structuredClone(acceptanceChecks.map((check) => check.disposition === "optional-manual"
+        ? { ...check, status: "not run", details: "not run — optional/manual" } : check)), verification: verification && structuredClone(verification), ...(phase === "done" && outcome && applyToken ? { applyToken } : {}), issue, modelChoices, settings: structuredClone(settings), roles: Object.values(state).map(({ messages, ...data }) => ({ ...data, ...settings[data.id], settingsFallback: settingsFallbacks[data.id] })), messages: role === undefined ? undefined : state[role].messages };
     },
     updateSettings(role, requested) {
       if (!Object.hasOwn(settings, role)) throw new Error("Unknown team role.");
@@ -987,9 +967,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       change();
       return this.snapshot();
     },
-    start(task, attachments, followUp = false, options?: { includeProductOwner?: boolean }) {
-      if (options?.includeProductOwner !== undefined && (followUp || typeof options.includeProductOwner !== "boolean")) throw new Error("Choose Product Owner only when starting a fresh brief.");
-      const selectedPO = followUp ? includeProductOwner : options?.includeProductOwner === true;
+    start(task, attachments, followUp = false) {
       const previous = phase;
       const newTask = !followUp && previous === "stopped" && !!disposition;
       if (followUp && round >= maxTeamRounds) throw new Error(`The team has reached its ${maxTeamRounds}-round limit. Apply or discard the result in Main chat.`);
@@ -1005,9 +983,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         if (!newTask) taskId = randomBytes(24).toString("hex");
       }
       const generation = taskGeneration;
-      const activeSettings = Object.entries(settings).filter(([role]) => role !== "po" || selectedPO);
-      const revalidated = !followUp ? activeSettings.map(([role, value]) => [role, validatedSettings(role, value)] as const) : [];
-      const roundSettings = structuredClone(Object.fromEntries(activeSettings));
+      const revalidated = !followUp ? Object.entries(settings).map(([role, value]) => [role, validatedSettings(role, value)] as const) : [];
+      const roundSettings = structuredClone(settings);
       for (const [role, resolved] of revalidated) roundSettings[role] = resolved.settings;
       startingFrom = previous;
       startingNewTask = newTask;
@@ -1032,7 +1009,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
             workers.clear();
             attachmentBlocks = [];
             taskId = randomBytes(24).toString("hex");
-            round = 0; brief = ""; feedback = ""; taskBrief = null; plannedChanges = []; directions = []; earlierDirectionsOmitted = false;
+            round = 0; brief = ""; feedback = ""; taskBrief = null; directions = []; earlierDirectionsOmitted = false;
             outcome = undefined; disposition = undefined; applyToken = undefined; applyTokenBinding = undefined;
             for (const key of Object.keys(jobs)) { jobs[key] = "queued"; delete reports[key]; }
             for (const role of Object.values(state)) { role.status = "queued"; role.report = ""; role.pause = 0; role.messages.length = 0; }
@@ -1048,10 +1025,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
             brief = request;
             taskBrief = task.trim() ? teamMarkdown(task) : null;
           }
-          plannedChanges = [];
           directions = [];
           earlierDirectionsOmitted = false;
-          includeProductOwner = selectedPO;
           acceptanceChecks = [];
           verification = evidenceInFlight = undefined;
           reissuedVerification = false;
@@ -1059,7 +1034,6 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
           applyToken = applyTokenBinding = undefined;
           for (const key of Object.keys(jobs)) { jobs[key] = "queued"; delete reports[key]; }
           for (const role of Object.values(state)) { role.status = "queued"; role.report = ""; }
-          if (!includeProductOwner) { jobs.scope = "skipped"; state.po.status = "inactive"; }
           attachmentBlocks = upload?.blocks ?? inlineAttachmentBlocks(items);
           round++;
           repair = newRepairRound();
@@ -1126,7 +1100,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       }
       const implementer = id === "backend" || id === "frontend";
       const scopeChoice = decision === "scope-choice" && !returnTo && !testNameRepair &&
-        (implementer || (!stopReason() && ["scope", "design", "checks", "review"].includes(id)));
+        (implementer || (!stopReason() && ["design", "checks", "review"].includes(id)));
       const restoredTrust = decision === "trust-restored" && !returnTo && !testNameRepair && id === "verify" &&
         verification?.status === "not-run" && trustPrerequisite && executionAvailable();
       const kind: DispatchKind = coverageDecision || scopeChoice || restoredTrust ? "user-decision" : "automatic";

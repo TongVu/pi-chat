@@ -534,6 +534,67 @@ test("/chat is the sole registered browser command and opens a live session", as
   await assert.rejects(() => fetch(url.origin));
 });
 
+test("Teams no longer exposes Product Owner or its opt-in", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-chat-retired-role-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const branch = [], prompts = [];
+  const legacy = { brief: "Keep **literal** `<img>` text.", attachments: ["reference.txt"], started: false, includeProductOwner: true };
+  const historic = { id: "old-delegation", type: "message", message: { role: "toolResult", toolName: "pi_chat_delegate", details: { delegation: legacy } } };
+  branch.push(historic);
+  const saved = structuredClone(historic);
+  const f = fixture(t, { createTeam: () => createAgentTeam({
+    prepare: async () => ({ cwd: dir, head: "fixture" }), inspectWorkspace: async () => ({ files: "", diff: "", truncated: false }),
+    resolveRoleSettings: (role) => ({ model: { id: role } }),
+    async openWorker({ model }) {
+      let listener;
+      return { subscribe(fn) { listener = fn; return () => {}; }, dispose() {}, async prompt(text) {
+        prompts.push({ role: model.id, text });
+        const report = model.id === "architect" ? { status: "done", report: "Design ready", plannedChanges: ["Do not forward this legacy plan"] }
+          : { status: "blocked", report: "Need Main’s decision" };
+        listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(report) }] } });
+      } };
+    },
+  }) });
+  f.ctx.sessionManager.getBranch = () => branch;
+  const retired = /product owner|includeProductOwner|plannedChanges/i;
+  for (const name of ["pi_chat_delegate", "pi_chat_team"]) assert.doesNotMatch(JSON.stringify(f.tools.get(name)), retired);
+  assert.equal(f.tools.get("pi_chat_delegate").parameters.additionalProperties, false);
+  await f.run();
+  const url = openedUrl(f.notices);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  const request = (path, body) => fetch(url.origin + path, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
+  const snapshot = async () => (await request("/api/team")).json();
+  const idle = await snapshot();
+  assert.deepEqual(idle.roles.map(({ id }) => id), ["backend", "frontend", "architect", "testLead"]);
+  assert.deepEqual(Object.keys(idle.settings).sort(), ["architect", "backend", "frontend", "testLead"]);
+  assert.doesNotMatch(JSON.stringify(idle), retired);
+  const invalid = await request("/api/team", { action: "settings", role: "po", settings: { effort: "medium" } });
+  assert.equal(invalid.status, 400);
+  assert.match((await invalid.json()).error, /Unknown team role/);
+  const retiredTranscript = await request("/api/team?role=po");
+  assert.equal(retiredTranscript.status, 400);
+  assert.match((await retiredTranscript.json()).error, /Unknown team role/);
+  const card = (await (await request("/api/response")).json()).messages.find(({ id }) => id === historic.id);
+  assert.deepEqual(card, { id: historic.id, role: "team-delegation", started: false,
+    text: `${legacy.brief}\n\nTest Lead verification required.\n\nAttachments:\nreference.txt\n\nReply ‘Start team’ to send this brief and these attachments.` });
+  assert.deepEqual(historic, saved, "rendering does not rewrite historical tool results");
+
+  assert.equal((await request("/api/team", { action: "auto-delegate", enabled: true })).status, 200);
+  const sections = {};
+  f.handlers.get("before_agent_start")({ messageType: "user", systemPromptOptions: { sections } }, f.ctx);
+  assert.match(sections.pi_chat_auto_delegation, /Auto-delegate to Teams is ON/);
+  assert.doesNotMatch(sections.pi_chat_auto_delegation, retired);
+  branch.push(mainUser("Include Product Owner for shaping.\nImplement a new status view."));
+  const brief = "Implement a new status view.";
+  // The direct fixture call bypasses schema validation; the retired flag still has no effect.
+  const result = await delegate(f, { action: "start", brief, includeProductOwner: true });
+  assert.deepEqual(result.details.delegation, { started: true, brief, attachments: [] });
+  await waitFor(() => prompts.length === 2, "Architect design and Test Lead planning did not dispatch");
+  assert.deepEqual(prompts.map(({ role }) => role), ["architect", "testLead"]);
+  for (const { text } of prompts) assert.doesNotMatch(text, /product owner|includeProductOwner|plannedChanges|Do not forward this legacy plan/i);
+  assert.doesNotMatch(JSON.stringify(await snapshot()), retired);
+});
+
 test("Main chat can prepare and confirm a note brief without forwarding unrelated messages or later note edits", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-chat-delegation-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -555,7 +616,7 @@ test("Main chat can prepare and confirm a note brief without forwarding unrelate
     return response.json();
   };
   const original = { name: "reference.txt", mimeType: "text/plain", data: Buffer.from("Apply a muted blue border.").toString("base64") };
-  await api("/api/note", { markdown: "Include Product Owner for shaping.\n## Requirement\nChange the borders." });
+  await api("/api/note", { markdown: "## Requirement\nChange the borders." });
   await api("/api/note/attachments", { attachments: [original] });
   user("private", "Unrelated private conversation");
   await assert.rejects(delegate({ action: "read_note" }), /must specify the Markdown note/);
@@ -564,23 +625,21 @@ test("Main chat can prepare and confirm a note brief without forwarding unrelate
   const note = await delegate({ action: "read_note" });
   assert.match(note.content[0].text, /Change the borders/);
   const brief = "Update the **panel border**. Keep `<img>` as literal text.";
-  await assert.rejects(delegate({ action: "prepare", brief, includeNoteAttachments: true, includeProductOwner: true }), /current direct request/);
   const draft = await delegate({ action: "prepare", brief, includeNoteAttachments: true });
-  assert.deepEqual(draft.details.delegation, { started: false, brief, attachments: ["reference.txt"], includeProductOwner: false });
+  assert.deepEqual(draft.details.delegation, { started: false, brief, attachments: ["reference.txt"] });
   assert.deepEqual(starts, []);
   branch.push({ id: "draft", type: "message", message: { role: "toolResult", toolName: "pi_chat_delegate", ...draft } });
   const card = (await api("/api/response")).messages.at(-1);
   assert.equal(card.role, "team-delegation");
   assert.equal(card.html, undefined, "the brief is shown as literal text");
-  assert.equal(card.text, `${brief}\n\nDefault team; Product Owner shaping off; Test Lead verification required.\n\nAttachments:\nreference.txt\n\nReply ‘Start team’ to send this brief and these attachments.`);
+  assert.equal(card.text, `${brief}\n\nTest Lead verification required.\n\nAttachments:\nreference.txt\n\nReply ‘Start team’ to send this brief and these attachments.`);
   await assert.rejects(delegate({ action: "confirm" }), /reply ‘Start team’/);
   await api("/api/note", { markdown: "Do not send this later change." });
   await api("/api/note/attachments", { attachments: [] });
   user("confirm", "Start team");
   await assert.rejects(delegate({ action: "prepare", brief: "Different work" }), /existing brief/);
-  await assert.rejects(delegate({ action: "confirm", includeProductOwner: true }), /not when confirming/);
-  await delegate({ action: "confirm" });
-  assert.deepEqual(starts, [[brief, [original], false, { includeProductOwner: false }]]);
+  assert.deepEqual((await delegate({ action: "confirm" })).details.delegation, { started: true, brief, attachments: ["reference.txt"] });
+  assert.deepEqual(starts, [[brief, [original], false]]);
   await assert.rejects(delegate({ action: "confirm" }), /unresolved team task/);
 });
 
@@ -673,15 +732,15 @@ test("manual and auto delegation both reserve a fresh task slot after dispositio
   const api = async (body) => fetch(`${url.origin}/api/team`, { headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
     ...(body && { method: "POST", body: JSON.stringify(body) }) });
 
-  user("prepare-B", "Include Product Owner for shaping.\nPlease delegate this implementation request to Teams");
+  user("prepare-B", "Please delegate this implementation request to Teams");
   const brief = "Task B prepared with a freshly reviewed brief.";
-  const prepared = await delegate({ action: "prepare", brief, includeProductOwner: true });
-  assert.equal(prepared.details.delegation.includeProductOwner, true);
+  const prepared = await delegate({ action: "prepare", brief });
+  assert.equal(prepared.details.delegation.started, false);
   branch.push({ id: "draft-B", type: "message", message: { role: "toolResult", toolName: "pi_chat_delegate", ...prepared } });
   user("confirm-B", "Start team");
   const confirmed = await delegate({ action: "confirm" });
-  assert.equal(confirmed.details.delegation.includeProductOwner, true);
-  assert.deepEqual(starts[0], [brief, undefined, false, { includeProductOwner: true }]);
+  assert.deepEqual(confirmed.details.delegation, { brief, attachments: [], started: true });
+  assert.deepEqual(starts[0], [brief, undefined, false]);
 
   // Simulate explicit disposition of B; the chat-level preference survives the task boundary.
   snapshot = { ...snapshot, phase: "stopped", taskId: "task-B", taskGeneration: snapshot.taskGeneration + 1,
@@ -692,8 +751,8 @@ test("manual and auto delegation both reserve a fresh task slot after dispositio
   assert.match(sections.pi_chat_auto_delegation, /Auto-delegate to Teams is ON/);
   user("auto-C", "Implement another clear request");
   const automaticallyStarted = await delegate({ action: "start", brief: "Task C is a separate request." });
-  assert.deepEqual(automaticallyStarted.details.delegation, { started: true, brief: "Task C is a separate request.", attachments: [], includeProductOwner: false });
-  assert.deepEqual(starts[1], ["Task C is a separate request.", undefined, false, { includeProductOwner: false }], "auto start sends no attachments");
+  assert.deepEqual(automaticallyStarted.details.delegation, { started: true, brief: "Task C is a separate request.", attachments: [] });
+  assert.deepEqual(starts[1], ["Task C is a separate request.", undefined, false], "auto start sends no attachments");
 });
 
 test("Auto-delegate grants a scoped start only to a new user run and can be revoked", async (t) => {
@@ -758,22 +817,25 @@ test("Auto-delegate grants a scoped start only to a new user run and can be revo
   user("normal", requirement);
   await assert.rejects(auto({ includeNoteAttachments: true }), /brief for review/);
   assert.deepEqual(starts, []);
-  await assert.rejects(auto({ includeProductOwner: true }), /current direct request/);
   const result = await auto();
-  assert.deepEqual(result.details.delegation, { started: true, brief, attachments: [], includeProductOwner: false });
-  assert.deepEqual(starts, [[brief, undefined, false, { includeProductOwner: false }]]);
+  assert.deepEqual(result.details.delegation, { started: true, brief, attachments: [] });
+  await assert.rejects(auto(), /already prepared or started/);
+  assert.deepEqual(starts, [[brief, undefined, false]]);
   end();
   begin();
-  user("explicit-po", `Include Product Owner for shaping.\n${requirement}`);
-  assert.equal((await auto({ includeProductOwner: true })).details.delegation.includeProductOwner, true);
-  await assert.rejects(auto(), /already prepared or started/);
+  user("branch-will-change", requirement);
 
   f.handlers.get("session_before_tree")({}, f.ctx);
   await assert.rejects(auto(), /this Main chat branch/);
   assert.equal(begin(), undefined);
   await f.run();
   assert.equal((await (await request()).json()).autoDelegate, false, "the setting resets after moving branches");
+  assert.equal((await set(true)).status, 200);
+  assert.match(begin(), /Auto-delegate to Teams is ON/);
+  user("session-will-change", requirement);
   session = "second";
+  await assert.rejects(auto(), /this Main chat branch/);
+  assert.deepEqual(starts, [[brief, undefined, false]], "branch or session changes cannot start another task");
   await f.run();
   assert.equal((await (await request()).json()).autoDelegate, false);
 });
@@ -903,7 +965,7 @@ test("completed Teams rounds hand off once to originating Main after evidence", 
     earlierDirectionsOmitted: false, workspace: { cwd: "/tmp/team-result", head: "base" }, changedFiles: " M ui.js", changesTruncated: false,
     reports: { design: "Stage handoff", checks: "Stage handoff", backend: "Stage handoff", frontend: "Stage handoff", review: "Review notes: preview not run",
       verify: "Main recorded observed passes for every required acceptance check on this candidate. Optional/manual rows remain visibly unrun." },
-    includeProductOwner: false, acceptanceChecks, verification: { binding: awaiting.verification.binding, status: "verified", results: observedPass },
+    acceptanceChecks, verification: { binding: awaiting.verification.binding, status: "verified", results: observedPass },
   });
   assert.match(assignments[0], /Attachment payload/);
   assert.doesNotMatch(delivered[0].message.content, /Attachment payload|Private Main chat text|Raw patch content/);
@@ -1875,7 +1937,7 @@ test("Teams routes genuine defects to their owner and requires fresh bound verif
       await assert.rejects(() => drift.team.submitEvidence(defect.verification.binding, observedPass, () => true), /stale/);
     } else assert.equal(updated.reviewCandidateId, undefined);
     await ui.refresh(true);
-    assert.equal($("team-attention").textContent, "Blocked · see Main chat");
+    assert.equal(dom.window.document.querySelector(`.team-card[data-role="${updated.role}"]`).dataset.state, "paused");
     if (origin === "verify") assert.equal($("team-task-checks-status").textContent, "Candidate changed · re-review required");
     assert.doesNotMatch($("team-task-checks-list").textContent, /The original panel displayed the wrong status/);
     assert.equal($("team-open-approval").hidden, true);

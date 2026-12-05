@@ -6,12 +6,6 @@
 #team-auto-delegate[aria-checked="true"] circle { transform: translateY(-8px); }
 #team-attention-dot:not([hidden]) { position: absolute; inset: 2px 2px auto auto; width: 7px; height: 7px; border-radius: 50%; background: var(--team-warning, #e0ad70); }
 #team-panel { grid-area: 1 / 3; border-inline-start: 1px solid var(--border); overflow: auto; min-height: 0; padding: 12px 10px; }
-#agents-disclosure { border: 1px solid var(--border); border-radius: 12px; }
-#agents-disclosure > summary { padding: 10px; cursor: pointer; }
-#agents-title { font-weight: 700; }
-#agents-disclosure > summary > [role="status"] { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-#agents-disclosure > summary > :empty { display: none; }
-.agents-content { border-top: 1px solid var(--border); padding: 10px; }
 #team-attention { margin: 0 0 10px; padding: 8px; border: 1px solid var(--team-warning, #e0ad70); border-radius: 8px; color: var(--team-warning, #e0ad70); font-size: 12px; }
 #team-attention:empty { display: none; }
 .team-panel-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
@@ -38,7 +32,7 @@
 .team-markdown-plain { white-space: pre-wrap; }
 .team-markdown > :first-child { margin-top: 0; }
 .team-markdown > :last-child { margin-bottom: 0; }
-.team-markdown :is(ul, ol), #team-planned-changes-list, .team-checks ol { padding-inline-start: 1.5em; }
+.team-markdown :is(ul, ol), .team-checks ol { padding-inline-start: 1.5em; }
 .team-checks { margin-block: 12px; font-size: 13px; overflow-wrap: anywhere; }
 .team-checks h2 { font-size: 15px; }
 .team-checks p { color: var(--muted); }
@@ -110,7 +104,7 @@
 button.team-icon:not([hidden]) { display: grid; place-items: center; flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; }
 button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb, var(--panel), var(--border) 45%); }
 #team-roles:not([hidden]) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-#team-roles .team-agent-wrap:not(.team-lead-wrap) { min-height: 144px; }
+#team-roles .team-agent-wrap:not(.team-lead-wrap) { min-height: 126px; }
 #team-roles .team-card:not([hidden]) { display: grid; justify-items: center; align-content: start; gap: 4px; min-width: 0; padding: 12px 8px; text-align: center; background: var(--panel); font-size: 12px; line-height: 1.25; overflow-wrap: anywhere; }
 #team-roles .team-lead-wrap { grid-column: 1 / -1; }
 #team-roles .team-lead-wrap .team-card { display: flex; justify-content: flex-start; align-items: center; gap: 8px; text-align: start; }
@@ -147,7 +141,7 @@ button.team-icon.secondary:not(:disabled):hover { background: color-mix(in srgb,
 .team-result-heading h1 { margin: 4px 0; font-size: clamp(26px, 4vw, 38px); }
 .team-result-heading .team-eyebrow, .team-result-note { color: var(--muted); font-size: 13px; }
 .team-result-heading .team-eyebrow { letter-spacing: .14em; font-weight: 700; margin: 0; }
-.team-result-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
+.team-result-actions:not([hidden]) { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
 .team-result-actions button:not([hidden]) { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 40px; padding: 6px 8px; background: var(--panel); font-size: 12px; }
 .team-result-action-icon { flex: none; font-size: 16px; }
 .team-result-actions #team-apply-result { border-color: var(--accent); }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { JSDOM } from "jsdom";
+import { createHelpers } from "../src/helpers.ts";
 import { mountHelpers } from "../web/chat/helpers.js";
 
 const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
@@ -19,6 +20,41 @@ const snapshot = () => ({ revision: 1, enabled: false, canStop: false,
   models: [{ key: JSON.stringify(["openai", "gpt-6-luna"]), label: "Luna (openai)", efforts: ["medium", "high"] }, { key: JSON.stringify(["openai", "gpt-6-mini"]), label: "Mini (openai)", efforts: ["low", "high"] }],
   profiles: { scout: { model: JSON.stringify(["openai", "gpt-6-luna"]), effort: "high" }, verifier: { model: JSON.stringify(["openai", "gpt-6-luna"]), effort: "high" } },
   cards: { scout: { id: "scout", status: "ready", activity: [] }, verifier: { id: "verifier", status: "ready", activity: [] } } });
+
+test("Sub-agents permission reflects the enabled controller default and opt-out", async (t) => {
+  let launches = 0;
+  const controller = createHelpers({ cwd: process.cwd(), openWorker: async () => { launches++; } });
+  const posts = [];
+  const api = async (path, body) => {
+    assert.equal(path, "/api/helpers");
+    if (body) {
+      posts.push(body);
+      assert.equal(body.action, "toggle");
+      controller.setEnabled(body.enabled);
+    }
+    return controller.snapshot();
+  };
+  const open = async () => {
+    const window = setup(t);
+    const ui = mountHelpers(window, { api });
+    await ui.refresh(true);
+    return window.document.getElementById("helpers-enabled");
+  };
+  assert.equal(controller.snapshot().enabled, true);
+  const checkbox = await open();
+  assert.equal(checkbox.checked, true);
+  assert.deepEqual(posts, [], "reading the default does not submit permission");
+  checkbox.click();
+  await tick();
+  assert.deepEqual(posts, [{ action: "toggle", enabled: false }]);
+  assert.equal(controller.snapshot().enabled, false);
+  assert.equal(checkbox.checked, false);
+  assert.equal((await open()).checked, false, "a new monitor reads the same chat's opt-out");
+  assert.equal(controller.arm("after-opt-out", 1), undefined);
+  await assert.rejects(controller.dispatch([{ id: "scout", brief: "Inspect a fixture" }], { requestId: "after-opt-out", branch: 1 }), /not authorized/);
+  assert.equal(launches, 0);
+  assert.deepEqual(Object.values(controller.snapshot().cards).map(({ status }) => status), ["ready", "ready"]);
+});
 
 test("helper roster opens separate settings and preserves keyboard search during live activity", async (t) => {
   const window = setup(t), { document } = window;
@@ -38,18 +74,13 @@ test("helper roster opens separate settings and preserves keyboard search during
   await ui.refresh(true);
   const scout = cardFor(document, "Scout"), verifier = cardFor(document, "Verifier");
   const dialog = document.getElementById("helper-dialog");
-  const agents = document.getElementById("agents-disclosure");
-  const summary = agents.querySelector("summary");
+  const permission = document.getElementById("helpers-enabled");
   assert.ok(scout && verifier);
   assert.deepEqual([...document.querySelectorAll(".helper-state")].map(x => x.textContent), ["Ready", "Ready"]);
-  assert.equal(document.getElementById("helpers-status").textContent, "Off for this chat");
-  summary.click();
-  assert.equal(agents.open, false);
-  assert.match(summary.textContent, /Sub-agents: off/);
-  summary.click();
-  assert.equal(agents.open, true);
+  assert.equal(permission.checked, false);
+  assert.equal(document.getElementById("helpers-status").textContent, "");
   scout.click();
-  assert.deepEqual(calls, [], "folding or opening settings never grants permission or starts work");
+  assert.deepEqual(calls, [], "opening settings never grants permission or starts work");
   assert.equal(dialog.open, true);
   assert.equal(dialog.closest("#chat-tools"), null, "details must not expand the sidebar");
   assert.equal(document.activeElement.id, "helper-dialog-close");
@@ -91,10 +122,11 @@ test("helper roster opens separate settings and preserves keyboard search during
   assert.equal(dialog.querySelector("[role=combobox]").value, "Luna (openai)");
   dialog.close();
   assert.equal(document.activeElement, verifier);
-  document.getElementById("helpers-enabled").click();
+  permission.click();
   await tick();
   assert.deepEqual(calls.at(-1), { action: "toggle", enabled: true });
-  assert.equal(document.getElementById("helpers-status").textContent, "Allowed for this chat");
+  assert.equal(permission.checked, true);
+  assert.equal(document.getElementById("helpers-status").textContent, "");
 });
 
 test("helper revision hints skip unchanged snapshots and fetch changed state", async (t) => {

@@ -53,6 +53,7 @@ async function mounted(t, { afterTeam, repair } = {}) {
 async function openReview(f) {
   f.$("team-view-toggle").click();
   await tick(); await tick();
+  assert.equal(f.$("team-result-actions").hidden, false, "a pending verification decision reveals the action row");
   assert.equal(f.$("team-open-approval").hidden, false);
   f.$("team-open-approval").click();
   await tick(); await tick();
@@ -106,6 +107,40 @@ test("Teams browser decisions require explicit submission and recover receipts w
   assert.equal(f.$("team-apply-result").hidden, true, "execution approval does not expose Apply");
   f.$("team-approval-back").click();
   assert.equal(f.$("team-approval").hidden, true);
+});
+
+test("Apply rejected for candidate drift refreshes the panel without promising an available review", async (t) => {
+  let changed = false;
+  const f = await mounted(t, { afterTeam: revision => ({
+    phase: changed ? "active" : "done", taskId: "task", round: 2, revision, roles: [],
+    verification: { status: changed ? "changed" : "verified" },
+    ...(!changed && { result: { files: "", diff: "", changedFiles: [] }, applyToken: "verified-token" }),
+  }) });
+  const originalFetch = f.window.fetch;
+  const attempts = [];
+  f.window.fetch = async (path, options = {}) => {
+    if (path === "/api/team" && options.method === "POST") {
+      assert.equal(options.headers.Authorization, "Bearer test-token");
+      attempts.push(JSON.parse(options.body));
+      changed = true;
+      return { ok: false, status: 400, json: async () => ({ error: "The workspace changed after review." }) };
+    }
+    return originalFetch(path, options);
+  };
+  f.$("team-view-toggle").click();
+  f.$("team-apply-result").click();
+  assert.equal(f.$("team-apply-dialog").open, true);
+  assert.deepEqual(attempts, [], "opening the confirmation does not apply");
+  f.$("team-apply-confirm").click();
+  await tick(); await tick();
+  assert.deepEqual(attempts, [{ action: "apply", taskId: "task", round: 2, applyToken: "verified-token" }]);
+  assert.match(f.$("team-apply-status").textContent, /workspace changed after review.*review the current team state/);
+  assert.doesNotMatch(f.$("team-apply-status").textContent, /still available/);
+  assert.equal(f.$("team-task-checks-status").textContent, "Candidate changed · re-review required");
+  assert.equal(f.$("team-result-actions").hidden, true);
+  f.$("team-apply-confirm").click();
+  assert.match(f.$("team-apply-status").textContent, /stale/);
+  assert.equal(attempts.length, 1, "the invalidated confirmation cannot send a second request");
 });
 
 test("Declining is an explicit mutually exclusive UI decision", async (t) => {
@@ -230,6 +265,7 @@ test("A delayed decision receipt never decides the replacement request", async (
   await f.startRepair();
   assert.equal(f.team.viewingTeam(), false, "the old approval view closes when the host clears verification for a repair");
   assert.equal(f.$("team-open-approval").hidden, true);
+  assert.equal(f.$("team-result-actions").hidden, true, "repair clears the unavailable action row");
   assert.equal(f.$("team-approval-candidate").textContent, "");
   assert.equal(f.$("team-approval-receipt").hidden, true);
   assert.equal(f.$("team-apply-result").hidden, true);

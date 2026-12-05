@@ -13,7 +13,6 @@ const implementer = {
 };
 const clipboard = { 10: "...TVVVVVVVVVVT.c.", 11: "....TTTTTTTTTT.CCC", 12: "..TTTTTTTTTTTTTCAC", 13: "....TTTATTATTT.CAC", 14: ".....tt....tt..CCC" };
 const pets = {
-  po: ["#e0a030", "#b77816", clipboard],
   backend: ["#4fae74", "#2e6f49", implementer],
   scout: ["#55bd78", "#2e8050", implementer],
   verifier: ["#9879dd", "#5946a8", implementer],

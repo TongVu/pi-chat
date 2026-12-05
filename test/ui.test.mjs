@@ -323,7 +323,7 @@ test("Teams Context can expand without losing live content or the sidebar positi
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false,
       team: true, teamPolling: { revision, active: true } });
     if (path.startsWith("/api/team?")) return json({ phase: "active", round: 1, revision, roles: [], mainChatManaged: true,
-      taskBrief: { html: "<p>A <strong>long</strong> brief</p>" }, plannedChanges: [{ markdown: "Keep Context readable" }],
+      taskBrief: { html: "<p>A <strong>long</strong> brief</p>" },
       feedback, acceptanceChecks, verification, workspace: { cwd: "/tmp/team-workspace" } });
     assert.fail(`Unexpected request: ${path}`);
   } });
@@ -347,7 +347,6 @@ test("Teams Context can expand without losing live content or the sidebar positi
   assert.equal(window.document.activeElement, $("team-close-context"));
   assert.ok(dialog.contains(brief));
   assert.equal(brief.querySelector("strong").textContent, "long");
-  assert.equal(dialog.querySelector("#team-planned-changes-list li").textContent, "Keep Context readable");
   assert.ok(dialog.contains(workspace));
   assert.equal($("team-task-checks-status").textContent, "Checks planned");
   assert.equal($("team-task-checks-approval").hidden, true);
@@ -394,8 +393,8 @@ test("Teams Context can expand without losing live content or the sidebar positi
 test("a disposed task can be followed by a fresh round-one task in the same chat", async (t) => {
   const json = (data, status = 200) => ({ ok: status < 400, status, json: async () => data });
   let snapshot = { phase: "stopped", revision: 1, taskId: "task-A", taskGeneration: 4, canStart: true, round: 1, maxRounds: 3,
-    disposition: "discarded", brief: "Task A", includeProductOwner: true, workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] },
-    roles: [{ id: "po", name: "Product owner", status: "stopped", active: true }], autoDelegate: false };
+    disposition: "discarded", brief: "Task A", workspace: { cwd: "/tmp/task-A" }, result: { files: "", diff: "", changedFiles: [] },
+    roles: [{ id: "architect", name: "Software architect", status: "stopped" }], autoDelegate: false };
   const posts = [];
   const f = await fixture(t, { chatFetch: async (path, body) => {
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true,
@@ -407,19 +406,23 @@ test("a disposed task can be followed by a fresh round-one task in the same chat
   for (let i = 0; f.$("team-view-toggle").hidden && i < 50; i++) await tick();
   f.$("team-view-toggle").click();
   await tick();
-  const poCard = f.window.document.querySelector('[data-role="po"]');
-  assert.equal(poCard.hidden, false, "the finished opt-in team retains its roster");
+  const architect = f.window.document.querySelector('[data-role="architect"]');
+  assert.equal(architect.dataset.state, "stopped");
+  assert.equal(f.$("team-open-result").hidden, false);
   assert.equal(f.$("team-new-task"), null);
   // Main supplies a fresh task snapshot; merely observing it sends no sidebar action.
   snapshot = { ...snapshot, phase: "active", taskId: "task-B", taskGeneration: 5, canStart: false, disposition: undefined,
-    revision: snapshot.revision + 1, round: 1, brief: "Task B", includeProductOwner: false,
-    roles: [{ id: "po", name: "Product owner", status: "inactive", active: false }], workspace: { cwd: "/tmp/task-B" }, result: undefined };
+    revision: snapshot.revision + 1, round: 1, brief: "Task B",
+    roles: [{ ...snapshot.roles[0], status: "working" }], workspace: { cwd: "/tmp/task-B" }, result: undefined };
   await f.poll();
   await tick();
   assert.deepEqual(posts, []);
-  assert.equal(poCard.hidden, true, "the new task does not inherit the last task's choice");
-  assert.match(f.$("team-task-progress").textContent, /Round 1 of 3/);
+  assert.equal(architect.dataset.state, "working");
+  assert.equal(f.$("team-open-result").hidden, true, "task B does not inherit task A's result");
+  assert.equal(f.$("team-task-brief").textContent, "Task B");
   assert.equal(f.$("team-paths").textContent, "/tmp/task-B");
+  f.$("team-view-toggle").click();
+  assert.match(f.$("agents-team-chip").textContent, /Software architect working · Round 1 of 3/);
 });
 
 test("Agents folds and Team readers preserve Main files, note and annotation drafts", async (t) => {
@@ -461,16 +464,36 @@ test("Agents folds and Team readers preserve Main files, note and annotation dra
   $("annotations").querySelector('[aria-label="Edit annotation"]').click();
   enter($("comment"), "Pending annotation edit");
 
+  const panel = $("team-panel"), agents = $("agents-content");
+  assert.ok(toggle instanceof window.HTMLButtonElement, "keyboard activation is native");
+  assert.equal(toggle.type, "button");
+  assert.equal(toggle.form, $("chat-form"));
+  assert.equal(panel.localName, "aside");
+  assert.equal(panel.getAttribute("aria-label"), "Agents");
+  assert.deepEqual([...window.document.querySelectorAll('[aria-controls~="team-panel"]')], [toggle]);
+  assert.deepEqual([...panel.children], [agents]);
+  for (const id of ["agents-disclosure", "agents-title", "team-task-progress", "agents-helper-summary"]) assert.equal($(id), null);
+  assert.equal(panel.querySelector(":scope > details, :scope > summary"), null);
+  const assertOpen = (open) => {
+    assert.equal(panel.hidden, !open);
+    assert.equal(toggle.getAttribute("aria-expanded"), String(open));
+    assert.equal(toggle.getAttribute("aria-label"), open ? "Hide Agents" : "Open Agents");
+  };
+  assertOpen(false);
   toggle.click();
-  const agents = $("agents-disclosure");
-  agents.querySelector("summary").click();
-  assert.equal(agents.open, false);
+  assertOpen(true);
+  toggle.click();
+  assertOpen(false);
   $("chat-tools-toggle").click();
-  assert.equal(agents.open, false, "the left controls do not toggle Agents");
+  assertOpen(false);
   $("chat-tools-toggle").click();
-  agents.querySelector("summary").click();
+  toggle.click();
+  assertOpen(true);
   $("team-context-tab").click();
   assert.match($("team-task-brief").textContent, /Build the status screen/);
+  $("team-expand-context").click();
+  assert.equal($("team-context-dialog").open, true);
+  $("team-close-context").click();
   $("team-roster-tab").click();
   $("team-roles").querySelector('[data-role="backend"]').click();
   assert.equal($("team-conversation").hidden, false);
@@ -478,7 +501,9 @@ test("Agents folds and Team readers preserve Main files, note and annotation dra
   $("team-open-result").click();
   assert.equal($("team-result").hidden, false);
   $("team-result-back").click();
+  toggle.click();
   await poll();
+  assertOpen(false);
   assert.equal($("chat-input"), main);
   assert.equal(main.readOnly, false);
   assert.equal(main.value, "Unsent Main draft");
@@ -500,34 +525,120 @@ test("Agents folds and Team readers preserve Main files, note and annotation dra
   assert.match($("annotations").textContent, /Pending annotation edit/);
 });
 
+test("Agents preserves roster order, card settings, and layout spacing", async (t) => {
+  const json = (data) => ({ ok: true, json: async () => data });
+  const workers = [["backend", "Backend implementer"], ["frontend", "Frontend implementer"],
+    ["architect", "Software architect"], ["testLead", "Test Lead"]];
+  const settings = Object.fromEntries(workers.map(([id]) => [id, { model: "fixture-model", effort: "medium" }]));
+  let team = { phase: "idle", revision: 1, round: 0, canStart: true, roles: workers.map(([id, name]) => ({ id, name, status: "queued" })),
+    settings, modelChoices: [{ key: "fixture-model", label: "Fixture model", efforts: ["medium", "high"] }] };
+  const posts = [];
+  const { $, window, poll } = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false,
+      team: true, teamPolling: { revision: team.revision }, helpersRevision: 0 });
+    if (path === "/api/helpers") return json({ revision: 0, enabled: true, cards: {} });
+    if (path === "/api/team" && body) {
+      posts.push(body);
+      team = { ...team, revision: team.revision + 1, settings: { ...team.settings, [body.role]: body.settings } };
+    }
+    return json(path.startsWith("/api/team") ? team : {});
+  } });
+  const { document } = window;
+  const toggle = $("team-view-toggle"), panel = $("team-panel"), helpers = $("helpers-monitor");
+  for (let i = 0; ($("team-monitor").hidden || helpers.hidden) && i < 50; i++) await tick();
+  toggle.click();
+  assert.equal(panel.parentElement, document.body);
+  assert.deepEqual([...$("agents-content").children], [$("team-monitor"), helpers]);
+  assert.equal(helpers.hidden, false);
+  assert.equal($("helpers-title").textContent, "Sub-agents");
+  const wrappers = [...$("team-roles").children];
+  assert.equal(wrappers.length, 5);
+  assert.ok(wrappers[0].classList.contains("team-lead-wrap"));
+  assert.deepEqual(wrappers.map((wrap) => {
+    const card = wrap.querySelector("button.team-card");
+    assert.equal(card.hidden, false);
+    assert.ok(card.querySelector("svg.team-pet"));
+    return [card.dataset.role, card.querySelector("strong").textContent];
+  }), [["lead", "Main conversation"], ...workers]);
+  assert.deepEqual(wrappers.slice(1).map((wrap) => wrap.querySelector(".team-agent-gear").getAttribute("aria-label")),
+    workers.map(([, name]) => `Configure ${name} model and effort`));
+  assert.equal(wrappers[0].querySelector(".team-agent-gear"), null);
+  const gear = wrappers[1].querySelector(".team-agent-gear"), settingsPanel = $(gear.getAttribute("aria-controls"));
+  gear.click();
+  assert.equal(settingsPanel.hidden, false);
+  assert.equal(settingsPanel.querySelector('[role="combobox"]').value, "Fixture model");
+  settingsPanel.querySelector('button[value="high"]').click();
+  await tick();
+  assert.deepEqual(posts, [{ action: "settings", role: "backend", settings: { model: "fixture-model", effort: "high" } }]);
+  assert.equal(settingsPanel.querySelector('button[aria-pressed="true"]').value, "high");
+  $("team-context-tab").click();
+  assert.equal(settingsPanel.hidden, true);
+  $("team-roster-tab").click();
+
+  const actions = $("team-result-actions");
+  assert.equal(actions.hidden, true);
+  assert.ok([...actions.children].every((button) => button.hidden));
+  team = { ...team, revision: team.revision + 1, round: 1, phase: "done", canStart: false,
+    verification: { status: "verified" }, result: { files: "", diff: "", changedFiles: [] } };
+  await poll();
+  await tick();
+  assert.equal(actions.hidden, false);
+  assert.deepEqual([...actions.children].filter((button) => !button.hidden).map(({ id }) => id), ["team-open-result"]);
+  gear.click();
+  assert.equal(settingsPanel.hidden, false, "settings remain readable after start");
+  assert.equal(settingsPanel.querySelector('[role="combobox"]').readOnly, true);
+
+  assert.ok(document.querySelector('link[rel="stylesheet"][href="/chat/team.css"]'));
+  const css = await readFile(new URL("../web/chat/team.css", import.meta.url), "utf8");
+  assert.match(css, /#team-panel\s*\{[^}]*grid-area:\s*1 \/ 3;/);
+  assert.match(css, /@media \(min-width: 761px\)\s*\{\s*\.chat-page:has\(#team-panel:not\(\[hidden\]\)\)\s*\{[^}]*grid-template-columns:/);
+  assert.match(css, /@media \(max-width: 760px\)\s*\{[^@]*?#team-panel\s*\{[^}]*grid-area:\s*6 \/ 1;/);
+  assert.match(css, /#team-roles:not\(\[hidden\]\)\s*\{[^}]*grid-template-columns:\s*repeat\(2,/);
+  assert.match(css, /#team-roles \.team-lead-wrap\s*\{[^}]*grid-column:\s*1 \/ -1;/);
+  assert.match(css, /\.team-agent-wrap:not\(\.team-lead-wrap\)\s*\{[^}]*min-height:\s*126px;/);
+  assert.match(css, /\.team-result-actions:not\(\[hidden\]\)\s*\{[^}]*display:\s*grid;[^}]*margin-top:/);
+  assert.doesNotMatch(css, /\.team-result-actions\s*\{/);
+});
+
 test("Agents keeps concurrent warnings visible and stale verification cannot apply", async (t) => {
   const json = (data) => ({ ok: true, json: async () => data });
   const required = { id: "probe", observe: "inspect the status", expected: "Ready", disposition: "required",
     selection: { file: "test/probe.test.mjs", name: "renders Ready" } };
   const optional = { id: "visual", observe: "review spacing", expected: "readable", disposition: "optional-manual", reason: "Manual review" };
   const blocked = { id: "probe", disposition: "unsupported", reason: "No supported runner", observe: required.observe, expected: required.expected };
-  let team = { taskId: "task-A", phase: "active", round: 1, revision: 1, mainChatManaged: true, issue: "Choose directly equivalent evidence",
-    roles: [{ id: "testLead", name: "Test Lead", status: "paused" }], acceptanceChecks: [blocked, optional] };
+  let team = { taskId: "task-A", phase: "active", round: 1, revision: 1, mainChatManaged: true,
+    roles: [{ id: "testLead", name: "Test Lead", status: "working" }] };
   const helper = { revision: 1, enabled: true, cards: {
     scout: { status: "working", activity: [{ kind: "search", coverage: "limited" }] },
     verifier: { status: "error", error: "Verifier could not read the fixture" },
   } };
   const posts = [];
   const { $, poll } = await fixture(t, { chatFetch: async (path, body) => {
-    if (body) posts.push({ path, body });
+    if (body) {
+      posts.push({ path, body });
+      if (body.action === "stop") return { ok: false, status: 409, json: async () => ({ error: "Could not discard this task" }) };
+    }
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, team: true, helpersRevision: helper.revision,
       teamPolling: { active: team.phase === "active", revision: team.revision } });
     if (path.startsWith("/api/team")) return json(team);
     if (path === "/api/helpers") return json(helper);
     return json({});
   } });
-  const toggle = $("team-view-toggle"), agents = $("agents-disclosure"), summary = agents.querySelector("summary");
+  const advance = async (changes) => {
+    team = { ...team, ...changes, revision: team.revision + 1 };
+    await poll();
+    await tick();
+  };
+  const toggle = $("team-view-toggle");
   for (let i = 0; (toggle.hidden || $("helpers-monitor").hidden || $("team-monitor").hidden) && i < 50; i++) await tick();
   toggle.click();
-  summary.click();
-  assert.equal(agents.open, false);
-  assert.match(summary.textContent, /Planning blocked.*Choose directly equivalent evidence/s);
-  assert.match(summary.textContent, /Helpers working: Scout.*Scout: limited coverage.*Verifier could not read the fixture/s);
+  assert.equal($("team-roles").querySelector('[data-role="testLead"] .team-card-state').textContent, "Working");
+  assert.equal($("helpers-cards").querySelector('[data-state="working"] .helper-state').textContent, "Working");
+  assert.equal($("team-status").textContent, "", "normal progress does not create a sidebar summary");
+  assert.match($("helpers-status").textContent, /Scout: limited coverage.*Verifier could not read the fixture/);
+  await advance({ issue: "Choose directly equivalent evidence", roles: [{ ...team.roles[0], status: "paused" }], acceptanceChecks: [blocked, optional] });
+  assert.match($("team-status").textContent, /Choose directly equivalent evidence/);
+  assert.equal($("team-attention-dot").hidden, false);
   toggle.click();
   assert.equal($("team-panel").hidden, true);
   for (const [id, text] of [["agents-team-chip", /Planning blocked/], ["helpers-chip", /Verifier could not read/]]) {
@@ -540,13 +651,23 @@ test("Agents keeps concurrent warnings visible and stale verification cannot app
   $("team-context-tab").click();
   assert.match($("team-task-checks-list").textContent, /unsupported.*Coverage note: No supported runner/s);
   assert.match($("team-task-checks-list").textContent, /optional\/manual.*not run — optional\/manual/s);
-  const advance = async (changes) => {
-    team = { ...team, ...changes, revision: team.revision + 1 };
-    await poll();
-    await tick();
-  };
+  await advance({ cancellationUnacknowledged: true,
+    repair: { dispatched: 4, limit: 16, noProgress: 2, stop: "no-progress", lastMeaningful: "read changed source" } });
+  assert.match($("team-attention").textContent, /cancellation not acknowledged/);
+  assert.match($("team-status").textContent, /worker may still be running.*Automatic dispatches stopped: two consecutive attempts without meaningful progress/);
+  $("team-roster-tab").click();
+  $("team-stop").click();
+  await tick();
+  assert.match($("team-status").textContent, /Could not discard this task.*Choose directly equivalent evidence/);
+  assert.match($("helpers-status").textContent, /Verifier could not read/);
+  toggle.click();
+  assert.match($("agents-team-chip").textContent, /Could not discard.*worker may still be running.*Automatic dispatches stopped/);
+  assert.match($("helpers-chip").textContent, /Helpers working: Scout.*Verifier could not read/);
+  toggle.click();
+  $("team-context-tab").click();
   for (const [status, label] of [["awaiting", "Awaiting Main verification"], ["failed", "Checks failed"], ["not-run", "Required checks not run"], ["changed", "Candidate changed · re-review required"]]) {
-    await advance({ issue: "", acceptanceChecks: [required, optional], verification: { status }, result: { files: "", diff: "" }, applyToken: "old-token" });
+    await advance({ issue: "", cancellationUnacknowledged: false, repair: undefined,
+      acceptanceChecks: [required, optional], verification: { status }, result: { files: "", diff: "" }, applyToken: "old-token" });
     assert.equal($("team-task-checks-status").textContent, label);
     assert.equal($("team-task-checks-approval").hidden, status !== "awaiting");
     assert.match($("team-task-checks-list").textContent, /Frozen evidence: test\/probe.test.mjs · renders Ready/);
@@ -562,7 +683,7 @@ test("Agents keeps concurrent warnings visible and stale verification cannot app
   await advance({ applyToken: "new-token" });
   $("team-apply-confirm").click();
   assert.match($("team-apply-status").textContent, /stale/i);
-  assert.deepEqual(posts, [], "a stale dialog cannot submit an Apply");
+  assert.deepEqual(posts, [{ path: "/api/team", body: { action: "stop", taskId: "task-A" } }], "a stale dialog cannot submit an Apply");
 });
 
 test("installing task B exits task A role transcript without changing the Main chat draft", async (t) => {

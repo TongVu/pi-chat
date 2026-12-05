@@ -1,6 +1,7 @@
 #team-monitor:not([hidden]) + #helpers-monitor { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
 #helpers-title { margin: 0; font-size: 16px; }
 #helpers-status { margin: 2px 0 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#helpers-status:empty { display: none; }
 .helpers-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0; }
 .helpers-permission { display: flex; align-items: center; gap: 6px; min-height: 28px; font-size: 12px; cursor: pointer; }
 .helpers-permission input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
@@ -15,6 +16,7 @@ button.helper-card:hover { border-color: var(--accent); background: color-mix(in
 .helper-card:is([data-state="starting"], [data-state="working"]) .helper-state { color: var(--helper-active, #e0ad70); }
 .helper-card[data-state="error"] .helper-state { color: var(--helper-error, #ffb4a6); }
 .helpers-chip { margin: 0; padding: 4px 16px; color: var(--muted); font-size: 12px; text-align: center; overflow-wrap: anywhere; }
+.chat-page:has(#team-panel:not([hidden]) #helpers-monitor:not([hidden])) #helpers-chip { display: none; }
 
 #helper-dialog { width: min(480px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden; }
 #helper-dialog[open] { display: flex; flex-direction: column; }

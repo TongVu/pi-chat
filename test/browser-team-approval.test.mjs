@@ -283,36 +283,106 @@ test("Browser approval rechecks trust and host plans before each launch and pres
 });
 
 test("Browser test approval and successful verification never apply candidate changes", async (t) => {
-  const h = await createBrowserTeamHarness(t);
+  const h = await createBrowserTeamHarness(t, { gitFixture: true });
+  const originalHead = h.git("rev-parse", "HEAD").trim();
+  const endpoint = `${h.base}/api/team`;
+  const readTeam = async () => {
+    const response = await fetch(endpoint, { headers: h.headers });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const apply = ({ taskId, round }, applyToken) => fetch(endpoint, { method: "POST", headers: h.headers,
+    body: JSON.stringify({ action: "apply", taskId, round, applyToken }) });
+  const coordinate = (id, params) => h.tools.get("pi_chat_team").execute(id, params, undefined, undefined, h.ctx);
+  const requestVerification = ({ taskId, round, verification: { binding } }) => coordinate("verify", {
+    taskId, round, pause: binding.pause,
+    verify: { stage: "verify", candidateId: binding.candidateId, tests: [{ id: h.check.id, ...h.check.selection }] },
+  });
+  const waitForTeam = async (predicate, message) => {
+    for (let i = 0; i < 500; i++) {
+      const state = h.team().snapshot();
+      if (predicate(state)) return state;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail(message);
+  };
+  const assertUntouched = async () => {
+    assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
+    assert.equal(h.git("rev-parse", "HEAD").trim(), originalHead);
+    assert.equal(h.git("status", "--porcelain", "--untracked-files=all"), "");
+    assert.equal(h.team().snapshot().disposition, undefined);
+  };
+
   await h.start("Verify without applying candidate changes");
   const pending = h.team().snapshot();
-  await h.tools.get("pi_chat_team").execute("verify", {
-    taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
-    verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: h.check.id, ...h.check.selection }] },
-  }, undefined, undefined, h.ctx);
-  const summary = await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json();
-  const prematureApply = await fetch(`${h.base}/api/team`, { method: "POST", headers: h.headers, body: JSON.stringify({
-    action: "apply", taskId: pending.taskId, round: pending.round, applyToken: "not-issued-before-checks",
-  }) });
+  await requestVerification(pending);
+  const summary = await readTeam();
+  const prematureApply = await apply(pending, "not-issued-before-checks");
   assert.equal(prematureApply.status, 400);
-  assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
-  await postDecision(h, summary.verificationApproval.requestId, "approve");
-  for (let i = 0; i < 500 && h.team().snapshot().phase !== "done"; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  const final = h.team().snapshot();
+  await assertUntouched();
+  assert.equal((await postDecision(h, summary.verificationApproval.requestId, "approve")).status, 200);
+  const final = await waitForTeam(state => state.phase === "done", "Initial browser verification did not finish");
   assert.equal(final.verification.status, "verified");
   assert.equal(h.team().validateApplyToken(final.applyToken), true);
-  assert.equal(h.team().validateApplyToken("stale-apply-token"), false);
   assert.equal(await readFile(h.marker, "utf8"), "launched\n");
-  assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
-  assert.equal(final.disposition, undefined, "approval and verification do not apply or discard");
-  await assert.rejects(() => h.tools.get("pi_chat_team").execute("finish", {
-    taskId: final.taskId, round: final.round, finish: "apply",
-  }, undefined, undefined, h.ctx), /Ask the user to confirm in Main chat/);
-  assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
-  assert.equal(h.team().snapshot().disposition, undefined);
-  assert.equal(h.team().validateApplyToken(final.applyToken), true, "rejected Main action does not use the token");
-  const summaryAfter = await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json();
+  await assertUntouched();
+  await assert.rejects(() => coordinate("finish", { taskId: final.taskId, round: final.round, finish: "apply" }), /Ask the user to confirm in Main chat/);
+  await assertUntouched();
+  const stale = await apply(final, "stale-apply-token");
+  assert.equal(stale.status, 400);
+  assert.match((await stale.json()).error, /apply confirmation is stale/i);
+  await assertUntouched();
+  const summaryAfter = await readTeam();
+  assert.equal(summaryAfter.phase, "done");
+  assert.equal(summaryAfter.applyToken, final.applyToken, "rejected requests do not consume the current token");
   assert.match(summaryAfter.verificationApproval.receipt.message, /No changes were applied/);
+
+  const freshBytes = "freshly reviewed candidate bytes\n";
+  await writeFile(join(h.workspace, "checkout.txt"), freshBytes);
+  const changedApply = await apply(final, final.applyToken);
+  assert.equal(changedApply.status, 400);
+  assert.match((await changedApply.json()).error, /workspace changed after review/i);
+  await assertUntouched();
+  const drift = await readTeam();
+  assert.equal(drift.verification.status, "changed");
+  assert.equal(drift.result, undefined);
+  assert.equal(drift.applyToken, undefined);
+
+  await coordinate("re-review", { taskId: drift.taskId, round: drift.round, pause: drift.verification.binding.pause, role: "testLead",
+    text: "Review the updated fixture checkout bytes and gather fresh candidate-bound evidence for the same frozen check." });
+  const rebound = await waitForTeam(state => state.verification?.status === "awaiting", "Re-review did not issue a fresh verification pause");
+  assert.equal(rebound.round, final.round);
+  assert.notEqual(rebound.verification.binding.pause, final.verification.binding.pause);
+  assert.notEqual(rebound.verification.binding.candidateId, final.verification.binding.candidateId);
+  assert.deepEqual(rebound.acceptanceChecks, pending.acceptanceChecks);
+  assert.deepEqual(rebound.verification.results, []);
+  assert.equal(rebound.applyToken, undefined);
+  h.activateVerification();
+  await requestVerification(rebound);
+  const freshApproval = (await readTeam()).verificationApproval;
+  assert.notEqual(freshApproval.requestId, summary.verificationApproval.requestId);
+  assert.equal(freshApproval.state, "pending");
+  assert.equal((await postDecision(h, freshApproval.requestId, "approve")).status, 200);
+  const verified = await waitForTeam(state => state.phase === "done", "Fresh candidate verification did not finish");
+  assert.equal(verified.verification.status, "verified");
+  assert.deepEqual(verified.verification.binding, rebound.verification.binding);
+  assert.equal(await readFile(h.marker, "utf8"), "launched\nlaunched\n");
+  assert.match(verified.result.diff, /\+freshly reviewed candidate bytes/);
+  assert.notEqual(verified.applyToken, final.applyToken);
+  await assertUntouched();
+
+  const superseded = await apply(verified, final.applyToken);
+  assert.equal(superseded.status, 400, "a previously issued token cannot apply the freshly verified patch");
+  await assertUntouched();
+  const confirmed = await apply(verified, verified.applyToken);
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(await confirmed.json(), { ok: true });
+  assert.equal((await readTeam()).disposition, "applied");
+  assert.equal(await readFile(h.checkout, "utf8"), freshBytes);
+  assert.equal(await readFile(join(h.repo, h.check.selection.file), "utf8"), await readFile(join(h.workspace, h.check.selection.file), "utf8"));
+  assert.equal(h.git("rev-parse", "HEAD").trim(), originalHead, "Apply does not create a commit");
+  assert.equal(h.git("diff", "--cached", "--name-only"), "", "Apply leaves the index unchanged");
+  assert.equal(h.git("status", "--porcelain", "--untracked-files=all"), ` M checkout.txt\n?? ${h.check.selection.file}\n`);
 });
 
 test("terminal permission panel retains its explicit approval timeout and cancel key", async () => {

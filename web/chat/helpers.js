@@ -13,7 +13,6 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
   const status = document.getElementById("helpers-status");
   const cards = document.getElementById("helpers-cards");
   const chip = document.getElementById("helpers-chip");
-  const summary = document.getElementById("agents-helper-summary");
   const dialog = document.getElementById("helper-dialog");
   const dialogTitle = document.getElementById("helper-dialog-title");
   const dialogPet = document.getElementById("helper-dialog-pet");
@@ -57,8 +56,9 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
       if (profile && visible()) feedback(message, "Saved for this chat.");
     } catch (error) {
       if (body.action === "toggle") toggle.checked = snapshotData.enabled;
-      if (visible()) feedback(message, error.message || "Could not update helpers.", true);
-      if (!profile) renderActivity(snapshotData, message.textContent);
+      const warning = error.message || "Could not update helpers.";
+      if (profile && visible()) feedback(message, warning, true);
+      if (!profile) renderActivity(snapshotData, warning);
     } finally { busy = false; }
   }
   toggle.addEventListener("change", () => void action({ action: "toggle", enabled: toggle.checked }));
@@ -235,7 +235,6 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
     toggle.checked = data.enabled;
     requestId = data.requestId;
     stop.hidden = !data.canStop || !requestId;
-    feedback(status, data.enabled ? "Allowed for this chat" : "Off for this chat");
     for (const [id, { button, state }] of Object.entries(roster)) {
       const current = data.cards[id]?.status ?? "ready";
       button.dataset.state = current;
@@ -254,10 +253,10 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
       if (card?.activity?.some(({ coverage }) => coverage === "error")) warnings.push(`${name}: discovery failed`);
       if (card?.activity?.some(({ coverage }) => coverage === "limited")) warnings.push(`${name}: limited coverage`);
     }
+    const warningText = warnings.join(" · ");
+    if (status.textContent !== warningText) feedback(status, warningText, !!warningText);
     const activity = active.length ? `Helpers working: ${active.join(", ")}` : "";
-    const current = [activity, ...warnings].filter(Boolean).join(" · ");
-    const text = current || (data ? `Sub-agents: ${data.enabled ? "ready" : "off"}` : "Sub-agents unavailable");
-    if (summary.textContent !== text) summary.textContent = text;
+    const current = [activity, warningText].filter(Boolean).join(" · ");
     if (chip) {
       chip.hidden = !current;
       if (chip.textContent !== current) chip.textContent = current;
@@ -269,12 +268,11 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
       if (data.revision < revision) return;
       root.hidden = false;
       onAvailable();
-      if (data.revision !== revision || !snapshotData || status.classList.contains("error")) render(data);
+      if (data.revision !== revision || !snapshotData) render(data);
       else renderActivity(data);
     } catch (error) {
       if (error.status === 404 || error.status === 410) return;
-      feedback(status, error.message || "Helper monitor is unavailable.", true);
-      renderActivity(undefined, status.textContent);
+      renderActivity(snapshotData, error.message || "Helper monitor is unavailable.");
     } finally {
       refreshInFlight = undefined;
     }

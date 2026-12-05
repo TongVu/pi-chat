@@ -2,7 +2,7 @@ import { teamPet } from "./team-pets.js";
 import { mountTeamResultViewer } from "./team-result-viewer.js";
 import { mountTeamRoleSettings } from "./team-role-settings.js";
 
-const labels = { queued: "Queued", working: "Working", paused: "Paused", done: "Done", stopped: "Stopped", inactive: "Not selected" };
+const labels = { queued: "Queued", working: "Working", paused: "Paused", done: "Done", stopped: "Stopped" };
 const verificationLabels = {
   planned: "Checks planned",
   "planning-blocked": "Planning blocked · resolve coverage",
@@ -32,10 +32,12 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   const panel = $("team-panel"), viewToggle = $("team-view-toggle"), autoDelegateToggle = $("team-auto-delegate");
   const rosterTab = $("team-roster-tab"), contextTab = $("team-context-tab");
   const roles = $("team-roles"), transcript = $("team-transcript");
-  const disclosure = $("agents-disclosure"), teamMonitor = $("team-monitor"), teamChip = $("agents-team-chip");
+  const teamMonitor = $("team-monitor"), teamChip = $("agents-team-chip");
+  setTooltip(viewToggle, viewToggle.getAttribute("aria-label"));
   const roleView = $("team-conversation"), resultView = $("team-result"), approvalView = $("team-approval");
   const choices = [...approvalView.querySelectorAll('input[name="team-approval-decision"]')];
   const stop = $("team-stop"), cancelStart = $("team-cancel-start");
+  const resultActions = $("team-result-actions"), approvalButton = $("team-open-approval");
   const resultButton = $("team-open-result"), applyButton = $("team-apply-result");
   let showingResult = false, applyInFlight = false, displayedTaskId;
   const cards = new Map();
@@ -44,7 +46,6 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   let approvalSummary, approvalPacket, approvalBinding, approvalSubmitting, approvalOpen = false, approvalLoad = 0;
   let autoDelegate, savingAutoDelegate = false;
   let transcriptRole, renderedMessages = [];
-  const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
   let renderedContext, renderedChecks;
   const resultViewer = mountTeamResultViewer(window);
   const roleSettings = mountTeamRoleSettings(window, {
@@ -67,8 +68,8 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     else target.textContent = text;
   }
 
-  function renderContext(requirement, taskBrief, plan, feedback) {
-    const contextKey = JSON.stringify([requirement, taskBrief, plan, feedback]);
+  function renderContext(requirement, taskBrief, feedback) {
+    const contextKey = JSON.stringify([requirement, taskBrief, feedback]);
     if (contextKey === renderedContext) return;
     renderedContext = contextKey;
     for (const prefix of ["team-task", "team-result"]) {
@@ -77,13 +78,6 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       latest.textContent = feedback ?? "";
       latest.parentElement.hidden = !feedback;
     }
-    planList.replaceChildren(...plan.map(({ html, markdown }) => {
-      const item = document.createElement("li");
-      item.className = "team-markdown";
-      renderTeamMarkdown(item, html, markdown);
-      return item;
-    }));
-    planSection.hidden = !plan.length;
   }
 
   function renderVerification(checks = [], verification, label) {
@@ -122,7 +116,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     autoDelegateToggle.setAttribute("aria-checked", String(autoDelegate === true));
     const autoDelegateHint = autoDelegate ? "Auto-delegate to Teams is on. Main chat can start Teams when a request benefits from multiple roles." :
       "Auto-delegate to Teams is off. Ask Main chat to delegate and review the brief before it starts.";
-    setTooltip(autoDelegateToggle, `${autoDelegateHint} To add Product Owner shaping, begin your Main request with its own line: Include Product Owner for shaping.`);
+    setTooltip(autoDelegateToggle, autoDelegateHint);
   }
   autoDelegateToggle?.addEventListener("click", async () => {
     if (autoDelegateToggle.hidden || autoDelegateToggle.disabled) return;
@@ -243,7 +237,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       await refresh(true);
       window.setTimeout(() => { if (dialog.open) dialog.close(); }, 900);
     } catch (error) {
-      $("team-apply-status").textContent = `${error.message} Your review is still available; refresh and review before retrying.`;
+      $("team-apply-status").textContent = `${error.message} Close this confirmation and review the current team state before trying again.`;
       confirm.disabled = false;
       await refresh(true);
     } finally {
@@ -257,9 +251,10 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     viewToggle.hidden = saved || !available;
     panel.hidden = !opened || saved || !available;
     teamMonitor.hidden = !supported;
-    const label = opened ? "Hide Agents" : "Open Agents";
+    const visible = !panel.hidden;
+    viewToggle.setAttribute("aria-expanded", String(visible));
+    const label = visible ? "Hide Agents" : "Open Agents";
     if (viewToggle.getAttribute("aria-label") !== label) {
-      viewToggle.setAttribute("aria-expanded", String(opened));
       viewToggle.setAttribute("aria-label", label);
       setTooltip(viewToggle, label);
     }
@@ -268,15 +263,13 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   function togglePanel(open) {
     opened = open;
     syncPanel();
-    if (open) disclosure.open = true;
-    else {
+    if (!open) {
       if (contextDialog.open) contextDialog.close();
       roleSettings.close();
       setView(undefined);
     }
     render();
   }
-  disclosure.addEventListener("toggle", () => { if (!disclosure.open) roleSettings.close(); });
   viewToggle.addEventListener("click", () => {
     togglePanel(!opened);
     if (opened) void refresh();
@@ -342,12 +335,12 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     const changed = resultView.hidden === showResult;
     resultView.hidden = !showResult;
     resultButton.hidden = !hasResult;
-    const approvalButton = $("team-open-approval");
     approvalButton.hidden = !approvalPending();
     approvalButton.disabled = disconnected || approvalSubmitting === approvalSummary?.requestId;
     syncApprovalDecision();
     applyButton.hidden = !(hasResult && phase === "done" && snapshot.applyToken);
     applyButton.disabled = pending || applyInFlight || disconnected;
+    resultActions.hidden = approvalButton.hidden && resultButton.hidden && applyButton.hidden;
     cancelStart.hidden = phase !== "starting";
     cancelStart.disabled = pending || disconnected;
     stop.disabled = pending || disconnected;
@@ -357,7 +350,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
 
   function render() {
     if (!snapshot) return;
-    const { phase, round, maxRounds, issue, workspace, result, messages, mainChatManaged, disposition, feedback, acceptanceChecks, verification, includeProductOwner, cancellationUnacknowledged } = snapshot;
+    const { phase, round, maxRounds, issue, workspace, result, messages, mainChatManaged, disposition, feedback, acceptanceChecks, verification, cancellationUnacknowledged } = snapshot;
     const planningBlocked = phase === "active" && snapshot.roles.some(({ id, status }) => id === "testLead" && status === "paused") &&
       acceptanceChecks?.some(({ disposition }) => disposition === "unsupported");
     const checkStatus = verificationLabels[verification?.status ?? (planningBlocked ? "planning-blocked" : acceptanceChecks?.length ? "planned" : "")];
@@ -373,18 +366,8 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       snapshot.roles.some(({ status }) => status === "paused") ? "Paused · see Main chat" :
       workingRole ? `${workingRole.name} working` : "Preparing";
     const roundLabel = `Round ${round}${maxRounds ? ` of ${maxRounds}` : ""}`;
-    const activity = disconnected ? "Team status unavailable" : `Team: ${phase === "idle" ? "Not started" : phase === "starting" ? "Preparing" : `${progress} · ${roundLabel}`}`;
-    const warning = actionError || issue;
-    const summary = warning ? `${activity} · ${warning}` : activity;
-    const progressLabel = $("team-task-progress");
-    if (progressLabel.textContent !== summary) progressLabel.textContent = summary;
-    teamChip.hidden = saved || !panel.hidden || (phase === "idle" && !warning && !disconnected);
-    if (teamChip.textContent !== summary) teamChip.textContent = summary;
-    renderContext(requirement || (round ? "Requirement supplied as attachments." : "No requirement sent yet."),
-      snapshot.taskBrief, Array.isArray(snapshot.plannedChanges) ? snapshot.plannedChanges : [], feedback);
-    const shapingMode = $("team-shaping-mode");
-    shapingMode.hidden = !round || typeof includeProductOwner !== "boolean";
-    shapingMode.textContent = includeProductOwner ? "Product Owner shaping included" : "Default team · Product Owner shaping off";
+    const activity = disconnected ? "" : `Team: ${phase === "idle" ? "Not started" : phase === "starting" ? "Preparing" : `${progress} · ${roundLabel}`}`;
+    renderContext(requirement || (round ? "Requirement supplied as attachments." : "No requirement sent yet."), snapshot.taskBrief, feedback);
     renderVerification(acceptanceChecks, verification, checkStatus);
     const approvalHint = $("team-task-checks-approval");
     approvalHint.hidden = !(mainChatManaged && phase === "active" && verification?.status === "awaiting");
@@ -438,8 +421,12 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       "The worker may still be running. The retained workspace cannot be resumed. To start over, discard the unfinished task and ask Main chat to start with a fresh workspace.";
     // The paused role's report has attempt-local progress; the repair ledger is round-wide.
     const repairNote = phase === "active" && !disconnected && repairStatus(snapshot.repair, waiting && !cancellationUnacknowledged);
-    const statusNote = [warning || lifecycleNote, cancellationNote, repairNote].filter(Boolean).join(" ");
+    const warning = [disconnected && "Team status unavailable", actionError, issue, cancellationNote, repairNote].filter(Boolean).join(" ");
+    const statusNote = warning || lifecycleNote;
     if ($("team-status").textContent !== statusNote) $("team-status").textContent = statusNote;
+    const chipText = [activity, warning].filter(Boolean).join(" · ");
+    teamChip.hidden = saved || !panel.hidden || (phase === "idle" && !warning);
+    if (teamChip.textContent !== chipText) teamChip.textContent = chipText;
     if (workspace && $("team-workspace").hidden) {
       $("team-workspace").hidden = false;
       $("team-paths").textContent = workspace.cwd;
@@ -449,16 +436,10 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     lead.setAttribute("aria-current", String(!preStart && !selected && !showingResult));
     for (const role of snapshot.roles) {
       const button = card(role.id, role.name);
-      const inactive = role.active === false;
-      const optionalProfile = role.id === "po" && inactive && (phase === "idle" || snapshot.canStart);
-      const wrapper = button.parentElement;
-      const hidden = inactive && !optionalProfile;
-      if (hidden && !wrapper.hidden && wrapper.contains(document.activeElement)) roleSettings.close();
-      wrapper.hidden = button.hidden = hidden;
-      button.disabled = preStart || inactive;
+      button.disabled = preStart;
       button.setAttribute("aria-current", String(!button.disabled && role.id === selected));
       button.dataset.state = preStart ? "not-started" : role.status;
-      button.querySelector(".team-card-state").textContent = optionalProfile ? "Optional · not selected" : preStart ? "Not started"
+      button.querySelector(".team-card-state").textContent = preStart ? "Not started"
         : (role.id === "testLead" && checkStatus && (verification || role.status === "done") ? checkStatus : labels[role.status]);
     }
     renderRoleSettings();

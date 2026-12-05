@@ -124,15 +124,15 @@ test("Teams lists and validates role models using the same model scope as Main c
   assert.deepEqual(snapshot.modelChoices.map(({ key }) => key), ids.slice(0, 3).map((id) => `openai/${id}`));
   const select = async (id) => {
     const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify({
-      action: "settings", role: "po", settings: { model: `openai/${id}`, effort: "medium" },
+      action: "settings", role: "architect", settings: { model: `openai/${id}`, effort: "medium" },
     }) });
     assert.equal(response.status, 200, await response.clone().text());
     return response.json();
   };
-  assert.equal((await select("gpt-6.2-astra")).settings.po.model, "openai/gpt-6.2-astra");
+  assert.equal((await select("gpt-6.2-astra")).settings.architect.model, "openai/gpt-6.2-astra");
   const rejected = await select("gpt-4.1");
-  assert.equal(rejected.settings.po.model, "openai/gpt-6.2-sol");
-  assert.match(rejected.roles.find(({ id }) => id === "po").settingsFallback, /gpt-4\.1 is unavailable/);
+  assert.equal(rejected.settings.architect.model, "openai/gpt-6.2-sol");
+  assert.match(rejected.roles.find(({ id }) => id === "architect").settingsFallback, /gpt-4\.1 is unavailable/);
 });
 
 test("Pi branches a saved reply into a named child without replacing the parent chat", {

@@ -1,18 +1,28 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerChatExtension } from "../src/index.ts";
-import { createAgentTeam } from "../src/agent-team.ts";
+import { createAgentTeam, prepareTeamWorkspace } from "../src/agent-team.ts";
 
 const user = content => ({ type: "message", id: randomUUID(), message: { role: "user", content } });
-export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans = false } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "pi-browser-team-"));
+export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans = false, gitFixture = false } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "pi-browser-team-")));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const workspace = join(root, "candidate"), checkout = join(root, "checkout.txt");
-  await mkdir(join(workspace, "test"), { recursive: true });
-  await writeFile(join(workspace, "test", "sibling.test.mjs"), `import test from "node:test"; import { appendFile } from "node:fs/promises"; test("sibling never runs", () => appendFile(${JSON.stringify(join(root, "sibling-launch.log"))}, "sibling\\n"));\n`);
+  const repo = gitFixture ? join(root, "original") : root;
+  const checkout = join(repo, "checkout.txt");
+  let workspace = join(root, "candidate");
+  const seed = gitFixture ? repo : workspace;
+  await mkdir(join(seed, "test"), { recursive: true });
+  await writeFile(join(seed, "test", "sibling.test.mjs"), `import test from "node:test"; import { appendFile } from "node:fs/promises"; test("sibling never runs", () => appendFile(${JSON.stringify(join(root, "sibling-launch.log"))}, "sibling\\n"));\n`);
   await writeFile(checkout, "original checkout bytes\n");
+  const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-C", repo, ...args], { encoding: "utf8", stdio: "pipe" });
+  if (gitFixture) {
+    git("init");
+    git("add", "--", "checkout.txt", "test/sibling.test.mjs");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "Seed disposable Apply fixture");
+  }
   const marker = join(root, "runner-launch.log"), branch = [];
   const handlers = new Map(), commands = new Map(), tools = new Map(), notices = [], deliveries = [], prompts = [];
   const check = { id: "browser-probe", observe: "The exact named candidate test appends its launch marker and assertion passes", expected: "One host invocation records exactly one pass", disposition: "required",
@@ -32,10 +42,16 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
     createTeam: ({ captureBlocker, captureHandoff, ...options }) => team = createAgentTeam({
       ...options, captureBlocker, captureHandoff,
       resolveRoleSettings: () => ({ model: { provider: "fixture", id: "offline" }, thinkingLevel: "off" }),
-      prepare: async ({ workspace: existing }) => existing ?? { cwd: workspace, head: "fixture-head" },
-      inspectWorkspace: async () => ({ files: " M test/browser-approval-fixture.test.mjs", diff: "diff --git a/test/browser-approval-fixture.test.mjs b/test/browser-approval-fixture.test.mjs\n+candidate test\n", truncated: false,
+      prepare: async ({ workspace: existing }) => {
+        if (existing) return existing;
+        if (!gitFixture) return { cwd: workspace, head: "fixture-head" };
+        const prepared = await prepareTeamWorkspace(repo, root);
+        workspace = prepared.cwd;
+        return prepared;
+      },
+      inspectWorkspace: gitFixture ? undefined : async () => ({ files: " M test/browser-approval-fixture.test.mjs", diff: "diff --git a/test/browser-approval-fixture.test.mjs b/test/browser-approval-fixture.test.mjs\n+candidate test\n", truncated: false,
         patchCheck: { status: "passed" }, changedFiles: [{ key: "fixture", path: "test/browser-approval-fixture.test.mjs", status: "M", start: 0, end: 92 }] }),
-      identifyCandidate: async () => {
+      identifyCandidate: gitFixture ? undefined : async () => {
         const hash = createHash("sha256");
         const walk = async (dir, prefix = "") => {
           for (const name of (await readdir(dir)).sort()) {
@@ -53,6 +69,7 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
         return { subscribe(fn) { listener = fn; return () => { listener = undefined; }; }, dispose() {}, async prompt(text) {
           prompts.push(text);
           if (text.includes("Implement the backend")) {
+            if (gitFixture) await writeFile(join(workspace, "checkout.txt"), "reviewed candidate bytes\n");
             await mkdir(join(workspace, "test"), { recursive: true });
             const body = candidateTest ?? `import test from "node:test"; import assert from "node:assert/strict"; import { appendFile } from "node:fs/promises"; test("browser fixture executes the bound assertion", async () => { await appendFile(${JSON.stringify(marker)}, "launched\\n"); assert.equal(6 * 7, 42); });\n`;
             await writeFile(join(workspace, check.selection.file), body.replaceAll("__LAUNCH_MARKER__", marker));
@@ -67,7 +84,7 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
   const ctx = {
     mode: "tui", isIdle: () => true, getContextUsage: () => undefined, isProjectTrusted: () => true, hasUI: true,
     sessionManager: { getBranch: () => branch, getSessionDir: () => root, getSessionId: () => "browser-session", getSessionName: () => undefined,
-      getCwd: () => root, getSessionFile: () => undefined },
+      getCwd: () => repo, getSessionFile: () => undefined },
     ui: { notify: message => notices.push(message), setStatus() {}, custom() { throw new Error("Browser path must not open terminal approval."); } },
   };
   const teardown = () => handlers.get("session_shutdown")?.({}, ctx);
@@ -88,7 +105,7 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
     handlers.get("message_end")({ message: { ...blocker.message, role: "custom" } }, ctx);
   };
   const closeListener = () => fetch(`${opened.origin}/api/close`, { method: "POST", headers, body: "{}" });
-  return { root, workspace, checkout, marker, siblingMarker: join(root, "sibling-launch.log"), secondMarker: join(root, "second-launch.log"), check, checks, secondCheck, team: () => team, branch, handlers, tools, ctx, headers, base: opened.origin, notices, deliveries, prompts, teardown, start, activateVerification, closeListener,
+  return { root, repo, git: gitFixture ? git : undefined, get workspace() { return workspace; }, checkout, marker, siblingMarker: join(root, "sibling-launch.log"), secondMarker: join(root, "second-launch.log"), check, checks, secondCheck, team: () => team, branch, handlers, tools, ctx, headers, base: opened.origin, notices, deliveries, prompts, teardown, start, activateVerification, closeListener,
     async reopen({ close = true } = {}) {
       if (close) await closeListener();
       await commands.get("chat").handler("link", ctx);

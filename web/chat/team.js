@@ -37,6 +37,24 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   const roleView = $("team-conversation"), resultView = $("team-result"), approvalView = $("team-approval");
   const choices = [...approvalView.querySelectorAll('input[name="team-approval-decision"]')];
   const stop = $("team-stop"), cancelStart = $("team-cancel-start");
+  const notificationToggle = $("team-notifications-toggle"), notificationStatus = $("team-notifications-status");
+  const notificationPreferenceKey = "pi-chat:team-desktop-notifications";
+  let notificationsEnabled = false;
+  try { notificationsEnabled = window.localStorage.getItem(notificationPreferenceKey) === "on"; } catch {}
+  const notificationPermission = () => {
+    try { return typeof window.Notification === "function" ? window.Notification.permission : "unsupported"; }
+    catch { return "unsupported"; }
+  };
+  function renderNotificationControl(message) {
+    notificationToggle.textContent = notificationsEnabled ? "Disable desktop notifications" : "Enable desktop notifications";
+    notificationToggle.setAttribute("aria-pressed", String(notificationsEnabled));
+    notificationStatus.textContent = message ?? (notificationPermission() === "unsupported" ?
+      "Desktop notifications are not supported here; Team status remains available in chat." :
+      notificationsEnabled ? notificationPermission() === "granted" ? "Enabled for this browser origin while this page is open." : "Enabled in this app, but browser permission is not granted." :
+      "Off. Alerts require browser permission and this chat tab to stay open and connected.");
+  }
+  window.addEventListener("focus", () => renderNotificationControl());
+  document.addEventListener("visibilitychange", () => renderNotificationControl());
   const resultActions = $("team-result-actions"), approvalButton = $("team-open-approval");
   const resultButton = $("team-open-result"), applyButton = $("team-apply-result");
   let showingResult = false, applyInFlight = false, displayedTaskId;
@@ -602,6 +620,36 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     }
   });
 
+  renderNotificationControl();
+  notificationToggle.addEventListener("click", async () => {
+    if (notificationsEnabled) {
+      notificationsEnabled = false;
+      try { window.localStorage.setItem(notificationPreferenceKey, "off"); } catch {}
+      renderNotificationControl("Desktop notifications are off.");
+      return;
+    }
+    if (notificationPermission() === "unsupported") {
+      renderNotificationControl("Desktop notifications are unavailable in this browser; Team status remains available in chat.");
+      return;
+    }
+    if (window.Notification.permission === "denied") {
+      renderNotificationControl("Notifications are blocked by browser settings. Allow them for this site in browser settings, then enable here.");
+      return;
+    }
+    try {
+      const permission = window.Notification.permission === "default" ? await window.Notification.requestPermission() : window.Notification.permission;
+      if (permission !== "granted") {
+        renderNotificationControl(permission === "denied" ? "Notifications were denied. Allow them for this site in browser settings, then enable here." : "Permission was not granted. You can try again with Enable desktop notifications.");
+        return;
+      }
+      notificationsEnabled = true;
+      try { window.localStorage.setItem(notificationPreferenceKey, "on"); } catch {}
+      renderNotificationControl("Desktop notifications enabled for this browser origin while this page is open.");
+    } catch {
+      renderNotificationControl("Could not request notification permission. Team status remains available in chat.");
+    }
+  });
+
   let request = 0, refreshing = false;
   async function refresh(force = false) {
     if (!hasTeam || unavailable || saved || (!force && (pending || refreshing))) return;
@@ -665,6 +713,8 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       if (revision === undefined || revision !== snapshot?.revision || disconnected) void refresh();
     },
     viewingTeam: () => !roleView.hidden || !resultView.hidden || !approvalView.hidden,
+    notificationsEnabled: () => notificationsEnabled,
+    notificationPermission,
     showHelpers() {
       if (helpersAvailable) return;
       helpersAvailable = true;

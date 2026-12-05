@@ -5,6 +5,7 @@ import { mountAnnotationDraft } from "./annotations.js";
 import { mountAttachmentUi } from "./attachments.js";
 import { mountComposerDraft } from "./composer.js";
 import { mountComposerControls } from "./composer-controls.js";
+import { createTeamNoticeObserver } from "./team-notifications.js";
 
 function mountPanelResizers(window) {
   const { document } = window;
@@ -460,6 +461,12 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
       void api("/api/close", body, { keepalive: true }).catch(() => {});
     }, { once: true });
     updateChat(data);
+    const consumeTeamNotice = createTeamNoticeObserver(window, {
+      isEnabled: () => team?.notificationsEnabled?.() === true,
+      permission: () => team?.notificationPermission?.() ?? "unsupported",
+      isSavedView: () => explorer.isSaved(),
+    });
+    consumeTeamNotice(data, { baseline: true });
     status("");
     const hasHelpers = Number.isInteger(data.helpersRevision);
     if (hasHelpers) void import("./helpers.js").then(({ mountHelpers }) => {
@@ -504,6 +511,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
         const sendsAtPollStart = sender.accepted;
         const data = await api(cursor === null ? "/api/response" : `/api/response?after=${encodeURIComponent(cursor)}`);
         if (stopped) return;
+        consumeTeamNotice(data);
         // A poll started before send acknowledgement may still report the previous idle state.
         if (sendsAtPollStart === sender.accepted) updateChat(data);
         if (!wasConnected) explorer.refreshConnection();

@@ -498,6 +498,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
             : question?.blocker === blocker && user !== question.afterUser && question.choices.includes(text.trim()) &&
               supportsScopeChoice(blocker.stage, !!snapshot.repair.stop) ? "scope-choice" : undefined);
         await team.resume(blocker.role, pause, text, returnTo, acceptedCoverage, { decision: decision || undefined, testNameRepair, executionAvailable, isCurrent });
+        if (decision === "scope-choice" && origin.scopeQuestion === question) origin.scopeQuestion = undefined;
         if ((decision || acceptedCoverage) && user) origin.usedDecisions.add(user);
         if (origin.blocker === blocker) origin.blocker = undefined;
       } else {
@@ -907,7 +908,32 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
         chat: {
           noteStore,
           attachmentDir,
-          team: Object.assign(chatTeam.team, { verificationApproval: chatTeam.approval }),
+          team: Object.assign(chatTeam.team, {
+            verificationApproval: chatTeam.approval,
+            teamNotice: () => {
+              if (sessionTeam !== chatTeam || chatTeam.origin.branch !== teamBranchGeneration || ctx.sessionManager.getSessionId() !== sessionId) return null;
+              const snapshot = chatTeam.team.snapshot();
+              const blocker = chatTeam.origin.blocker;
+              if (blocker && snapshot.phase === "active" && blocker.taskId === snapshot.taskId && blocker.round === snapshot.round &&
+                  blocker.role && snapshot.roles.some((role: any) => role.id === blocker.role && role.status === "paused" && role.pause === blocker.pause)) {
+                if (blocker.cancellationUnacknowledged && snapshot.cancellationUnacknowledged) {
+                  return { kind: "action", key: `recovery:${blocker.taskId}:${blocker.round}:${blocker.role}:${blocker.pause}` };
+                }
+                const question = chatTeam.origin.scopeQuestion;
+                if (question?.blocker === blocker && !blocker.cancellationUnacknowledged) {
+                  return { kind: "action", key: `decision:${blocker.taskId}:${blocker.round}:${blocker.role}:${blocker.pause}` };
+                }
+              }
+              const verification = snapshot.verification;
+              if (verification?.status === "awaiting" && chatTeam.approval?.isPendingFor({
+                verification: verification.binding, sessionId, branch: teamBranchGeneration, taskGeneration: snapshot.taskGeneration,
+              })) {
+                const approval = chatTeam.approval.snapshot();
+                if (approval?.state === "pending") return { kind: "action", key: `approval:${approval.requestId}` };
+              }
+              return chatTeam.team.notificationResult() ?? null;
+            },
+          }),
           helpers: chatTeam.id === sessionId ? sessionHelpers?.controller : undefined,
           teamDelegation: {
             get: () => delegationCurrent() ? chatTeam.delegation.autoDelegate : undefined,

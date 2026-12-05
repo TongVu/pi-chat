@@ -113,6 +113,26 @@ its divider and use the left and right arrow keys. Widths survive a page refresh
 
 ![Trail Atlas browser chat with a Markdown checklist and a follow-up question quoting a line from Pi’s reply](docs/screenshots/browser-chat.png)
 
+## Teams desktop notifications
+
+In **Agents → Team**, choose **Enable desktop notifications** and allow the browser
+permission prompt. Browser permission alone does not opt in; the app preference is
+stored for this browser origin and survives reloads. Disable it from the same control.
+Notifications contain only generic action/result wording. A visible live chat
+suppresses alerts; a hidden tab or a visible unrelated saved session can receive them.
+A connected, open chat page and running Pi are required. Background-tab throttling
+can delay or miss a notice.
+There is no Web Push or delivery after the page/browser closes.
+
+For Safari on macOS, use the current macOS Safari on a secure context (HTTPS) or
+local origin such as `http://localhost`. Enable notifications from the Team control,
+then allow notifications for this site in Safari and allow Safari notifications in
+**System Settings → Notifications**. macOS Focus and notification presentation
+settings may suppress or defer banners. Permission and app opt-in are scoped to the
+origin; changing host, scheme, or port may require enabling again. Automated browser
+stub tests cover permission and event handling, but are not native Safari/macOS
+verification; native delivery has not been verified here.
+
 ## More details
 
 The browser connects to Pi on your own machine. Messages you send still go

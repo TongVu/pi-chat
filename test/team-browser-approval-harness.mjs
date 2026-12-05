@@ -7,7 +7,7 @@ import { registerChatExtension } from "../src/index.ts";
 import { createAgentTeam, prepareTeamWorkspace } from "../src/agent-team.ts";
 
 const user = content => ({ type: "message", id: randomUUID(), message: { role: "user", content } });
-export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans = false, gitFixture = false } = {}) {
+export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans = false, gitFixture = false, pauseBackend = false, unacknowledgedBackend = false, reviewableNoApply = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "pi-browser-team-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repo = gitFixture ? join(root, "original") : root;
@@ -24,6 +24,26 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "Seed disposable Apply fixture");
   }
   const marker = join(root, "runner-launch.log"), branch = [];
+  let clockNow = 0;
+  const clockJobs = new Set();
+  const clock = {
+    now: () => clockNow,
+    schedule(callback, delayMs) {
+      const job = { at: clockNow + delayMs, callback };
+      clockJobs.add(job);
+      return () => clockJobs.delete(job);
+    },
+  };
+  const advanceClock = async (ms) => {
+    clockNow += ms;
+    for (;;) {
+      const due = [...clockJobs].filter(({ at }) => at <= clockNow).sort((a, b) => a.at - b.at)[0];
+      if (!due) break;
+      clockJobs.delete(due);
+      due.callback();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
   const handlers = new Map(), commands = new Map(), tools = new Map(), notices = [], deliveries = [], prompts = [];
   const check = { id: "browser-probe", observe: "The exact named candidate test appends its launch marker and assertion passes", expected: "One host invocation records exactly one pass", disposition: "required",
     selection: { file: "test/browser-approval-fixture.test.mjs", name: "browser fixture executes the bound assertion" } };
@@ -40,7 +60,7 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
   }, async () => {}, {
     getAgentDir: async () => root,
     createTeam: ({ captureBlocker, captureHandoff, ...options }) => team = createAgentTeam({
-      ...options, captureBlocker, captureHandoff,
+      ...options, captureBlocker, captureHandoff, clock,
       resolveRoleSettings: () => ({ model: { provider: "fixture", id: "offline" }, thinkingLevel: "off" }),
       prepare: async ({ workspace: existing }) => {
         if (existing) return existing;
@@ -50,7 +70,7 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
         return prepared;
       },
       inspectWorkspace: gitFixture ? undefined : async () => ({ files: " M test/browser-approval-fixture.test.mjs", diff: "diff --git a/test/browser-approval-fixture.test.mjs b/test/browser-approval-fixture.test.mjs\n+candidate test\n", truncated: false,
-        patchCheck: { status: "passed" }, changedFiles: [{ key: "fixture", path: "test/browser-approval-fixture.test.mjs", status: "M", start: 0, end: 92 }] }),
+        patchCheck: reviewableNoApply ? undefined : { status: "passed" }, changedFiles: [{ key: "fixture", path: "test/browser-approval-fixture.test.mjs", status: "M", start: 0, end: 92 }] }),
       identifyCandidate: gitFixture ? undefined : async () => {
         const hash = createHash("sha256");
         const walk = async (dir, prefix = "") => {
@@ -69,6 +89,11 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
         return { subscribe(fn) { listener = fn; return () => { listener = undefined; }; }, dispose() {}, async prompt(text) {
           prompts.push(text);
           if (text.includes("Implement the backend")) {
+            if (unacknowledgedBackend) return new Promise(() => {});
+            if (pauseBackend) {
+              listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status: "blocked", report: "A concrete product decision is needed." }) }] } });
+              return;
+            }
             if (gitFixture) await writeFile(join(workspace, "checkout.txt"), "reviewed candidate bytes\n");
             await mkdir(join(workspace, "test"), { recursive: true });
             const body = candidateTest ?? `import test from "node:test"; import assert from "node:assert/strict"; import { appendFile } from "node:fs/promises"; test("browser fixture executes the bound assertion", async () => { await appendFile(${JSON.stringify(marker)}, "launched\\n"); assert.equal(6 * 7, 42); });\n`;
@@ -92,20 +117,22 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
   await commands.get("chat").handler("link", ctx);
   const opened = new URL(notices.findLast(text => text.includes("http://127.0.0.1:")).split(": ").at(-1));
   const headers = { Authorization: `Bearer ${opened.hash.slice(1)}`, Origin: opened.origin, "Content-Type": "application/json" };
-  const start = async (brief, { activate = true } = {}) => {
+  const start = async (brief, { activate = true, waitForVerification = true, waitForBackendPrompt = false } = {}) => {
     branch.push(user(`Please delegate this task: ${brief}`));
     await tools.get("pi_chat_delegate").execute("prepare", { action: "prepare", brief }, undefined, undefined, ctx);
     branch.push(user("Start team"));
     await tools.get("pi_chat_delegate").execute("confirm", { action: "confirm" }, undefined, undefined, ctx);
-    await waitUntil(() => team.snapshot().verification?.status === "awaiting");
-    if (activate) activateVerification();
+    await waitUntil(() => waitForBackendPrompt ? prompts.some((text) => text.includes("Implement the backend"))
+      : waitForVerification ? team.snapshot().verification?.status === "awaiting"
+        : team.snapshot().roles.find(({ id }) => id === "backend")?.status === "paused");
+    if (activate && waitForVerification) activateVerification();
   };
   const activateVerification = () => {
     const blocker = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
     handlers.get("message_end")({ message: { ...blocker.message, role: "custom" } }, ctx);
   };
   const closeListener = () => fetch(`${opened.origin}/api/close`, { method: "POST", headers, body: "{}" });
-  return { root, repo, git: gitFixture ? git : undefined, get workspace() { return workspace; }, checkout, marker, siblingMarker: join(root, "sibling-launch.log"), secondMarker: join(root, "second-launch.log"), check, checks, secondCheck, team: () => team, branch, handlers, tools, ctx, headers, base: opened.origin, notices, deliveries, prompts, teardown, start, activateVerification, closeListener,
+  return { root, repo, git: gitFixture ? git : undefined, get workspace() { return workspace; }, checkout, marker, siblingMarker: join(root, "sibling-launch.log"), secondMarker: join(root, "second-launch.log"), check, checks, secondCheck, team: () => team, branch, handlers, tools, ctx, headers, base: opened.origin, notices, deliveries, prompts, teardown, start, activateVerification, closeListener, advanceClock,
     async reopen({ close = true } = {}) {
       if (close) await closeListener();
       await commands.get("chat").handler("link", ctx);

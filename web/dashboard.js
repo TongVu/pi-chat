@@ -379,14 +379,17 @@ function dashboardViewModel({ sessions, projects, view, project, statusFilter, s
   const matches = sessions.filter(({ name, cwd, bookmarked }) =>
     (view !== "bookmarks" || bookmarked) && (name.toLowerCase().includes(query) || cwd.toLowerCase().includes(query)));
   matches.sort((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status) || b.modified - a.modified);
-  const sidebarGroups = new Map();
+  const groups = new Map();
   for (const session of matches) {
-    if (!sidebarGroups.has(session.cwd)) sidebarGroups.set(session.cwd, []);
-    sidebarGroups.get(session.cwd).push(session);
+    if (!groups.has(session.cwd)) groups.set(session.cwd, []);
+    groups.get(session.cwd).push(session);
   }
   for (const cwd of projects) {
-    if (view !== "bookmarks" && !sidebarGroups.has(cwd) && cwd.toLowerCase().includes(query)) sidebarGroups.set(cwd, []);
+    if (view !== "bookmarks" && !groups.has(cwd) && cwd.toLowerCase().includes(query)) groups.set(cwd, []);
   }
+  // Order projects independently of their sessions' status and recency.
+  const sidebarGroups = new Map([...groups].sort(([a], [b]) =>
+    projectName(a).localeCompare(projectName(b)) || (a < b ? -1 : a > b ? 1 : 0)));
 
   // Search, bookmarks and project scope narrow the overview; the status and
   // attention filters narrow only the cards.

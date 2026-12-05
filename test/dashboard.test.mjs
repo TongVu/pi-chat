@@ -1347,6 +1347,39 @@ test("dashboard filters projects and cards by name or directory within the selec
   assert.equal(q("#message").textContent, "Check macOS Automation permissions.");
 });
 
+test("dashboard project order stays fixed when chat activity changes", async (t) => {
+  const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
+  const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");
+  const dom = new JSDOM(html, { url: "http://127.0.0.1:3456/#dashboard-test", runScripts: "outside-only" });
+  t.after(() => dom.window.close());
+  const alpha = "/work/repos/alpha";
+  const zeta = "/work/other/zeta";
+  const sessions = [
+    { id: "z", name: "Zeta chat", cwd: zeta, status: "ready", action: "focus" },
+    { id: "a", name: "Draft", cwd: alpha, status: "disconnected", action: "reopen", modified: 2 },
+    { id: "b", name: "Review", cwd: alpha, status: "disconnected", action: "reopen", modified: 1 },
+  ];
+  dom.window.fetch = async () => ({ ok: true, json: async () => ({ sessions }) });
+  dom.window.eval(`${tooltipScript}\n${script}`);
+  const { document } = dom.window;
+  const labels = (selector) => [...document.querySelectorAll(selector)].map((node) => node.textContent);
+  const titles = () => labels("#sessions .card h3");
+  const assertProjectOrder = () => {
+    assert.deepEqual(labels("#projects .project-heading .truncate"), ["alpha", "zeta"]);
+    assert.deepEqual(labels("#sessions .section h2"), ["alpha", "zeta"]);
+  };
+  await waitFor(() => titles().length === 3);
+  assertProjectOrder();
+  assert.deepEqual(titles(), ["Draft", "Review", "Zeta chat"]);
+
+  sessions[0].status = "disconnected";
+  sessions[2].status = "ready";
+  document.querySelector("#refresh").click();
+  await waitFor(() => titles()[0] === "Review");
+  assertProjectOrder();
+  assert.deepEqual(titles(), ["Review", "Draft", "Zeta chat"]);
+});
+
 test("dashboard status cards filter the current session list without narrowing the counts or sidebar", async (t) => {
   const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
   const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");

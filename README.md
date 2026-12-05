@@ -110,6 +110,8 @@ original chat unchanged.
 ### Chat in the browser and ask about a passage
 
 Read Markdown replies and code blocks, and send screenshots or text files.
+Type `/` in the composer to find `/model`, `/thinking`, and `/skill` (when skills are available).
+The first two open their controls without sending a message. `/skill` opens the skill list; choosing a skill inserts it into your draft.
 Label fenced code blocks `js`, `java`, `bash` (or `shell`), or `diff` to highlight them.
 To ask about a specific passage, select it and press **Enter** or click **Add annotation**.
 You can send several questions together, each with its quote. Keep a checklist or other

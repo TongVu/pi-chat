@@ -356,6 +356,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     sender, attachmentUi, status, setTooltip, isViewingLive,
     canStopReply: (id) => connected && isViewingLive() && busy && id === stoppableRequestId,
     stopReply: (requestId) => api("/api/chat/stop", { requestId }),
+    openModelControl: (command) => composerControls.openModelControl(command),
   });
   const composerControls = mountComposerControls(window, {
     api, status, setTooltip, isViewingLive,

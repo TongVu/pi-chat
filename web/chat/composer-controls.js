@@ -17,7 +17,7 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
   let compacting = false;
   let modelSettings;
   let activeModelOption;
-  let modelLoading = false;
+  let modelLoad;
   let modelChanging = false;
 
   function showContextDetails(open) {
@@ -103,7 +103,7 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
 
   function updateModelControls() {
     const connected = isConnected();
-    const unavailable = !connected || isBusy() || compacting || modelLoading;
+    const unavailable = !connected || isBusy() || compacting || !!modelLoad;
     const locked = unavailable || modelChanging;
     modelInput.disabled = locked || !modelSettings?.models.length;
     if (modelInput.disabled) hideModelOptions();
@@ -112,7 +112,7 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
       // Keep keyboard focus on the selected control while the change is in flight.
       button.setAttribute("aria-disabled", String(button.disabled || modelChanging));
     }
-    const message = modelLoading ? "Loading Pi’s settings…" : modelChanging ? "Changing settings…"
+    const message = modelLoad ? "Loading Pi’s settings…" : modelChanging ? "Changing settings…"
       : !connected ? "Disconnected from Pi." : locked ? "Wait for Pi to finish before changing settings." : "";
     const hint = $("chat-model-status");
     if (hint.textContent !== message) hint.textContent = message;
@@ -137,26 +137,42 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
     }
   }
 
-  modelToggle.addEventListener("click", async () => {
-    if (!modelPanel.hidden) return showModelPanel(false);
+  function openModelPanel() {
     showContextDetails(false);
     showModelPanel(true);
-    if (modelLoading || modelChanging) return;
-    modelLoading = true;
+    if (modelLoad || modelChanging) return modelLoad;
     modelError.textContent = "";
-    updateModelControls();
-    try {
-      modelSettings = await api("/api/session/model");
-      renderModelSettings();
-    } catch (error) {
+    modelLoad = api("/api/session/model").then((settings) => {
+      modelSettings = settings;
+    }).catch((error) => {
       modelSettings = undefined;
-      renderModelSettings();
       modelError.textContent = error.message;
-    } finally {
-      modelLoading = false;
+    }).finally(() => {
+      modelLoad = undefined;
+      renderModelSettings();
       updateModelControls();
-    }
+    });
+    updateModelControls();
+    return modelLoad;
+  }
+
+  modelToggle.addEventListener("click", () => {
+    if (modelPanel.hidden) void openModelPanel();
+    else showModelPanel(false);
   });
+
+  async function openModelControl(command) {
+    modelToggle.focus({ preventScroll: true });
+    await openModelPanel();
+    // Loading must not steal focus if the user leaves the panel or starts a new draft.
+    if (modelPanel.hidden || !isViewingLive() || document.activeElement !== modelToggle) return;
+    if (command === "model" && !modelInput.disabled) {
+      modelInput.focus({ preventScroll: true });
+      showModelOptions();
+    } else if (command === "thinking") {
+      effortGroup.querySelector('button[aria-pressed="true"][aria-disabled="false"]')?.focus({ preventScroll: true });
+    }
+  }
   async function changeModelSettings(change) {
     modelChanging = true;
     modelError.textContent = "";
@@ -255,6 +271,7 @@ export function mountComposerControls(window, { api, status, setTooltip, isBusy,
   });
 
   return {
+    openModelControl,
     get changing() { return compacting || modelChanging; },
     get compacting() { return compacting; },
     updateContext(usage, canCompact = compactAvailable) {

@@ -85,7 +85,7 @@ async function skillUiFixture(t, onRequest = async () => ({ ok: true, json: asyn
   return { ...f, posts };
 }
 
-test("Main skill picker triggers only on a complete prefix and selection does not send", async (t) => {
+test("Main slash menu opens the skill picker, and selecting a skill does not send", async (t) => {
   const posts = [];
   const f = await fixture(t, { chatFetch: async (path, body) => {
     if (path === "/api/response") return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false, skills: [{ name: "feynman", description: "Explain by analogy" }, { name: "feedback", description: "Review work" }] }) };
@@ -96,9 +96,18 @@ test("Main skill picker triggers only on a complete prefix and selection does no
   const list = f.$("chat-skill-options");
   const key = (name, extra = {}) => input.dispatchEvent(new f.window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...extra }));
   input.value = "/skil"; input.setSelectionRange(5, 5); input.dispatchEvent(new f.window.Event("input"));
-  assert.equal(list.hidden, true);
-  input.value = "/skill"; input.setSelectionRange(6, 6); input.dispatchEvent(new f.window.Event("input"));
+  const names = () => [...list.querySelectorAll("strong")].map((option) => option.textContent);
+  assert.deepEqual(names(), ["/skill"], "a partial command suggests /skill, not individual skills");
+  input.value = "/"; input.setSelectionRange(1, 1); input.dispatchEvent(new f.window.Event("input"));
+  assert.deepEqual(names(), ["/model", "/thinking", "/skill"]);
+  key("ArrowUp");
+  key("Enter");
+  assert.equal(input.value, "/skill");
+  assert.equal(input.selectionStart, 6);
+  assert.equal(f.window.document.activeElement, input);
+  assert.equal(posts.length, 0);
   assert.equal(list.hidden, false);
+  assert.deepEqual(names(), ["feynman", "feedback"]);
   assert.match(list.textContent, /feynman.*Explain by analogy/s);
   const scrolls = [];
   f.window.HTMLElement.prototype.scrollIntoView = function (options) { scrolls.push({ id: this.id, options }); };
@@ -155,7 +164,7 @@ test("Main skill trigger rejects false-positive tokens and stale caret positions
   const f = await skillUiFixture(t);
   const input = f.$("chat-input"), options = f.$("chat-skill-options");
   for (const [text, caret] of [
-    ["/skil", 5], ["/skills", 7], ["ask /skill", 10], [" /skill", 7], ["/skill topic", 6], ["/skill", 4],
+    ["/skills", 7], ["ask /skill", 10], [" /skill", 7], ["/skill topic", 6], ["/skill", 4],
   ]) {
     input.value = text;
     input.setSelectionRange(caret, caret);
@@ -991,6 +1000,68 @@ test("the composer model picker shows supported efforts and only allows changes 
   effort("low").dispatchEvent(new f.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   assert.equal(panel.hidden, true);
   assert.equal(f.window.document.activeElement, toggle);
+});
+
+test("composer slash commands open and focus the existing model and thinking controls without sending", async (t) => {
+  const sol = { key: "openai/sol", provider: "openai", label: "Sol" };
+  let settings = { model: sol, models: [sol], effort: "medium", efforts: ["low", "medium", "high"] };
+  const changes = [];
+  const messages = [];
+  const json = (data) => ({ ok: true, json: async () => data });
+  const f = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false });
+    if (path === "/api/chat") { messages.push(body.text); return json({}); }
+    assert.equal(path, "/api/session/model");
+    if (body) { changes.push(body); settings = { ...settings, ...body }; }
+    return json(settings);
+  } });
+  const input = f.$("chat-input");
+  const suggestions = f.$("chat-skill-options");
+  const type = (text) => {
+    input.focus();
+    input.value = text;
+    input.setSelectionRange(text.length, text.length);
+    input.dispatchEvent(new f.window.Event("input"));
+  };
+  const key = (key) => input.dispatchEvent(new f.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  const panel = f.$("chat-model-panel");
+  const toggle = f.$("chat-model-toggle");
+  type("/");
+  assert.deepEqual([...suggestions.querySelectorAll("strong")].map((item) => item.textContent), ["/model", "/thinking"], "no /skill shortcut without a skill catalog");
+  type("/model");
+  key("Enter");
+  await tick();
+  assert.equal(input.value, "");
+  assert.equal(panel.hidden, false);
+  assert.equal(f.window.document.activeElement, f.$("chat-model"));
+  assert.equal(f.$("chat-model-options").hidden, false);
+  toggle.click();
+  type("/th");
+  suggestions.querySelector('[role="option"]').click();
+  await tick();
+  assert.equal(input.value, "");
+  assert.equal(panel.hidden, false);
+  assert.equal(f.window.document.activeElement.value, "medium");
+  const high = f.$("chat-effort").querySelector('button[value="high"]');
+  high.click();
+  await tick();
+  assert.equal(high.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(changes, [{ effort: "high" }]);
+  toggle.click();
+  type("/thinking");
+  key("Escape");
+  f.$("chat-send").click();
+  await tick();
+  assert.equal(panel.hidden, false, "submitting an exact command with the picker dismissed still opens the panel");
+  assert.equal(f.window.document.activeElement, high);
+  assert.deepEqual(messages, [], "commands never reach the chat endpoint");
+  toggle.click();
+  type("/model documentation");
+  assert.equal(suggestions.hidden, true);
+  key("Enter");
+  await tick();
+  assert.deepEqual(messages, ["/model documentation"]);
+  assert.equal(panel.hidden, true);
 });
 
 test("composer shows live context usage and compacts only after confirmation while idle", async (t) => {

@@ -47,20 +47,27 @@ test("Browser Teams approval stays pending across turn end and listener reopen b
 
 test("Browser Teams approval requires the authentic Main handoff and a protected operator request", async (t) => {
   const h = await createBrowserTeamHarness(t);
-  await h.start("Require authenticated operator approval");
+  await h.start("Require authenticated operator approval", { activate: false });
   const pending = h.team().snapshot();
+  const boundRequest = { taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
+    verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: h.check.id, ...h.check.selection }] } };
+  const verify = (params) => h.tools.get("pi_chat_team").execute("verify", params, undefined, undefined, h.ctx);
+  await assert.rejects(() => verify(boundRequest), /authentic current Main verification handoff/);
+  assert.equal(await readFile(h.marker, "utf8").catch(() => undefined), undefined);
+  h.activateVerification();
+  await assert.rejects(() => verify({ ...boundRequest, evidence: [{ id: h.check.id, status: "pass" }] }), /Supplied evidence is not accepted/);
   await assert.rejects(() => h.tools.get("pi_chat_team").execute("verify", {
     taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
     verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: h.check.id, file: h.check.selection.file, name: "substituted candidate test" }] },
   }, undefined, undefined, h.ctx), /exactly match the frozen required plan/);
   assert.equal((await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json()).verificationApproval, undefined,
     "substituted selection did not stage any browser request");
-  await h.tools.get("pi_chat_team").execute("verify", {
-    taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
-    verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: h.check.id, ...h.check.selection }] },
-  }, undefined, undefined, h.ctx);
+  await verify(boundRequest);
   const summary = await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json();
   const id = summary.verificationApproval.requestId;
+  const packet = await (await fetch(`${h.base}/api/team/verification-approval?requestId=${id}`, { headers: h.headers })).json();
+  assert.equal(packet.candidateId, pending.verification.binding.candidateId);
+  assert.deepEqual(packet.checks, [h.check]);
   assert.equal((await fetch(`${h.base}/api/team/verification-approval?requestId=${id}`)).status, 401);
   assert.equal((await fetch(`${h.base}/api/team/verification-approval?requestId=${id}`, { headers: { ...h.headers, Authorization: "Bearer retired-token" } })).status, 401);
   assert.equal((await postDecision({ ...h, headers: { ...h.headers, Origin: "http://other.invalid" } }, id, "approve")).status, 403);
@@ -106,24 +113,74 @@ test("Browser decline records a receipt and tells Main without execution or repa
   const h = await createBrowserTeamHarness(t);
   await h.start("Decline verification without assigning repair");
   const pending = h.team().snapshot();
+  const promptCount = h.prompts.length;
   await h.tools.get("pi_chat_team").execute("verify", {
     taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
     verify: { stage: "verify", candidateId: pending.verification.binding.candidateId, tests: [{ id: h.check.id, ...h.check.selection }] },
   }, undefined, undefined, h.ctx);
   const summary = await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json();
   const requestId = summary.verificationApproval.requestId;
+  assert.equal(summary.verificationApproval.state, "pending");
+  assert.equal(h.prompts.length, promptCount);
+  assert.equal(await readFile(h.marker, "utf8").catch(() => undefined), undefined);
   const response = await postDecision(h, requestId, "decline");
   assert.equal(response.status, 200);
   assert.equal((await response.json()).receipt.decision, "decline");
   for (let i = 0; i < 200 && h.team().snapshot().verification.status === "awaiting"; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(h.team().snapshot().verification.status, "not-run");
   assert.match(h.team().snapshot().verification.results[0].details, /operator declined/);
-  const handoff = h.deliveries?.findLast?.(({ message }) => message.customType === "pi-chat-team-blocker");
+  const handoff = h.deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
   assert.ok(handoff);
   assert.match(handoff.message.content, /not a code defect/);
+  for (const target of [{}, { returnTo: "frontend" }]) {
+    await assert.rejects(() => h.tools.get("pi_chat_team").execute("direction", {
+      taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
+      role: "testLead", text: "Repair the underlying implementation", ...target,
+    }, undefined, undefined, h.ctx), /execution approval and trust are prerequisites/);
+  }
+  assert.equal(h.prompts.length, promptCount);
+  assert.equal(h.team().snapshot().repair.dispatched, 0);
+  assert.equal(h.team().snapshot().disposition, undefined);
   assert.equal(h.team().snapshot().applyToken, undefined);
   assert.equal(await readFile(h.marker, "utf8").catch(() => undefined), undefined);
   assert.notEqual((await postDecision(h, requestId, "approve")).status, 200);
+
+  const coordinate = (params) => h.tools.get("pi_chat_team").execute("call", params, undefined, undefined, h.ctx);
+  const text = "Request fresh Teams verification";
+  const freshRequest = { taskId: pending.taskId, round: pending.round, pause: pending.verification.binding.pause,
+    role: "testLead", text, userDecision: true };
+  const ledger = h.team().snapshot().repair;
+  await assert.rejects(() => coordinate(freshRequest), /latest user's exact new substantive decision/);
+  h.branch.push({ id: "request-fresh-browser-verification", type: "message", message: { role: "user", content: text } });
+  h.ctx.isProjectTrusted = () => false;
+  await assert.rejects(() => coordinate(freshRequest), /Restore project trust/);
+  h.ctx.isProjectTrusted = () => true;
+  const requests = await Promise.allSettled([coordinate(freshRequest), coordinate(freshRequest)]);
+  assert.equal(requests.filter(({ status }) => status === "fulfilled").length, 1);
+  assert.match(requests.find(({ status }) => status === "rejected").reason.message, /no longer current/);
+  const fresh = h.team().snapshot();
+  assert.equal(fresh.verification.status, "awaiting");
+  assert.notEqual(fresh.verification.binding.pause, pending.verification.binding.pause);
+  assert.equal(fresh.verification.binding.candidateId, pending.verification.binding.candidateId);
+  assert.deepEqual(fresh.acceptanceChecks, pending.acceptanceChecks);
+  assert.deepEqual(fresh.verification.results, []);
+  assert.deepEqual(fresh.repair, ledger);
+  assert.equal(h.prompts.length, promptCount);
+  assert.equal(fresh.applyToken, undefined);
+  assert.equal(fresh.disposition, undefined);
+  await assert.rejects(() => coordinate(freshRequest), /no longer current/);
+  assert.equal((await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json()).verificationApproval.state, "declined");
+  const newVerify = { taskId: fresh.taskId, round: fresh.round, pause: fresh.verification.binding.pause,
+    verify: { stage: "verify", candidateId: fresh.verification.binding.candidateId, tests: [{ id: h.check.id, ...h.check.selection }] } };
+  await assert.rejects(() => coordinate(newVerify), /authentic current Main verification handoff/);
+  h.activateVerification();
+  await coordinate(newVerify);
+  const replacement = (await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json()).verificationApproval;
+  assert.equal(replacement.state, "pending");
+  assert.notEqual(replacement.requestId, requestId);
+  assert.notEqual((await postDecision(h, requestId, "approve")).status, 200);
+  assert.equal(await readFile(h.marker, "utf8").catch(() => undefined), undefined);
+  assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
 });
 
 test("Browser decisions cannot cross a task round pause branch or session boundary", async (t) => {
@@ -248,6 +305,12 @@ test("Browser test approval and successful verification never apply candidate ch
   assert.equal(await readFile(h.marker, "utf8"), "launched\n");
   assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
   assert.equal(final.disposition, undefined, "approval and verification do not apply or discard");
+  await assert.rejects(() => h.tools.get("pi_chat_team").execute("finish", {
+    taskId: final.taskId, round: final.round, finish: "apply",
+  }, undefined, undefined, h.ctx), /Ask the user to confirm in Main chat/);
+  assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
+  assert.equal(h.team().snapshot().disposition, undefined);
+  assert.equal(h.team().validateApplyToken(final.applyToken), true, "rejected Main action does not use the token");
   const summaryAfter = await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json();
   assert.match(summaryAfter.verificationApproval.receipt.message, /No changes were applied/);
 });

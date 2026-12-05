@@ -13,6 +13,18 @@ const verificationLabels = {
   verified: "Verified by Main",
 };
 const observedLabels = { pass: "Pass", fail: "Fail", "not run": "Not run" };
+const repairStopLabels = { budget: "round budget exhausted", "no-progress": "two consecutive attempts without meaningful progress" };
+
+function repairStatus(repair, paused) {
+  if (!repair?.dispatched) return "";
+  const stop = repairStopLabels[repair.stop];
+  const title = stop ? `Automatic dispatches stopped: ${stop}` : "Automatic repair and recovery";
+  return [
+    `${title} (${repair.dispatched}/${repair.limit} dispatched; no-progress streak ${repair.noProgress}).`,
+    paused && `Last meaningful result: ${repair.lastMeaningful ?? "none"}.`,
+    paused && repair.pending && `Last pending operation: ${repair.pending}.`,
+  ].filter(Boolean).join(" ");
+}
 
 export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
   const { document } = window;
@@ -29,7 +41,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   const cards = new Map();
   let selected, saved = false, opened = false, supported = false, helpersAvailable = false, disconnected = false, unavailable = false;
   let snapshot, pending = false, actionError = "", selection = 0;
-  let approvalSummary, approvalPacket, approvalSubmitting, approvalOpen = false, approvalLoad = 0;
+  let approvalSummary, approvalPacket, approvalBinding, approvalSubmitting, approvalOpen = false, approvalLoad = 0;
   let autoDelegate, savingAutoDelegate = false;
   let transcriptRole, renderedMessages = [];
   const planSection = $("team-planned-changes"), planList = $("team-planned-changes-list");
@@ -297,7 +309,27 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     return button;
   }
 
+  function approvalPending() {
+    return snapshot?.phase === "active" && snapshot.verification?.status === "awaiting" && approvalSummary?.state === "pending";
+  }
+
+  function currentApprovalBinding() {
+    const binding = snapshot?.verification?.binding;
+    if (!binding) return undefined;
+    return JSON.stringify([binding.taskId, binding.round, binding.stage, binding.pause, binding.candidateId]);
+  }
+
   function syncViews() {
+    // A repair clears the binding; reopening verification replaces its pause even
+    // on the same candidate. The host may still report the previous request's receipt.
+    const leftReview = approvalOpen && snapshot?.phase === "active" &&
+      (!snapshot.verification || (approvalBinding !== undefined && approvalBinding !== currentApprovalBinding()));
+    const restoreFocus = leftReview && approvalView.contains(document.activeElement);
+    if (leftReview) {
+      approvalOpen = false;
+      approvalLoad++;
+      clearApprovalPacket();
+    }
     const showApproval = approvalOpen && !saved;
     const approvalChanged = approvalView.hidden === showApproval;
     approvalView.hidden = !showApproval;
@@ -311,7 +343,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     resultView.hidden = !showResult;
     resultButton.hidden = !hasResult;
     const approvalButton = $("team-open-approval");
-    approvalButton.hidden = !approvalSummary || approvalSummary.state !== "pending";
+    approvalButton.hidden = !approvalPending();
     approvalButton.disabled = disconnected || approvalSubmitting === approvalSummary?.requestId;
     syncApprovalDecision();
     applyButton.hidden = !(hasResult && phase === "done" && snapshot.applyToken);
@@ -320,6 +352,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     cancelStart.disabled = pending || disconnected;
     stop.disabled = pending || disconnected;
     if (changed || approvalChanged) onViewChange();
+    if (restoreFocus) focusMain();
   }
 
   function render() {
@@ -389,8 +422,8 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       copyWorkspace.disabled = !path;
       resultViewer.render(result);
     }
-    const waiting = snapshot.roles.filter(({ status }) => status === "paused").length;
-    const attention = waiting ? "Blocked · see Main chat" : "";
+    const waiting = phase === "active" && snapshot.roles.some(({ status }) => status === "paused");
+    const attention = waiting ? (verification?.status === "awaiting" ? "Awaiting verification · see Main chat" : "Blocked · see Main chat") : "";
     if ($("team-attention").textContent !== attention) $("team-attention").textContent = attention;
     $("team-attention-dot").hidden = !waiting;
     const preStart = phase === "idle" || phase === "starting";
@@ -398,7 +431,9 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     stop.hidden = phase !== "active";
     stop.setAttribute("aria-label", "Discard unfinished team task");
     setTooltip(stop, "Discard unfinished team task and retain its workspace");
-    $("team-status").textContent = warning || (phase === "stopped" ? (disposition === "applied" ? "Applied. The workspace was retained." : disposition === "discarded" ? "Discarded. The workspace was retained." : "Team stopped. The workspace was retained.") : "");
+    const lifecycleNote = phase === "stopped" ? (disposition === "applied" ? "Applied. The workspace was retained." : disposition === "discarded" ? "Discarded. The workspace was retained." : "Team stopped. The workspace was retained.") : "";
+    const statusNote = [warning || lifecycleNote, phase === "active" && !disconnected && repairStatus(snapshot.repair, waiting)].filter(Boolean).join(" ");
+    if ($("team-status").textContent !== statusNote) $("team-status").textContent = statusNote;
     if (workspace && $("team-workspace").hidden) {
       $("team-workspace").hidden = false;
       $("team-paths").textContent = workspace.cwd;
@@ -427,7 +462,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     const blocker = $("team-blocker-note");
     blocker.hidden = role.status !== "paused";
     const duplicate = messages?.some(({ who, text }) => who === "Agent" && text === role.report);
-    blocker.textContent = blocker.hidden ? "" : [duplicate ? "" : role.report, "Give direction in Main chat."].filter(Boolean).join("\n");
+    blocker.textContent = blocker.hidden ? "" : [duplicate ? "" : role.report, "See Main chat for the next step."].filter(Boolean).join("\n");
     if (transcriptRole !== role.id) {
       transcriptRole = role.id;
       transcript.replaceChildren();
@@ -454,7 +489,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
 
   function syncApprovalDecision() {
     const matches = approvalPacket?.requestId && approvalPacket.requestId === approvalSummary?.requestId;
-    const enabled = approvalOpen && matches && !disconnected && approvalSummary.state === "pending" && approvalSubmitting !== approvalSummary.requestId;
+    const enabled = approvalOpen && matches && !disconnected && approvalPending() && approvalSubmitting !== approvalSummary.requestId;
     for (const choice of choices) choice.disabled = !enabled;
     $("team-approval-submit").disabled = !enabled || !choices.some(choice => choice.checked);
     const receipt = matches ? approvalSummary.receipt : undefined;
@@ -527,12 +562,13 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
 
   async function openApproval() {
     const id = approvalSummary?.requestId;
-    if (!id || disconnected || approvalSummary.state !== "pending" || approvalSubmitting === id) return;
+    if (!id || disconnected || !approvalPending() || approvalSubmitting === id) return;
     approvalOpen = true;
+    approvalBinding = currentApprovalBinding();
     clearApprovalPacket();
     $("team-approval-error").textContent = "";
     const load = ++approvalLoad;
-    const current = () => approvalOpen && load === approvalLoad && approvalSummary?.requestId === id;
+    const current = () => approvalOpen && load === approvalLoad && approvalPending() && approvalSummary.requestId === id;
     syncViews();
     $("team-approval-title").focus();
     try {
@@ -557,7 +593,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     const requestId = approvalPacket?.requestId;
     const decision = choices.find(choice => choice.checked)?.value;
     if (!approvalOpen || disconnected || !requestId || requestId !== approvalSummary?.requestId ||
-        approvalSummary.state !== "pending" || approvalSubmitting === requestId || !decision) return;
+        !approvalPending() || approvalSubmitting === requestId || !decision) return;
     approvalSubmitting = requestId;
     $("team-approval-error").textContent = "";
     syncApprovalDecision();

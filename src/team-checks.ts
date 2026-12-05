@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdtemp, open, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,6 +88,31 @@ export async function validatePlannedTeamTest(check: Check, cwd: string, selecti
   return prepareTeamTest(check, cwd, selection, { allowMissing: true });
 }
 
+// Require a concrete, reviewable mismatch in the frozen file, not just an empty TAP
+// result. This intentionally does not interpret dynamic test names or execute the module.
+export async function corroborateTeamTestName(check: Check, cwd: string, selection: TeamTestSelection,
+  { line, observedName }: { line: number; observedName: string }) {
+  if (!Number.isSafeInteger(line) || line < 1 || typeof observedName !== "string" || !observedName.trim() ||
+      observedName.length > 180 || observedName === selection.name || /[\p{C}]/u.test(observedName)) return false;
+  const plan = await prepareTeamTest(check, cwd, selection).catch(() => undefined);
+  if (!plan || plan.registered) return false;
+  try {
+    const file = await open(plan.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size > 128 * 1024) return false;
+      const buffer = Buffer.alloc(stat.size + 1);
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+      if (bytesRead !== stat.size) return false;
+      const source = buffer.subarray(0, bytesRead).toString("utf8");
+      if (source.includes(selection.name)) return false;
+      const declaration = source.split(/\r?\n/)[line - 1] ?? "";
+      const names = [JSON.stringify(observedName), `'${observedName.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`];
+      return names.some((name) => new RegExp(`^test\\(\\s*${escapePattern(name)}\\s*,`).test(declaration));
+    } finally { await file.close(); }
+  } catch { return false; }
+}
+
 // Execute only the immutable host-shaped plan that was shown to the operator.
 // Test modules load candidate code as the local user. This is not a sandbox.
 export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, signal?: AbortSignal, canLaunch?: () => boolean | Promise<boolean>) {
@@ -123,7 +149,14 @@ export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, sig
     const method = registered ? "Registered host Node test" : "Approved candidate Node test";
     if (status === "pass") return { id: check.id, status, details: `${method}: one selected test passed (${name}). ${check.expected}` };
     if (status === "fail") return { id: check.id, status, details: `${method}: one selected test failed (${name}). Expected: ${check.expected}` };
-    return notRun("No matching named test completed with an observable result. Check trusted dependencies, test availability, and the execution deadline.");
+    const unresolved = notRun("No matching named test completed with an observable result. Check trusted dependencies, test availability, and the execution deadline.");
+    // A runner/import failure, cancellation, or absence of a completed TAP summary
+    // gives no authority to repair a test. A clean no-match is only a lead for Main.
+    if (!registered && code === 0 && /^TAP version \d+\r?$/m.test(stdout) &&
+        ["fail", "cancelled", "todo"].every((field) => [...stdout.matchAll(new RegExp(`^# ${field} (\\d+)\\r?$`, "gm"))].map((row) => row[1]).join() === "0")) {
+      return { ...unresolved, cleanNoMatch: true as const };
+    }
+    return unresolved;
   } catch { return notRun("The approved runner could not start in this host."); }
   finally { if (temp) await rm(temp, { force: true, recursive: true }).catch(() => {}); }
 }

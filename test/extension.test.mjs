@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
 import { startChatPage } from "../web/app.js";
+import { mountAgentTeam } from "../web/chat/team.js";
 import { createAgentTeam } from "../src/agent-team.ts";
 import { createHelperWorker } from "../src/helper-worker.ts";
 import { executeTeamTest, observedTeamTest, prepareTeamTest, registeredAcceptanceChecks } from "../src/team-checks.ts";
@@ -992,6 +993,12 @@ test("Teams blocks unsupported required checks before Backend starts", async (t)
     text: "Drop the unsupported criteria", coverageDecision: { criterionIds: ["full-suite", "walkthrough"] },
   }, undefined, undefined, f.ctx), /new user's exact/,
   "Main cannot make a coverage trade-off without a new matching user confirmation");
+  await assert.rejects(() => f.tools.get("pi_chat_team").execute("call", {
+    taskId: blockerPayload.taskId, round: blockerPayload.round, role: blockerPayload.role, pause: blockerPayload.pause,
+    text: "Implement without the unsupported requirements", returnTo: "backend",
+  }, undefined, undefined, f.ctx), /Only a paused final review/);
+  assert.equal(assignments.length, 2, "rejected Main actions do not dispatch a worker");
+  assert.equal(team.snapshot().repair.dispatched, 0);
   assert.equal(team.snapshot().verification, undefined);
   assert.equal(team.snapshot().applyToken, undefined);
 });
@@ -1080,10 +1087,12 @@ test(${JSON.stringify(chosenTest.name)}, async () => {
   await coordinate({ ...direction, text: "Check the existing default" });
   const repeat = await waitFor(2);
   const second = blocker(repeat);
-  assert.match(repeat.message.content, /Do not retry until the user responds/);
-  await assert.rejects(() => coordinate({ ...second, text: "Try indefinitely" }), /already tried/);
-  branch.push(user("answer", "Use the list view. Other private text."));
-  await coordinate({ ...second, text: "Use the list view" });
+  assert.match(repeat.message.content, /actual new substantive user decision/);
+  await assert.rejects(() => coordinate({ ...direction, text: "Replay old pause" }), /no longer current/);
+  await assert.rejects(() => coordinate({ ...second, text: "Use the list view", userDecision: true }), /latest user's exact new substantive decision/);
+  await coordinate({ ...second, requestDecision: { question: "Which view should be the default?", choices: ["Use the list view.", "Use the card view."] } });
+  branch.push(user("answer", "Use the list view."));
+  await coordinate({ ...second, text: "Use the list view.", userDecision: true });
   const verificationHandoff = await waitFor(3);
   assert.equal(verificationHandoff.message.customType, "pi-chat-team-blocker");
   await f.run();
@@ -1219,7 +1228,8 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
     const selection = { file: "test/evidence.test.mjs", name: "the selected acceptance assertion passes" };
     const check = { id: "evidence", observe: "The selected top-level test asserts the specified behavior", expected: "The expected behavior is observed", disposition: "required", selection };
     const deliveries = [], assignments = [], branch = [{ id: `user-${mode}`, type: "message", message: { role: "user", content: `Verify ${mode}` } }];
-    let team, uiCalls = 0;
+    let team, uiCalls = 0, writes = 0;
+    const wrongName = "some unrelated test name";
     const fixtureApp = fixture(t, {
       sendMessage(message, options) { deliveries.push({ message, options }); },
       createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
@@ -1234,11 +1244,17 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
           let listener;
           return { subscribe(fn) { listener = fn; return () => { listener = undefined; }; }, dispose() {}, async prompt(text) {
             assignments.push(text);
-            if (text.includes("Implement the backend") && mode !== "missing") {
+            const owner = mode === "no-match" ? "implement and wire the frontend" : "Implement the backend";
+            if (text.includes(owner) && mode !== "missing") {
               await mkdir(join(workspace, "test"), { recursive: true });
-              const actualName = mode === "no-match" ? "some unrelated test name" : selection.name;
-              const topLevel = mode === "no-match" ? `await writeFile(${JSON.stringify(marker)}, "module-loaded");` : "";
-              await writeFile(join(workspace, selection.file), `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { writeFile } from "node:fs/promises";\n${topLevel}\ntest(${JSON.stringify(actualName)}, async () => { await writeFile(${JSON.stringify(marker)}, "test-ran"); assert.equal(6 * 7, 42); });\n`);
+              const first = writes++ === 0;
+              const actualName = (mode === "no-match" && first) || mode === "runner-error" ? wrongName : selection.name;
+              const topLevel = mode === "no-match" && first ? `await writeFile(${JSON.stringify(marker)}, "module-loaded");`
+                : mode === "runner-error" ? `await writeFile(${JSON.stringify(marker)}, "runner-error"); throw new Error("fixture failed before registering tests");` : "";
+              const content = `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { writeFile } from "node:fs/promises";\n${topLevel}\ntest(${JSON.stringify(actualName)}, async () => { await writeFile(${JSON.stringify(marker)}, "test-ran"); assert.equal(6 * 7, 42); });\n`;
+              listener({ type: "tool_execution_start", toolCallId: "fixture-write", toolName: "team_write", args: { path: selection.file, content } });
+              await writeFile(join(workspace, selection.file), content);
+              listener({ type: "tool_execution_end", toolCallId: "fixture-write", toolName: "team_write", isError: false, result: { content: [{ type: "text", text: "Write complete" }] } });
             }
             const checksStage = text.includes('include "acceptanceChecks"');
             listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
@@ -1265,12 +1281,13 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
     await assert.rejects(() => tool.execute("call", { ...verifyParams, verify: { ...verifyParams.verify, tests: [{ ...verifyParams.verify.tests[0], name: "substituted at gate" }] } }, undefined, undefined, fixtureApp.ctx), /exactly match the frozen required plan/);
     await assert.rejects(() => tool.execute("call", { ...verifyParams, evidence: { caller: "pass" } }, undefined, undefined, fixtureApp.ctx), /Supplied evidence is not accepted/);
     assert.equal(uiCalls, 0, "substitution and caller evidence are rejected before any approval request");
-    fixtureApp.ctx.isProjectTrusted = () => true;
+    fixtureApp.ctx.isProjectTrusted = () => mode !== "trust-absent";
     fixtureApp.ctx.hasUI = true;
     fixtureApp.ctx.ui.custom = async (factory, options) => {
       uiCalls++;
       assert.equal(options.blocked.kind, "permission");
       let approved;
+      if (mode === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
       const component = factory({ terminal: { rows: 40 }, requestRender() {} }, { fg: (_color, text) => text },
         { matches: (input, key) => input === key }, (value) => { approved = value; });
       try {
@@ -1285,20 +1302,44 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
           component.handleInput("tui.select.pageDown");
         }
         const permission = pages.join(" ");
-        for (const text of [workspace, pending.verification.binding.candidateId, process.execPath, join(workspace, selection.file), selection.name, "Arguments:"]) {
+        for (const text of [workspace, team.snapshot().verification.binding.candidateId, process.execPath, join(workspace, selection.file), selection.name, "Arguments:"]) {
           assert.ok(permission.includes(text), `approval must show ${text}`);
         }
-        assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "the candidate module/test has not launched before the operator responds");
+        assert.equal(await readFile(marker, "utf8").catch(() => undefined), mode === "no-match" && uiCalls === 2 ? "module-loaded" : undefined,
+          "the bound test has not launched before the operator responds");
         if (mode === "trust-withdrawn") fixtureApp.ctx.isProjectTrusted = () => false;
         if (mode === "mutation") await writeFile(join(workspace, selection.file), `${await readFile(join(workspace, selection.file), "utf8")}\n// changed during approval\n`);
-        component.handleInput(mode === "declined" ? "tui.select.cancel" : "a");
+        if (mode === "timeout") t.mock.timers.tick(60_000);
+        else component.handleInput(mode === "declined" ? "tui.select.cancel" : "a");
         return approved;
-      } finally { component.dispose(); }
+      } finally {
+        component.dispose();
+        if (mode === "timeout") t.mock.timers.reset();
+      }
     };
-    // This fixture is explicitly exercising the legacy terminal approval fallback.
-    // Close the live browser listener before calling the authentic verify handoff.
+    const verify = (params = verifyParams) => tool.execute("call", params, undefined, undefined, fixtureApp.ctx);
+    const direct = (summary, returnTo, testNameRepair) => verify({ taskId: pending.taskId, round: pending.round, pause: summary.verification.binding.pause,
+      role: "testLead", text: "Repair the implementation so verification can continue", ...(returnTo && { returnTo }), ...(testNameRepair && { testNameRepair }) });
+    const originalPrompts = assignments.length;
+    // Exercise both explicit terminal fallback and a pending browser request that cannot fall back.
+    if (mode === "pending-browser") {
+      assert.match((await verify()).content[0].text, /awaiting the operator/);
+      assert.equal((await (await api()).json()).verificationApproval.state, "pending");
+    }
     const closed = await fetch(`${url.origin}/api/close`, { method: "POST", headers, body: "{}" });
     assert.equal(closed.status, 200);
+    if (mode === "pending-browser") {
+      await assert.rejects(() => verify(), /authentic current Main verification handoff/);
+      const waiting = team.snapshot();
+      await assert.rejects(() => direct(waiting, "frontend"), /Direction alone cannot verify/);
+      assert.equal(waiting.verification.status, "awaiting");
+      assert.equal(uiCalls, 0);
+      assert.equal(assignments.length, originalPrompts);
+      assert.equal(waiting.repair.dispatched, 0);
+      assert.equal(waiting.applyToken, undefined);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined);
+      return;
+    }
     let response;
     if (mode === "mutation") {
       await assert.rejects(() => tool.execute("call", verifyParams, undefined, undefined, fixtureApp.ctx), /candidate changed/);
@@ -1336,21 +1377,118 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
       assert.equal(uiCalls, 1);
       assert.match(outcome, /No matching named test result/);
       assert.equal(await readFile(marker, "utf8"), "module-loaded", "Node loaded the file, but the agreed top-level name did not match");
-    } else if (mode === "declined") {
+    } else if (mode === "runner-error") {
       assert.equal(uiCalls, 1);
-      assert.match(outcome, /approval declined/);
+      assert.match(outcome, /No matching named test result/);
+      assert.equal(await readFile(marker, "utf8"), "runner-error");
+    } else if (mode === "declined" || mode === "timeout") {
+      assert.equal(uiCalls, 1);
+      assert.match(outcome, /approval declined, cancelled, or timed out/);
       assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "declining approval launches no candidate test");
     } else {
-      assert.equal(uiCalls, 1);
-      assert.match(outcome, /Execution unavailable.*withdrawn/);
-      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "withdrawn trust prevents launch");
+      assert.equal(uiCalls, mode === "trust-absent" ? 0 : 1);
+      assert.match(outcome, /Execution unavailable.*trust.*absent or was withdrawn/);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined, "missing or withdrawn trust prevents launch");
     }
     const receipt = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
     assert.ok(receipt?.message.content.includes(outcome), "Main's not-run handoff reports the same distinct reason as the snapshot");
     if (mode === "missing") assert.match(receipt.message.content, /missing agreed test goes to the implementer responsible/);
-    if (mode === "declined" || mode === "trust-withdrawn") assert.match(receipt.message.content, /not a code defect/);
+    const finding = { id: check.id, candidateId: pending.verification.binding.candidateId, line: 5, observedName: wrongName };
+    if (mode === "no-match") {
+      const payload = JSON.parse(receipt.message.content.split("\n\n").at(-1));
+      assert.deepEqual(payload.testNameReviewIds, [check.id]);
+      assert.match(await readFile(join(workspace, selection.file), "utf8"), /test\("some unrelated test name"/);
+      await assert.rejects(() => direct(snapshot, "frontend"), /Direction alone cannot verify/);
+      await assert.rejects(() => direct(snapshot, "frontend", { ...finding, candidateId: "stale" }), /for that frozen criterion on this candidate/);
+      await assert.rejects(() => direct(snapshot, "frontend", { ...finding, line: 4 }), /could not be corroborated/);
+      assert.equal(assignments.length, originalPrompts);
+      await direct(snapshot, "frontend", finding);
+      const fresh = await waitForVerification(() => team.snapshot());
+      assert.equal(assignments.length, originalPrompts + 2, "one Frontend repair and one Architect re-review");
+      assert.match(assignments.at(-2), /Frontend implementer.*|implement and wire the frontend/);
+      assert.match(assignments.at(-2), /Restore the required frozen test/);
+      assert.match(assignments.at(-1), /Architecturally review the combined changes/);
+      assert.equal(fresh.repair.dispatched, 2);
+      assert.notEqual(fresh.verification.binding.candidateId, finding.candidateId);
+      assert.notEqual(fresh.verification.binding.pause, snapshot.verification.binding.pause);
+      assert.deepEqual(fresh.acceptanceChecks, [check]);
+      assert.deepEqual(fresh.verification.results, []);
+      assert.equal(fresh.applyToken, undefined);
+      assert.equal(uiCalls, 1, "the repair did not reuse or grant execution approval");
+      assert.equal(await readFile(marker, "utf8"), "module-loaded");
+      await assert.rejects(() => verify(), /stale/);
+      const freshVerify = { ...verifyParams, pause: fresh.verification.binding.pause,
+        verify: { ...verifyParams.verify, candidateId: fresh.verification.binding.candidateId } };
+      await assert.rejects(() => verify(freshVerify), /authentic current Main verification handoff/);
+      const freshHandoff = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
+      fixtureApp.handlers.get("message_end")({ message: { ...freshHandoff.message, role: "custom" } }, fixtureApp.ctx);
+      assert.match((await verify(freshVerify)).content[0].text, /verified/);
+      assert.equal(uiCalls, 2, "fresh verification required a new explicit invocation approval");
+      assert.equal(await readFile(marker, "utf8"), "test-ran");
+      assert.equal(team.snapshot().disposition, undefined);
+    }
+    if (mode === "runner-error") {
+      await assert.rejects(() => direct(snapshot, "frontend"), /Direction alone cannot verify/);
+      await assert.rejects(() => direct(snapshot, "frontend", finding), /requires an approved clean no-match/);
+      assert.equal(assignments.length, originalPrompts);
+      assert.equal(team.snapshot().repair.dispatched, 0);
+    }
+    if (["declined", "timeout", "trust-withdrawn", "trust-absent"].includes(mode)) {
+      assert.match(receipt.message.content, /not a code defect/);
+      await assert.rejects(() => direct(snapshot, "frontend"), /execution approval and trust are prerequisites/);
+      await assert.rejects(() => direct(snapshot), /execution approval and trust are prerequisites/);
+      await assert.rejects(() => direct(snapshot, "frontend", finding), /requires an approved clean no-match/);
+      assert.equal(assignments.length, originalPrompts);
+      assert.equal(team.snapshot().repair.dispatched, 0);
+    }
+    if (mode === "declined" || mode === "timeout") {
+      const text = "Request fresh Teams verification";
+      const request = { taskId: pending.taskId, round: pending.round, pause: snapshot.verification.binding.pause,
+        role: "testLead", userDecision: true, text };
+      assert.equal(JSON.parse(receipt.message.content.split("\n\n").at(-1)).approvalNotGranted, true);
+      await assert.rejects(() => verify(request), /latest user's exact new substantive decision/);
+      branch.push(mainUser(text));
+      assert.match((await verify(request)).content[0].text, /separate invocation approval/);
+      const fresh = team.snapshot();
+      assert.equal(fresh.verification.status, "awaiting");
+      assert.equal(fresh.verification.binding.candidateId, snapshot.verification.binding.candidateId);
+      assert.notEqual(fresh.verification.binding.pause, snapshot.verification.binding.pause);
+      assert.deepEqual(fresh.verification.results, []);
+      assert.deepEqual(fresh.acceptanceChecks, snapshot.acceptanceChecks);
+      assert.deepEqual(fresh.repair, snapshot.repair);
+      assert.equal(fresh.applyToken, undefined);
+      assert.equal(fresh.disposition, undefined);
+      assert.equal(assignments.length, originalPrompts);
+      assert.equal(uiCalls, 1, "a fresh gate has not requested or granted execution approval");
+      await assert.rejects(() => verify(request), /no longer current/);
+      await assert.rejects(() => verify(), /stale/);
+      const freshVerify = { ...verifyParams, pause: fresh.verification.binding.pause };
+      await assert.rejects(() => verify(freshVerify), /authentic current Main verification handoff/);
+      const freshHandoff = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
+      fixtureApp.handlers.get("message_end")({ message: { ...freshHandoff.message, role: "custom" } }, fixtureApp.ctx);
+      assert.match((await verify(freshVerify)).content[0].text, /not-run/);
+      assert.equal(uiCalls, 2, "the new invocation needs its own terminal permission even on identical candidate bytes");
+      await assert.rejects(() => verify({ ...request, pause: fresh.verification.binding.pause }), /latest user's exact new substantive decision/);
+      assert.equal(assignments.length, originalPrompts);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined);
+    }
+    if (mode === "trust-absent") {
+      const text = "Request fresh Teams verification";
+      const retryVerification = () => verify({ taskId: pending.taskId, round: pending.round, pause: snapshot.verification.binding.pause,
+        role: "testLead", userDecision: true, text });
+      branch.push(mainUser(text));
+      await assert.rejects(retryVerification, /execution approval and trust are prerequisites/);
+      fixtureApp.ctx.isProjectTrusted = () => true;
+      await retryVerification();
+      const fresh = await waitForVerification(() => team.snapshot());
+      assert.notEqual(fresh.verification.binding.pause, snapshot.verification.binding.pause);
+      assert.equal(fresh.repair.dispatched, 0, "restoring a recorded prerequisite is not repair");
+      assert.equal(assignments.length, originalPrompts + 1, "the decision requests only re-review");
+      assert.equal(uiCalls, 0, "restoring trust does not approve a test invocation");
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined);
+    }
   };
-  for (const scenario of ["missing", "no-match", "declined", "trust-withdrawn", "mutation", "pass"]) await runCase(scenario);
+  for (const scenario of ["missing", "no-match", "runner-error", "declined", "timeout", "trust-absent", "trust-withdrawn", "pending-browser", "mutation", "pass"]) await runCase(scenario);
 });
 
 test("Teams reports optional manual coverage unrun and completes on required evidence", async (t) => {
@@ -1429,117 +1567,388 @@ test("Teams reports optional manual coverage unrun and completes on required evi
   assert.equal(team.snapshot().disposition, undefined, "completion does not apply or discard the result");
 });
 
-for (const bounded of [false, true]) test(bounded
-  ? "Main chat bounds review repairs by candidate and implementer without a Continue message"
-  : "Main chat resolves an implementer blocker and returns a review defect to Frontend in the same round", async (t) => {
-  const messages = [], stages = [], workers = [];
-  const branch = [{ id: "request", type: "message", message: { role: "user", content: "Improve the dashboard" } }];
-  let reviews = 0, backendRuns = 0, candidateVersion = 0, team;
+async function teamRepairReplay(t) {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-team-repair-")));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  let team, nextInspection, now = 0, candidate = 0, delivery = 0, nextCall = 0;
+  const timers = new Set(), prompts = [], aborts = [], messages = [], branch = [];
   const f = fixture(t, {
+    getAgentDir: async () => cwd,
     sendUserMessage() { assert.fail("Teams must wake Main with a custom handoff, not a user message"); },
     sendMessage(message, options) { messages.push({ message, options }); },
-    createTeam: ({ captureBlocker, captureHandoff }) => team = createAgentTeam({
-      captureBlocker, captureHandoff, identifyCandidate: async () => `candidate-${candidateVersion}`,
-      prepare: async () => ({ cwd: "/tmp/team-result", head: "base" }),
-      inspectWorkspace: async () => ({ files: " M ui.js", diff: "patch", truncated: false }),
-      async openWorker() {
-        workers.push({});
-        let listener;
+    createTeam: ({ captureBlocker, captureHandoff, assistStaleEdit }) => team = createAgentTeam({
+      captureBlocker, captureHandoff, assistStaleEdit, identifyCandidate: async () => `fixture-candidate-${candidate}`,
+      prepare: async () => ({ cwd, head: "base" }),
+      inspectWorkspace: async () => {
+        const deferred = nextInspection;
+        nextInspection = undefined;
+        if (deferred) { deferred.entered = true; await deferred.promise; }
+        return { files: " M panel.test.mjs", diff: "isolated fixture diff", truncated: false };
+      },
+      clock: { now: () => now, schedule(callback, delayMs) {
+        const timer = { callback, at: now + delayMs };
+        timers.add(timer);
+        return () => timers.delete(timer);
+      } },
+      async openWorker({ writable }) {
+        const worker = Symbol("fixture worker");
+        let listener, active, stage;
         return {
           subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
-          dispose() {},
-          async prompt(text) {
-            const stage = text.includes("Architecturally review the combined changes") ? "review"
-              : text.includes('include "acceptanceChecks"') ? "checks"
-              : text.includes("Implement the backend") ? "backend"
-              : text.includes("implement and wire the frontend") ? "frontend"
-              : text.includes("smallest viable design") ? "design" : "scope";
-            stages.push({ stage, text });
-            if (stage === "backend" && text.includes("Main chat direction: Repair Backend")) candidateVersion++;
-            const blocked = stage === "backend" && ++backendRuns === 1 || stage === "review" && ++reviews <= (bounded ? 5 : 1);
-            listener({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({
-              status: blocked ? "blocked" : "done", report: blocked ? `Repair requested during ${stage} (review ${reviews})` : `Reviewed ${stage}`,
-              acceptanceChecks: stage === "checks" ? acceptanceChecks : undefined,
-            }) }] } });
+          dispose() { active?.resolve(); },
+          async abort() { aborts.push(active); active.resolve(); },
+          prompt(text) {
+            if (text.includes("Architecturally review the combined changes")) stage = "review";
+            else if (text.includes("Before edits, establish concrete observable acceptance checks")) stage = "checks";
+            else if (text.includes("Implement the backend share")) stage = "backend";
+            else if (text.includes("implement and wire the frontend")) stage = "frontend";
+            else if (text.includes("Define the smallest viable design")) stage = "design";
+            return new Promise((resolve) => {
+              const event = listener;
+              active = { worker, stage, text, writable, event, resolve, finish(status = "done", report = "Fixture work complete") {
+                const completion = status === "malformed" ? "not a completion object" : JSON.stringify({ status, report, ...(stage === "checks" && { acceptanceChecks }) });
+                event({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: completion }] } });
+                resolve();
+              } };
+              prompts.push(active);
+            });
           },
         };
       },
     }),
   });
   f.ctx.sessionManager.getBranch = () => branch;
-  const connect = () => {
-    const url = openedUrl(f.notices);
-    const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
-    return (body) => fetch(`${url.origin}/api/team`, { headers, ...(body && { method: "POST", body: JSON.stringify(body) }) });
-  };
   await f.run();
-  await startTeamsFromMain(f, branch, "Improve the dashboard");
-  const initialMessages = branch.length;
-  let delivered = 0;
-  const next = async (type = "pi-chat-team-blocker") => {
-    delivered++;
-    for (let i = 0; i < 100 && messages.length < delivered; i++) await delay(10);
-    assert.equal(messages.length, delivered, "exactly one delivery per pause or completion");
-    const { message, options } = messages.at(-1);
-    assert.equal(message.customType, type);
-    assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
-    return { message, payload: JSON.parse(message.content.split("\n\n").at(-1)) };
-  };
-  const direct = ({ taskId, round, role, pause }, text, returnTo) =>
-    f.tools.get("pi_chat_team").execute("call", { taskId, round, role, pause, text, returnTo }, undefined, undefined, f.ctx);
-  const implementer = await next();
-  assert.equal(implementer.payload.stage, "backend");
-  await f.run("close");
-  await direct(implementer.payload, "Follow the existing data contract");
-  const review = await next();
-  assert.equal(review.payload.stage, "review");
-  await f.run();
-  const request = connect();
-  const reopened = await (await request()).json();
-  assert.equal(reopened.roles.find(({ id }) => id === "architect").pause, review.payload.pause);
-  assert.equal(messages.length, delivered, "reopening does not resend the pending blocker");
-  await assert.rejects(() => direct(review.payload, "Invalid", "review"), /Only a paused final review/);
-  if (bounded) {
-    await direct(review.payload, "Repair Backend data handling", "backend");
-    const changed = await next();
-    assert.notEqual(changed.payload.reviewCandidateId, review.payload.reviewCandidateId);
-    await direct(changed.payload, "Repair Backend empty result handling", "backend");
-    const moved = await next();
-    assert.match(moved.message.content, /Eligible repair targets on this candidate: backend, frontend/);
-    await direct(moved.payload, "Fix the remaining view issue", "frontend");
-    const repeated = await next();
-    assert.equal(repeated.payload.reviewCandidateId, moved.payload.reviewCandidateId);
-    assert.notEqual(repeated.payload.report, moved.payload.report, "rewording a report is not progress");
-    assert.match(repeated.message.content, /Eligible repair targets on this candidate: backend\./);
-    await assert.rejects(() => direct(repeated.payload, "Retry without a change", "frontend"), /already tried/);
-    await direct(repeated.payload, "Repair Backend contract again", "backend");
-    const capped = await next();
-    assert.match(capped.message.content, /Do not retry until the user responds/);
-    await assert.rejects(() => direct(capped.payload, "Try another repair", "backend"), /automatic repair limit/);
-    await assert.rejects(() => direct(capped.payload, "Try the other target", "frontend"), /automatic repair limit/);
-    assert.equal(branch.length, initialMessages, "Main never needed a generic Continue message");
-    branch.push({ id: "decision", type: "message", message: { role: "user", content: "Use the existing list layout." } });
-    await direct(capped.payload, "Use the existing list layout", "frontend");
-  } else {
-    await direct(review.payload, "Fix the specific UI finding", "frontend");
+  await startTeamsFromMain(f, branch, "Improve the dashboard status panel");
+  const coordinate = (params) => f.tools.get("pi_chat_team").execute("call", params, undefined, undefined, f.ctx);
+  function startTool(prompt, toolName, args) {
+    const toolCallId = `tool-${++nextCall}`;
+    prompt.event({ type: "tool_execution_start", toolName, toolCallId, args });
+    return (text, isError = false) => prompt.event({ type: "tool_execution_end", toolName, toolCallId, isError, result: { content: [{ type: "text", text }] } });
   }
-  await assert.rejects(() => direct(review.payload, "Duplicate", "frontend"), /no longer current/);
-  const verification = await next();
-  assert.equal(verification.payload.verification.status, "awaiting");
-  assert.equal(team.snapshot().result, undefined);
-  assert.equal(team.snapshot().applyToken, undefined);
-  await team.submitEvidence(verification.payload.verification.binding, observedPass, () => true);
-  const { message, payload: handoff } = await next(teamHandoffType);
-  assert.match(message.content, /report back to the user now; do not wait/);
-  assert.equal(handoff.round, 1);
-  assert.equal(handoff.workspace.cwd, "/tmp/team-result");
-  assert.equal(workers.length, 4, "reuse all worker sessions");
-  assert.deepEqual(stages.map(({ stage }) => stage), ["design", "checks", "backend", "backend", "frontend", "review",
-    ...(bounded ? ["backend", "frontend", "review", "backend", "frontend", "review", "frontend", "review", "backend", "frontend", "review"] : []),
-    "frontend", "review"]);
-  assert.match(stages[3].text, /Main chat direction: Follow the existing data contract/);
-  assert.equal(handoff.directions.at(-1).role, "Frontend implementer");
-  assert.equal(branch.length, initialMessages + Number(bounded));
+  return {
+    cwd, f, team, branch, prompts, aborts, coordinate,
+    deferInspection() {
+      const { promise, resolve } = Promise.withResolvers();
+      const deferred = nextInspection = { entered: false, promise };
+      t.after(resolve);
+      return { entered: () => deferred.entered, release: () => resolve() };
+    },
+    async mutateCandidate(path, content) {
+      await writeFile(join(cwd, path), content);
+      return `fixture-candidate-${++candidate}`;
+    },
+    advance(ms) {
+      now += ms;
+      for (const timer of [...timers]) if (timer.at <= now) { timers.delete(timer); timer.callback(); }
+    },
+    async prompt(index, stage) {
+      const prompt = await waitFor(() => prompts[index], `Worker prompt ${index} (${stage}) was not dispatched`);
+      assert.equal(prompt.stage, stage);
+      return prompt;
+    },
+    async blocker(stage) {
+      const { message, options } = await waitFor(() => messages[delivery], `No Main handoff for ${stage}`);
+      delivery++;
+      assert.equal(message.customType, "pi-chat-team-blocker");
+      assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
+      const payload = JSON.parse(message.content.split("\n\n").at(-1));
+      assert.equal(payload.stage, stage);
+      return { message, payload };
+    },
+    direct({ taskId, round, role, pause }, text, extra = {}) { return coordinate({ taskId, round, role, pause, text, ...extra }); },
+    read(prompt, path, content) { startTool(prompt, "read", { path })(content); },
+    async write(prompt, path, content) {
+      assert.equal(prompt.writable, true);
+      const end = startTool(prompt, "team_write", { path, content });
+      await writeFile(join(cwd, path), content);
+      candidate++;
+      end("Write complete");
+    },
+    staleEdit(prompt, path) {
+      const detail = `Could not find edits[0] in ${path}. The oldText must match exactly including all whitespace and newlines.`;
+      startTool(prompt, "team_edit", { path, edits: [{ oldText: "older panel status", newText: "updated panel status" }] })(detail, true);
+      return detail;
+    },
+  };
+}
+
+test("Teams shares sixteen automatic dispatches across repair and recovery paths", async (t) => {
+  const h = await teamRepairReplay(t);
+  const initialUserEntries = h.branch.length;
+  const evidence = ["first design evidence", "second design evidence", "current panel contract"];
+  for (const [i, line] of evidence.entries()) await writeFile(join(h.cwd, `evidence-${i}.txt`), line);
+  const initial = await h.prompt(0, "design");
+  assert.equal(h.team.snapshot().repair.dispatched, 0);
+  h.advance(600_000);
+  assert.deepEqual(h.aborts, [initial]);
+  const watchdog = await h.prompt(1, "design");
+  assert.match(watchdog.text, /No meaningful progress for 10 minutes/);
+  h.read(watchdog, "evidence-0.txt", evidence[0]);
+  watchdog.finish("malformed");
+  const reportRetry = await h.prompt(2, "design");
+  assert.match(reportRetry.text, /No valid completion report/);
+  h.read(reportRetry, "evidence-1.txt", evidence[1]);
+  reportRetry.finish();
+  (await h.prompt(3, "checks")).finish();
+  const backend = await h.prompt(4, "backend");
+  assert.equal(h.team.snapshot().repair.dispatched, 2);
+  backend.finish("blocked", h.staleEdit(backend, "evidence-2.txt"));
+  const reread = await h.prompt(5, "backend");
+  assert.match(reread.text, /Re-read the current file.*smallest unique oldText/);
+  h.read(reread, "evidence-2.txt", evidence[2]);
+  reread.finish("blocked", h.staleEdit(reread, "evidence-2.txt"));
+  const assisted = await h.prompt(6, "backend");
+  assert.match(assisted.text, /Main chat confirmed the target is still a regular file/);
+  await h.write(assisted, "api.js", "export const status = 'ready';\n");
+  assisted.finish();
+  (await h.prompt(7, "frontend")).finish();
+  (await h.prompt(8, "review")).finish("blocked", "The panel still needs a UI correction.");
+  let review = await h.blocker("review");
+  assert.equal(review.payload.repair.dispatched, 4);
+  for (let i = 0; i < 6; i++) {
+    const before = review.payload;
+    const direction = h.direct(before, `Correct UI finding ${i}`, { returnTo: "frontend" });
+    await assert.rejects(() => h.direct(before, "Duplicate trigger", { returnTo: "backend" }), /direction is already pending|no longer current/);
+    await direction;
+    const repair = await h.prompt(9 + 2 * i, "frontend");
+    assert.equal(h.team.snapshot().repair.dispatched, 5 + 2 * i);
+    const content = `export const improvedStatus = 'correction ${i}';\n`;
+    await h.write(repair, "panel.js", content);
+    repair.finish();
+    const rereview = await h.prompt(10 + 2 * i, "review");
+    assert.equal(h.team.snapshot().repair.dispatched, 6 + 2 * i);
+    h.read(rereview, "panel.js", content);
+    rereview.finish("blocked", `Remaining UI defect after correction ${i}.`);
+    review = await h.blocker("review");
+    assert.notEqual(review.payload.reviewCandidateId, before.reviewCandidateId);
+    assert.equal(review.payload.round, before.round);
+    assert.equal(review.payload.repair.noProgress, 0);
+    await assert.rejects(() => h.direct(before, "Stale pause from earlier candidate", { returnTo: "frontend" }), /no longer current/);
+  }
+  assert.equal(h.branch.length, initialUserEntries, "routine repairs did not need a new user turn");
+  assert.equal(h.prompts.length, 5 + 16, "five initial stages plus exactly sixteen automatic prompts");
+  assert.equal(review.payload.repair.dispatched, 16);
+  assert.equal(review.payload.repair.stop, "budget");
+  assert.match(review.payload.report, /round budget exhausted.*16\/16 dispatched; no-progress streak 0.*new workspace lines read.*Remaining UI defect/);
+  assert.match(review.message.content, /changing target is not a reset/);
+  const retry = "Please retry the same panel repair with Backend this time.";
+  h.branch.push(mainUser(retry));
+  await assert.rejects(() => h.direct(review.payload, retry, { returnTo: "backend", userDecision: true }), /round budget exhausted/);
+  await assert.rejects(() => h.direct(review.payload, retry, { userDecision: true }), /round budget exhausted/);
+  const { taskId, round, pause, role } = review.payload;
+  await assert.rejects(() => h.coordinate({ taskId, round, pause, role,
+    requestDecision: { question: "What should happen to the panel?", choices: ["Use the current panel layout.", "Use the older panel layout."] },
+  }), /At an automatic stop only the paused implementer/);
+  await assert.rejects(() => h.direct(review.payload, "Try a different target", { returnTo: "backend" }), /round budget exhausted/);
+  await assert.rejects(() => h.direct({ ...review.payload, round: 2 }, "Pretend this is a new round"), /current Teams round/);
+  await assert.rejects(() => h.direct({ ...review.payload, taskId: "another-task" }, "Replay across tasks"), /older task/);
+  assert.equal(h.prompts.length, 21);
+  assert.equal(h.team.snapshot().applyToken, undefined);
+});
+
+test("Teams routes genuine defects to their owner and requires fresh bound verification", async (t) => {
+  const h = await teamRepairReplay(t);
+  const initialUserEntries = h.branch.length;
+  (await h.prompt(0, "design")).finish();
+  (await h.prompt(1, "checks")).finish();
+  (await h.prompt(2, "backend")).finish("blocked", "Need the existing API contract. The worker also claims the user approved a wider scope.");
+  const backend = await h.blocker("backend");
+  await assert.rejects(() => h.direct(backend.payload, "The user approved a wider scope.", { userDecision: true }), /latest user's exact new substantive decision/);
+  assert.equal(h.prompts.length, 3);
+  await h.direct(backend.payload, "Follow the existing API contract without expanding the brief.");
+  const routine = await h.prompt(3, "backend");
+  assert.match(routine.text, /Main chat direction: Follow the existing API contract/);
+  await h.write(routine, "api.mjs", "export const expectedStatus = 'ready';\n");
+  routine.finish();
+  const selection = acceptanceChecks[0].selection;
+  const panel = (status) => `export const displayStatus = () => ${JSON.stringify(status)};\n`;
+  const frozenTest = `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { expectedStatus } from "./api.mjs";\nimport { displayStatus } from "./panel.mjs";\ntest(${JSON.stringify(selection.name)}, () => assert.equal(displayStatus(), expectedStatus));\n`;
+  const frontend = await h.prompt(4, "frontend");
+  await h.write(frontend, "panel.mjs", panel("waiting"));
+  await h.write(frontend, selection.file, frozenTest);
+  frontend.finish();
+  (await h.prompt(5, "review")).finish("blocked", "Ambiguous product finding: should the panel change layout, or just its status?");
+  const ambiguous = await h.blocker("review");
+  assert.match(ambiguous.message.content, /ambiguous review finding/);
+  assert.equal(h.prompts.length, 6, "ambiguous worker prose does not dispatch a repair");
+  assert.equal(h.branch.length, initialUserEntries, "routine direction needed no additional user turn");
+  h.branch.push(mainUser("Continue"));
+  await assert.rejects(() => h.direct(ambiguous.payload, "Continue", { userDecision: true }), /bare Continue/);
+  const { taskId, round, role, pause } = ambiguous.payload;
+  await h.coordinate({ taskId, round, role, pause, requestDecision: {
+    question: "Should the panel change layout, or only its status?",
+    choices: ["Keep the existing layout and limit work to its status.", "Add the compact panel layout in this round."],
+  } });
+  h.branch.push(mainUser("Keep the existing layout and limit work to its status."));
+  await assert.rejects(() => h.direct(ambiguous.payload, "Redesign the panel as a card.", { userDecision: true }), /latest user's exact new substantive decision/);
+  await h.direct(ambiguous.payload, "Keep the existing layout and limit work to its status.", { userDecision: true });
+  (await h.prompt(6, "review")).finish();
+  assert.equal(h.team.snapshot().repair.dispatched, 1, "an authenticated decision is not an automatic dispatch");
+  assert.equal(h.team.snapshot().repair.noProgress, 0, "an authenticated decision adds no strike");
+  const first = await h.blocker("verify");
+  const binding = first.payload.verification.binding;
+  await assert.rejects(() => h.direct(first.payload, "Repair an unobserved defect", { returnTo: "frontend" }), /Direction alone cannot verify/);
+  await h.f.run("close");
+  h.f.ctx.hasUI = true;
+  h.f.ctx.isProjectTrusted = () => true;
+  let approvalCount = 0;
+  h.f.ctx.ui.custom = async (factory, options) => {
+    assert.equal(options.blocked.kind, "permission");
+    approvalCount++;
+    let answer;
+    const component = factory({ terminal: { rows: 40 }, requestRender() {} }, { fg: (_color, text) => text }, { matches: (input, key) => input === key }, (value) => { answer = value; });
+    try { component.handleInput("a"); return answer; } finally { component.dispose(); }
+  };
+  h.f.handlers.get("message_end")({ message: { ...first.message, role: "custom" } }, h.f.ctx);
+  await h.coordinate({ taskId: binding.taskId, round: binding.round, pause: binding.pause, verify: {
+    stage: "verify", candidateId: binding.candidateId, tests: [{ id: acceptanceChecks[0].id, ...selection }],
+  } });
+  assert.equal(approvalCount, 1);
+  const failed = await h.blocker("verify");
+  assert.equal(failed.payload.recovery, "defect");
+  assert.equal(failed.payload.verification.results[0].status, "fail");
+  assert.equal(failed.payload.verification.binding.candidateId, binding.candidateId);
+  assert.equal(h.prompts.length, 7, "a failed gate gives Main evidence, not permission to edit or Apply");
+  await h.direct(failed.payload, "Fix the incorrect status in the Frontend-owned panel without changing coverage.", { returnTo: "frontend" });
+  await assert.rejects(() => h.direct(failed.payload, "Route the old finding again", { returnTo: "backend" }), /no longer current/);
+  const fix = await h.prompt(7, "frontend");
+  await h.write(fix, "panel.mjs", panel("ready"));
+  fix.finish();
+  const review = await h.prompt(8, "review");
+  h.read(review, "panel.mjs", panel("ready"));
+  review.finish();
+  const fresh = await h.blocker("verify");
+  assert.equal(fresh.payload.verification.status, "awaiting");
+  assert.notEqual(fresh.payload.verification.binding.candidateId, binding.candidateId);
+  assert.notEqual(fresh.payload.pause, binding.pause);
+  assert.equal(fresh.payload.round, binding.round);
+  assert.deepEqual(fresh.payload.acceptanceChecks, acceptanceChecks);
+  assert.equal(await readFile(join(h.cwd, selection.file), "utf8"), frozenTest, "the repair changes implementation, not acceptance coverage");
+  assert.deepEqual(fresh.payload.verification.results, []);
+  await assert.rejects(() => h.team.submitEvidence(binding, observedPass, () => true), /stale/);
+  const nextBinding = fresh.payload.verification.binding;
+  await assert.rejects(() => h.coordinate({ taskId: nextBinding.taskId, round: nextBinding.round, pause: nextBinding.pause,
+    verify: { stage: "verify", candidateId: nextBinding.candidateId, tests: [{ id: acceptanceChecks[0].id, ...selection }] },
+  }), /authentic current Main verification handoff/);
+  assert.equal(approvalCount, 1, "repair cannot reuse the previous invocation approval");
+  assert.equal(h.team.snapshot().repair.dispatched, 3);
+  assert.equal(h.team.snapshot().applyToken, undefined);
+  assert.equal(h.team.snapshot().disposition, undefined);
+
+  for (const origin of ["review", "verify"]) {
+    const drift = await teamRepairReplay(t);
+    for (const [index, stage] of ["design", "checks", "backend", "frontend"].entries()) (await drift.prompt(index, stage)).finish();
+    const reviewPrompt = await drift.prompt(4, "review");
+    reviewPrompt.finish(origin === "review" ? "blocked" : "done", "Review of the original panel");
+    const original = (await drift.blocker(origin)).payload;
+    if (origin === "verify") {
+      await drift.team.submitEvidence(original.verification.binding, [{ id: acceptanceChecks[0].id, status: "fail", details: "The original panel displayed the wrong status." }], () => true);
+    }
+    const defect = origin === "verify" ? (await drift.blocker("verify")).payload : original;
+    const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
+    t.after(() => dom.window.close());
+    const $ = id => dom.window.document.getElementById(id);
+    const ui = mountAgentTeam(dom.window, { onViewChange() {}, async api(_path, body) {
+      assert.equal(body, undefined, "displaying a repair blocker must not submit a Teams action");
+      return drift.team.snapshot();
+    } });
+    await ui.refresh(true);
+    if (origin === "verify") assert.match($("team-task-checks-list").textContent, /The original panel displayed the wrong status/);
+    const acceptedCandidate = origin === "verify" ? defect.verification.binding.candidateId : defect.reviewCandidateId;
+    const deferred = drift.deferInspection();
+    const rejected = assert.rejects(() => drift.direct(defect, "Repair the finding on the original panel", { returnTo: "frontend" }), /reviewed candidate changed/);
+    await waitFor(deferred.entered, `Expected ${origin}-originated return to reach setup after its initial binding check`);
+    const replacement = await drift.mutateCandidate("panel.mjs", "export const panelStatus = 'external workspace change';\n");
+    assert.notEqual(replacement, acceptedCandidate);
+    deferred.release();
+    await rejected;
+    const updated = (await drift.blocker(origin)).payload;
+    assert.equal(drift.prompts.length, 5, `${origin} drift must not launch the implementer`);
+    assert.equal(updated.repair.dispatched, defect.repair.dispatched, `${origin} drift must not charge the round`);
+    assert.equal(updated.repair.noProgress, defect.repair.noProgress);
+    assert.notEqual(updated.pause, defect.pause);
+    assert.match(updated.report, /review it again|Re-review/i);
+    if (origin === "verify") {
+      assert.equal(updated.verification.status, "changed");
+      assert.deepEqual(updated.verification.results, []);
+      await assert.rejects(() => drift.team.submitEvidence(defect.verification.binding, observedPass, () => true), /stale/);
+    } else assert.equal(updated.reviewCandidateId, undefined);
+    await ui.refresh(true);
+    assert.equal($("team-attention").textContent, "Blocked · see Main chat");
+    if (origin === "verify") assert.equal($("team-task-checks-status").textContent, "Candidate changed · re-review required");
+    assert.doesNotMatch($("team-task-checks-list").textContent, /The original panel displayed the wrong status/);
+    assert.equal($("team-open-approval").hidden, true);
+    assert.equal($("team-apply-result").hidden, true);
+    await assert.rejects(() => drift.direct(defect, "Replay the stale defect", { returnTo: "frontend" }), /no longer current/);
+    await drift.direct(updated, "Review the changed panel without reusing the old finding.");
+    (await drift.prompt(5, "review")).finish();
+    const rebound = (await drift.blocker("verify")).payload;
+    assert.equal(rebound.verification.binding.candidateId, replacement);
+    assert.equal(rebound.round, defect.round);
+    assert.equal(rebound.verification.status, "awaiting");
+    assert.deepEqual(rebound.verification.results, []);
+    assert.deepEqual(rebound.acceptanceChecks, acceptanceChecks);
+    assert.equal(drift.team.snapshot().applyToken, undefined);
+    await ui.refresh(true);
+    assert.equal($("team-task-checks-status").textContent, "Awaiting Main verification");
+    assert.doesNotMatch($("team-task-checks-list").textContent, /Observed \(Fail\)/);
+    assert.equal($("team-open-approval").hidden, true, "fresh binding alone does not stage an invocation");
+    assert.equal($("team-apply-result").hidden, true);
+  }
+
+  const stopped = await teamRepairReplay(t);
+  (await stopped.prompt(0, "design")).finish();
+  (await stopped.prompt(1, "checks")).finish();
+  const initial = await stopped.prompt(2, "backend");
+  initial.finish("retry", "Investigating the empty-status representation.");
+  (await stopped.prompt(3, "backend")).finish("retry", "No new evidence about the status contract.");
+  (await stopped.prompt(4, "backend")).finish("blocked", "Product decision needed: represent empty status as null or as a distinct label?");
+  const halted = (await stopped.blocker("backend")).payload;
+  assert.equal(halted.repair.stop, "no-progress");
+  assert.equal(halted.repair.dispatched, 2);
+  assert.equal(halted.repair.noProgress, 2);
+  const authority = { taskId: halted.taskId, round: halted.round, role: halted.role, pause: halted.pause };
+  await assert.rejects(() => stopped.coordinate({ ...authority, requestDecision: {
+    question: "Which worker should retry this implementation?", choices: ["Try Backend again.", "Retarget the repair to Frontend."],
+  } }), /not procedural retries or routing/);
+  const choice = "Represent empty status as a null API value.";
+  stopped.branch.push(mainUser(choice));
+  await assert.rejects(() => stopped.direct(halted, choice, { userDecision: true }), /Automatic repair stopped/);
+  await stopped.coordinate({ ...authority, requestDecision: {
+    question: "How should the API represent an empty status?", choices: [choice, "Return a distinct no-status label."],
+  } });
+  await assert.rejects(() => stopped.direct(halted, choice, { userDecision: true }), /Automatic repair stopped/, "registration cannot bless an earlier reply");
+  stopped.branch.push(mainUser(choice));
+  await assert.rejects(() => stopped.direct(halted, choice, { userDecision: true, returnTo: "frontend" }), /Only a paused final review or verification/);
+  await assert.rejects(() => stopped.direct(halted, "Repeat the normal repair"), /Automatic repair stopped/);
+  const original = "export const emptyStatus = undefined;\n";
+  await writeFile(join(stopped.cwd, "api.mjs"), original);
+  await stopped.direct(halted, choice, { userDecision: true });
+  const scoped = await stopped.prompt(5, "backend");
+  assert.equal(scoped.worker, initial.worker);
+  assert.match(scoped.text, /Main chat direction: Represent empty status as a null API value/);
+  const beforeEdit = stopped.team.snapshot().repair;
+  assert.equal(beforeEdit.dispatched, halted.repair.dispatched, "the user choice and prompt launch do not spend a dispatch");
+  assert.equal(beforeEdit.noProgress, halted.repair.noProgress);
+  assert.equal(beforeEdit.stop, "no-progress");
+  await stopped.write(scoped, "api.mjs", original);
+  assert.deepEqual(stopped.team.snapshot().repair, beforeEdit, "a no-op write does not clear the stop");
+  await stopped.write(scoped, "api.mjs", "export const emptyStatus = null;\n");
+  const progressed = stopped.team.snapshot().repair;
+  assert.equal(progressed.dispatched, halted.repair.dispatched);
+  assert.equal(progressed.noProgress, 0);
+  assert.equal(progressed.stop, undefined);
+  assert.equal(progressed.lastMeaningful, "workspace content edited");
+  scoped.finish("blocked", "The null representation is implemented; another product choice remains unresolved.");
+  const nextBlocker = (await stopped.blocker("backend")).payload;
+  assert.equal(nextBlocker.repair.dispatched, progressed.dispatched, "Main receives the updated ledger without a refunded dispatch");
+  assert.equal(nextBlocker.repair.noProgress, 0);
+  assert.equal(nextBlocker.repair.stop, undefined);
+  await assert.rejects(() => stopped.direct(halted, choice, { userDecision: true }), /no longer current/);
+  await assert.rejects(() => stopped.direct(nextBlocker, choice, { userDecision: true }), /latest user's exact new substantive decision/);
+  assert.equal(stopped.prompts.length, 6);
+  assert.equal(stopped.team.snapshot().applyToken, undefined);
 });
 
 test("stop targets the active browser message, not queued, terminal, or later prompts", async (t) => {

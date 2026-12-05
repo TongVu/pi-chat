@@ -16,7 +16,7 @@ const packet = (requestId) => ({ requestId, worktree: "/tmp/candidate", candidat
   checks: [{ id: "direct-check", observe: "Run named assertion.", expected: "It passes.", selection: { file: "test/example.test.mjs", name: "checks behavior" } }],
   plans: [{ executable: "/usr/bin/node", args: ["--test", "--test-name-pattern", "checks behavior", "test/example.test.mjs"] }] });
 
-async function mounted(t, { afterTeam } = {}) {
+async function mounted(t, { afterTeam, repair } = {}) {
   const dom = new JSDOM(html, { url: "http://127.0.0.1:12345/?tab=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#test-token", runScripts: "outside-only" });
   t.after(() => dom.window.close());
   const { window } = dom, document = window.document;
@@ -31,7 +31,8 @@ async function mounted(t, { afterTeam } = {}) {
     if (path.startsWith("/api/team?")) {
       teamGets++;
       const value = afterTeam?.(teamGets) ?? { phase: "active", revision: teamGets, taskId: "task", round: 2, maxRounds: 3, mainChatManaged: true,
-        roles: [], acceptanceChecks: [], verification: { status: "awaiting" }, verificationApproval: { requestId: "request-A", state: "pending" } };
+        roles: [{ id: "testLead", name: "Test Lead", status: "paused" }], repair, acceptanceChecks: [],
+        verification: { status: "awaiting" }, verificationApproval: { requestId: "request-A", state: "pending" } };
       return json(value);
     }
     if (path.startsWith("/api/team/verification-approval?")) return json(packet("request-A"));
@@ -85,8 +86,11 @@ test("Teams shows an unverified browser review with candidate diffs and exact ho
 });
 
 test("Teams browser decisions require explicit submission and recover receipts without resending", async (t) => {
-  const f = await mounted(t);
+  const f = await mounted(t, { repair: { dispatched: 16, limit: 16, noProgress: 0, stop: "budget", lastMeaningful: "workspace content edited", pending: "read" } });
   await openReview(f);
+  assert.match(f.$("team-status").textContent, /round budget exhausted.*16\/16 dispatched; no-progress streak 0.*workspace content edited.*Last pending operation: read/);
+  assert.match(f.$("team-attention").textContent, /Awaiting verification/);
+  assert.equal(f.$("team-apply-result").hidden, true);
   const approve = f.document.querySelector('input[name="team-approval-decision"][value="approve"]');
   const decline = f.document.querySelector('input[name="team-approval-decision"][value="decline"]');
   assert.equal(approve.checked || decline.checked, false);
@@ -99,6 +103,7 @@ test("Teams browser decisions require explicit submission and recover receipts w
   assert.deepEqual(f.posts, [{ requestId: "request-A", decision: "approve" }]);
   assert.match(f.$("team-approval-receipt").textContent, /Approval recorded/);
   assert.equal(f.$("team-approval-submit").disabled, true);
+  assert.equal(f.$("team-apply-result").hidden, true, "execution approval does not expose Apply");
   f.$("team-approval-back").click();
   assert.equal(f.$("team-approval").hidden, true);
 });
@@ -143,13 +148,18 @@ async function mountReplacementScenario(t, { holdPacket = false } = {}) {
   t.after(() => window.close());
   const $ = id => window.document.getElementById(id);
   const held = Promise.withResolvers(), posts = [];
-  let requestId = "request-A";
+  let requestId = "request-A", candidateId = "candidate-A", repairing = false, declined = false, status = "awaiting", revision = 1, pause = 1;
   const team = mountAgentTeam(window, { onViewChange() {}, async api(path, body) {
-    if (path.startsWith("/api/team?")) return { phase: "active", revision: 1, taskId: "task", round: 2, roles: [], acceptanceChecks: [],
-      verification: { status: "awaiting" }, verificationApproval: { requestId, state: "pending" } };
+    if (path.startsWith("/api/team?")) return { phase: "active", revision, taskId: "task", round: 2,
+      roles: repairing ? [{ id: "frontend", name: "Frontend implementer", status: "working" }] : [], acceptanceChecks: [],
+      verification: repairing ? undefined : { status, binding: { taskId: "task", round: 2, stage: "verify", pause, candidateId } },
+      verificationApproval: repairing
+        ? { requestId, state: "completed", receipt: { decision: "approve", message: "Execution finished for the previous candidate." } }
+        : declined ? { requestId, state: "declined", receipt: { decision: "decline", message: "Declined; checks were not run." } }
+        : { requestId, state: "pending" } };
     if (path.startsWith("/api/team/verification-approval?")) {
       const id = new URL(path, window.location.href).searchParams.get("requestId");
-      return holdPacket && id === "request-A" ? held.promise : { ...packet(id), candidateId: `candidate-${id.at(-1)}` };
+      return holdPacket && id === "request-A" ? held.promise : { ...packet(id), candidateId };
     }
     posts.push(body);
     const receipt = { requestId: body.requestId, receipt: { decision: body.decision, message: `Decision for ${body.requestId}` } };
@@ -160,8 +170,44 @@ async function mountReplacementScenario(t, { holdPacket = false } = {}) {
   $("team-open-approval").click();
   await tick();
   assert.equal(team.viewingTeam(), true, "Main recognizes the standalone approval as a Teams view");
-  return { $, held, posts, team, approve: window.document.querySelector('input[value="approve"]'), async replace() { requestId = "request-B"; await team.refresh(true); } };
+  return { $, held, posts, team, approve: window.document.querySelector('input[value="approve"]'),
+    async startRepair() { repairing = true; revision++; await team.refresh(true); },
+    async recordDecline() { declined = true; status = "not-run"; revision++; await team.refresh(true); },
+    async requestFreshGate() { status = "awaiting"; pause++; revision++; await team.refresh(true); },
+    async replace({ sameCandidate = false } = {}) {
+      repairing = declined = false;
+      requestId = "request-B";
+      if (!sameCandidate) { candidateId = "candidate-B"; pause++; }
+      revision++;
+      await team.refresh(true);
+    } };
 }
+
+test("Teams requires a separate browser decision after reopening a declined verification", async (t) => {
+  const f = await mountReplacementScenario(t);
+  await f.recordDecline();
+  assert.match(f.$("team-approval-receipt").textContent, /Declined; checks were not run/);
+  assert.equal(f.$("team-approval-submit").disabled, true);
+  await f.requestFreshGate();
+  assert.equal(f.team.viewingTeam(), false, "the new pause supersedes the receipt even though the candidate is unchanged");
+  assert.equal(f.$("team-approval-receipt").hidden, true);
+  assert.equal(f.$("team-open-approval").hidden, true, "the fresh gate has not yet staged an invocation");
+  assert.equal(f.$("team-apply-result").hidden, true);
+  await f.replace({ sameCandidate: true });
+  assert.equal(f.$("team-open-approval").hidden, false);
+  f.$("team-open-approval").click();
+  await tick();
+  assert.equal(f.$("team-approval-candidate").textContent, "candidate-A");
+  assert.equal(f.$("team-approval-receipt").hidden, true);
+  assert.equal(f.$("team-approval-submit").disabled, true);
+  assert.deepEqual(f.posts, [], "opening the fresh gate and reviewing the invocation submit nothing");
+  f.approve.click();
+  assert.deepEqual(f.posts, [], "selecting Approve does not submit");
+  f.$("team-approval-submit").click();
+  await tick();
+  assert.deepEqual(f.posts, [{ requestId: "request-B", decision: "approve" }]);
+  assert.equal(f.$("team-apply-result").hidden, true);
+});
 
 test("Teams ignores a superseded packet fetch", async (t) => {
   const f = await mountReplacementScenario(t, { holdPacket: true });
@@ -181,7 +227,14 @@ test("A delayed decision receipt never decides the replacement request", async (
   f.approve.click();
   f.$("team-approval-submit").click();
   assert.deepEqual(f.posts, [{ requestId: "request-A", decision: "approve" }]);
+  await f.startRepair();
+  assert.equal(f.team.viewingTeam(), false, "the old approval view closes when the host clears verification for a repair");
+  assert.equal(f.$("team-open-approval").hidden, true);
+  assert.equal(f.$("team-approval-candidate").textContent, "");
+  assert.equal(f.$("team-approval-receipt").hidden, true);
+  assert.equal(f.$("team-apply-result").hidden, true);
   await f.replace();
+  assert.equal(f.$("team-open-approval").hidden, false);
   assert.equal(f.approve.checked, false);
   assert.equal(f.$("team-approval-submit").disabled, true);
   f.$("team-open-approval").click();

@@ -130,6 +130,367 @@ function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveA
   return { team, calls, disposed };
 }
 
+const minute = 60_000;
+function replayClock() {
+  let now = 0;
+  const timers = new Set();
+  return {
+    now: () => now,
+    pending: () => [...timers],
+    schedule(callback, delayMs) {
+      const timer = { at: now + delayMs, callback };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+    advance(minutes) {
+      const end = now + minutes * minute;
+      for (;;) {
+        const next = [...timers].filter(({ at }) => at <= end).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        now = next.at;
+        timers.delete(next);
+        next.callback();
+      }
+      now = end;
+    },
+  };
+}
+
+function watchdogReplay(cwd) {
+  const clock = replayClock(), prompts = [], aborts = [], blockers = [];
+  const team = createAgentTeam({
+    clock,
+    prepare: async () => ({ cwd, head: "base" }),
+    inspectWorkspace: async () => exampleChanges,
+    identifyCandidate: async () => "watchdog-candidate",
+    resolveRoleSettings: (role) => ({ model: { id: role } }),
+    captureBlocker: () => (blocker) => !!blockers.push(blocker),
+    openWorker: async ({ model, writable }) => {
+      let listener, active;
+      return {
+        subscribe(fn) {
+          listener = fn;
+          return () => { if (listener === fn) listener = undefined; };
+        },
+        prompt(text) {
+          const event = listener; // Retain the dispatch's listener even after unsubscribe.
+          return new Promise((resolve) => {
+            active = {
+              role: model.id, writable, text, event, resolve,
+              finish(report) {
+                event({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify(report) }] } });
+                resolve();
+              },
+            };
+            prompts.push(active);
+          });
+        },
+        abort() {
+          return new Promise((resolve) => aborts.push({ prompt: active, at: clock.now(), resolve }));
+        },
+        dispose() {
+          active?.resolve();
+          for (const abort of aborts) if (abort.prompt === active) abort.resolve();
+        },
+      };
+    },
+  });
+  return { team, clock, prompts, aborts, blockers };
+}
+
+async function replayUntil(condition, message) {
+  for (let i = 0; i < 5000; i++) {
+    if (condition()) return;
+    await turn();
+  }
+  assert.fail(message);
+}
+
+function replayToolStart(prompt, toolName, toolCallId, args) {
+  prompt.event({ type: "tool_execution_start", toolName, toolCallId, args });
+}
+
+function replayToolResult(prompt, toolName, toolCallId, text) {
+  prompt.event({ type: "tool_execution_end", toolName, toolCallId, isError: false, result: { content: [{ type: "text", text }] } });
+}
+
+test("Teams watchdog keeps progressing workers alive past the original deadline", async (t) => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-team-watchdog-")));
+  const { team, clock, prompts, aborts, blockers } = watchdogReplay(cwd);
+  t.after(async () => { team.close(); await rm(cwd, { recursive: true, force: true }); });
+  const stages = [
+    ["po", "scope"], ["architect", "design"], ["testLead", "checks"],
+    ["backend", "backend"], ["frontend", "frontend"], ["architect", "review"],
+  ];
+  for (const [, stage] of stages) await writeFile(join(cwd, `${stage}.txt`), `The agreed ${stage} contract is recorded here.\n`);
+  team.start("Implement and review the agreed change", undefined, false, { includeProductOwner: true });
+  for (const [i, [role, stage]] of stages.entries()) {
+    await replayUntil(() => prompts[i], `${stage} did not dispatch`);
+    const prompt = prompts[i];
+    assert.equal(prompt.role, role);
+    assert.equal(prompt.writable, role === "backend" || role === "frontend");
+    clock.advance(4);
+    const path = `${stage}.txt`;
+    const contents = await readFile(join(cwd, path), "utf8");
+    if (stage === "review") {
+      replayToolStart(prompt, "grep", "review-search", { pattern: "contract", path: "." });
+      replayToolResult(prompt, "grep", "review-search", `${path}:1: ${contents.trimEnd()}`);
+    } else {
+      replayToolStart(prompt, "read", `read-${stage}`, { path });
+      replayToolResult(prompt, "read", `read-${stage}`, contents);
+    }
+    await turn();
+    if (prompt.writable) {
+      clock.advance(4);
+      const changed = `The ${stage} implementation now meets its contract.\n`;
+      replayToolStart(prompt, "team_write", `write-${stage}`, { path, content: changed });
+      await writeFile(join(cwd, path), changed);
+      replayToolResult(prompt, "team_write", `write-${stage}`, `Successfully wrote ${Buffer.byteLength(changed)} bytes to ${path}`);
+      await turn();
+      clock.advance(2);
+    } else clock.advance(6);
+    assert.equal(aborts.length, 0, `${stage} aborted at the original 10-minute cutoff despite new workspace evidence at minute 4`);
+    // For writers, advance beyond even the read's renewed deadline: the edit must renew too.
+    clock.advance(prompt.writable ? 5 : 1);
+    assert.equal(aborts.length, 0, `${stage} aborted before its latest meaningful result expired`);
+    assert.equal(blockers.length, 0);
+    prompt.finish({ status: "done", report: `${stage} complete`,
+      ...(stage === "scope" && { plannedChanges: ["Implement the agreed change."] }),
+      ...(stage === "checks" && { acceptanceChecks: checks }),
+    });
+  }
+  await replayUntil(() => blockers.length, "review did not advance to candidate-bound verification");
+  assert.equal(prompts.length, stages.length);
+  assert.equal(blockers.length, 1);
+  assert.equal(blockers[0].stage, "verify");
+  assert.equal(blockers[0].verification.binding.candidateId, "watchdog-candidate");
+  assert.equal(team.snapshot().verification.status, "awaiting");
+  assert.equal(team.snapshot().applyToken, undefined);
+});
+
+async function makeWatchdogReplay(t) {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-team-watchdog-")));
+  const replay = watchdogReplay(cwd);
+  t.after(async () => { replay.team.close(); await rm(cwd, { recursive: true, force: true }); });
+  return { ...replay, cwd };
+}
+
+async function replayRead({ cwd }, prompt, path, id, offset) {
+  replayToolStart(prompt, "read", id, { path, ...(offset && { offset }) });
+  const text = await readFile(join(cwd, path), "utf8");
+  replayToolResult(prompt, "read", id, offset ? text.split("\n").slice(offset - 1).join("\n") : text);
+}
+
+async function replayWrite({ cwd }, prompt, path, id, content) {
+  replayToolStart(prompt, "team_write", id, { path, content });
+  await writeFile(join(cwd, path), content);
+  replayToolResult(prompt, "team_write", id, "Write complete");
+}
+
+function replayReadError(prompt, id, path = "private-input.txt") {
+  replayToolStart(prompt, "read", id, { path });
+  prompt.event({ type: "tool_execution_end", toolName: "read", toolCallId: id, isError: true, result: { content: [{ type: "text", text: "private error body" }] } });
+}
+
+async function replayFinish(prompts, index, extra = {}) {
+  await replayUntil(() => prompts[index], `prompt ${index} did not dispatch`);
+  prompts[index].finish({ status: "done", report: "Assignment complete", ...extra });
+}
+
+test("Teams watchdog expires on duplicate and no-op activity without losing edits", async (t) => {
+  const replay = await makeWatchdogReplay(t);
+  const { cwd, team, clock, prompts, aborts, blockers } = replay;
+  await writeFile(join(cwd, "notes.txt"), "private line one\nprivate line two\n");
+  await writeFile(join(cwd, "reverted.txt"), "original\n");
+  team.start("Preserve valid workspace changes when a worker stalls");
+  await replayFinish(prompts, 0);
+  await replayFinish(prompts, 1, { acceptanceChecks: checks });
+  await replayUntil(() => prompts[2], "Backend did not dispatch");
+  const backend = prompts[2];
+  clock.advance(1);
+  await replayRead(replay, backend, "notes.txt", "first-read");
+  clock.advance(1);
+  await replayWrite(replay, backend, "reverted.txt", "temporary", "first edit\n");
+  clock.advance(1);
+  await replayWrite(replay, backend, "retained.txt", "persist", "keep this change\n");
+  clock.advance(5);
+  await replayRead(replay, backend, "notes.txt", "overlap", 2);
+  replayToolStart(backend, "read", "format", { path: "notes.txt" });
+  replayToolResult(backend, "read", "format", "private line one  \nprivate line two \n\n");
+  replayToolResult(backend, "read", "format", "not a fresh result");
+  replayToolResult(backend, "read", "unmatched", "not matched to a start");
+  replayToolStart(backend, "grep", "overlap-search", { pattern: "line", path: "." });
+  replayToolResult(backend, "grep", "overlap-search", "notes.txt:2: private line two");
+  await replayWrite(replay, backend, "retained.txt", "no-op", "keep this change\n");
+  await replayWrite(replay, backend, "reverted.txt", "revert", "original\n");
+  replayReadError(backend, "failed-read");
+  backend.event({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "I am making excellent progress." }] } });
+  replayToolStart(backend, "team_write", "pending", { path: "secret-location.txt", content: "sensitive payload" });
+  clock.advance(4);
+  assert.equal(aborts.length, 0);
+  clock.advance(1);
+  assert.equal(aborts.length, 1);
+  assert.equal(aborts[0].at, 13 * minute);
+  assert.equal(aborts[0].prompt, backend);
+  assert.equal(await readFile(join(cwd, "retained.txt"), "utf8"), "keep this change\n");
+  assert.equal(await readFile(join(cwd, "reverted.txt"), "utf8"), "original\n");
+  backend.resolve();
+  aborts[0].resolve();
+  await replayUntil(() => prompts[3], "watchdog did not dispatch recovery");
+  assert.match(prompts[3].text, /Last meaningful result: workspace content edited\. Pending operation: team_write/);
+  replayReadError(prompts[3], "first");
+  replayReadError(prompts[3], "second");
+  assert.equal(aborts.length, 2, "ordinary identical errors still stop a turn");
+  prompts[3].resolve();
+  aborts[1].resolve();
+  await replayUntil(() => blockers[0], "ordinary repeated error did not pause");
+  assert.equal(prompts.length, 4, "ordinary repeated errors do not authorize recovery");
+  assert.match(blockers[0].report, /read failed twice/);
+  assert.equal(blockers[0].repair.dispatched, 1);
+  assert.equal(blockers[0].repair.lastMeaningful, "workspace content edited");
+  assert.equal(blockers[0].repair.pending, "team_write");
+  assert.doesNotMatch(JSON.stringify(blockers[0]), /sensitive payload|private (?:error body|line)|secret-location/);
+});
+
+test("Teams watchdog ignores stale timers and interrupted worker completion", async (t) => {
+  const replay = await makeWatchdogReplay(t);
+  const { cwd, team, clock, prompts, aborts, blockers } = replay;
+  await writeFile(join(cwd, "first.txt"), "new evidence from the initial attempt\n");
+  await writeFile(join(cwd, "stale.txt"), "do not publish this stale evidence\n");
+  team.start("Keep stale worker events isolated");
+  await replayUntil(() => prompts[0], "design not dispatched");
+  const first = prompts[0], queued = clock.pending()[0].callback;
+  clock.advance(4);
+  await replayRead(replay, first, "first.txt", "initial");
+  clock.advance(6);
+  queued();
+  assert.equal(aborts.length, 0, "a queued obsolete timer cannot abort");
+  clock.advance(4);
+  assert.equal(aborts.length, 1);
+  const expired = clock.now();
+  first.finish({ status: "done", report: "invalid late completion" });
+  await replayRead(replay, first, "stale.txt", "before-idle");
+  assert.equal(prompts.length, 1, "prompt completion alone is not idle after interrupt");
+  assert.equal(blockers.length, 0);
+  aborts[0].resolve();
+  await replayUntil(() => prompts[1], "design recovery not dispatched");
+  const replacement = prompts[1];
+  assert.equal(replacement.role, "architect");
+  clock.advance(9);
+  queued();
+  await replayRead(replay, first, "stale.txt", "while-replaced");
+  replayReadError(first, "old-error-one");
+  replayReadError(first, "old-error-two");
+  first.finish({ status: "done", report: "another invalid late completion" });
+  assert.equal(prompts.length, 2);
+  clock.advance(1);
+  assert.equal(aborts.length, 2, "old evidence cannot renew the replacement");
+  assert.equal(aborts[1].at, expired + 10 * minute);
+  aborts[1].resolve();
+  await turn();
+  assert.equal(prompts.length, 2, "abort completion alone cannot replace a pending prompt");
+  replacement.finish({ status: "done", report: "discard this late completion too" });
+  await replayUntil(() => prompts[2], "second design recovery not dispatched");
+  assert.equal(prompts[2].role, "architect");
+  for (let i = 2; i <= 6; i++) await replayFinish(prompts, i, i === 3 ? { acceptanceChecks: checks } : {});
+  await replayUntil(() => blockers[0], "verification did not open");
+  const oldBinding = blockers[0].verification.binding;
+  await team.submitEvidence(oldBinding, passing, () => true);
+  team.start("Re-review after the new user request", undefined, true);
+  await replayUntil(() => prompts[7], "new round not dispatched");
+  await replayRead(replay, first, "stale.txt", "next-round");
+  first.finish({ status: "blocked", report: "old round must not pause this team" });
+  assert.equal(team.snapshot().repair.lastMeaningful, undefined);
+  assert.equal(team.snapshot().roles.find(({ id }) => id === "architect").status, "working");
+  assert.equal(blockers.length, 1);
+  assert.equal(prompts.length, 8);
+  assert.doesNotMatch(JSON.stringify(team.snapshot("architect").messages), /invalid late completion|discard this late completion/);
+  await assert.rejects(() => team.submitEvidence(oldBinding, passing, () => true), /stale/);
+});
+
+test("Teams stops after two no-progress attempts and progress never refunds dispatches", async (t) => {
+  const replay = await makeWatchdogReplay(t);
+  const { cwd, team, clock, prompts, aborts, blockers } = replay;
+  await writeFile(join(cwd, "design.txt"), "The design uses a shared queue.\n");
+  team.start("Assign routine recovery with a progress limit");
+  await replayFinish(prompts, 0);
+  await replayUntil(() => prompts[1], "initial checks assignment missing");
+  for (let i = 0; i < 2; i++) {
+    clock.advance(10);
+    assert.equal(aborts.length, i + 1);
+    prompts[i + 1].resolve();
+    aborts[i].resolve();
+    await replayUntil(() => prompts[i + 2], "automatic watchdog recovery missing");
+    assert.equal(team.snapshot().repair.dispatched, i + 1);
+    assert.equal(team.snapshot().repair.noProgress, i, "the initial attempt adds no strike");
+  }
+  await replayRead(replay, prompts[3], "design.txt", "the-first-new-lines");
+  assert.equal(team.snapshot().repair.noProgress, 0);
+  assert.equal(team.snapshot().repair.dispatched, 2);
+  prompts[3].finish("not a report");
+  await replayUntil(() => prompts[4], "malformed report recovery missing");
+  await replayRead(replay, prompts[4], "design.txt", "changed-id-not-new-lines");
+  prompts[4].finish({ status: "retry", report: "Another formulation of the same problem" });
+  await replayUntil(() => prompts[5], "a single strike should allow one more automatic dispatch");
+  const { selection: unusedSelection, ...requiredCheck } = checks[0];
+  prompts[5].finish({ status: "blocked", report: "Unresolved design constraint", acceptanceChecks: [
+    { ...requiredCheck, disposition: "unsupported", reason: "No available runner for the agreed check." },
+  ] });
+  await replayUntil(() => blockers[0], "no-progress limit did not pause");
+  const blocked = blockers[0];
+  assert.equal(blocked.repair.dispatched, 4);
+  assert.equal(blocked.repair.noProgress, 2);
+  assert.equal(blocked.repair.stop, "no-progress");
+  assert.match(blocked.report, /4\/16 dispatched; no-progress streak 2.*new workspace lines read.*Unresolved design constraint/);
+
+  const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
+  t.after(() => dom.window.close());
+  const $ = id => dom.window.document.getElementById(id);
+  const ui = mountAgentTeam(dom.window, { onViewChange() {}, async api(path, body) {
+    assert.equal(body, undefined, "observing the host stop must not submit a Teams action");
+    const role = new URL(path, "http://localhost").searchParams.get("role") ?? undefined;
+    return team.snapshot(role);
+  } });
+  await ui.refresh(true);
+  $("team-view-toggle").click();
+  dom.window.document.querySelector('.team-card[data-role="testLead"]').click();
+  await ui.refresh(true);
+  assert.match($("team-status").textContent, /Automatic dispatches stopped: two consecutive attempts without meaningful progress.*4\/16 dispatched; no-progress streak 2.*new workspace lines read/);
+  assert.match($("team-blocker-note").textContent, /Unresolved design constraint.*\s+See Main chat for the next step/);
+  assert.equal($("team-direction"), null);
+  assert.equal($("team-apply-result").hidden, true);
+  assert.throws(() => team.resume(blocked.role, blocked.pause, "Try another approach"), /Automatic repair stopped/);
+  assert.throws(() => team.resume(blocked.role, blocked.pause, "Try the same check again", undefined, undefined, { decision: "scope-choice" }), /Automatic repair stopped/);
+  assert.equal(prompts.length, 6);
+  team.resume(blocked.role, blocked.pause, "Use the revised acceptance criterion.", undefined, { userApproved: true, criterionIds: [requiredCheck.id] });
+  await replayUntil(() => prompts[6], "the explicit coverage decision did not dispatch");
+  await ui.refresh(true);
+  assert.match($("team-task-progress").textContent, /Test Lead working/);
+  assert.match($("team-status").textContent, /Automatic dispatches stopped:.*4\/16 dispatched; no-progress streak 2/,
+    "an explicit decision can resume work without lifting the host's automatic stop");
+  await replayFinish(prompts, 6, { acceptanceChecks: checks });
+  await replayUntil(() => prompts[7], "Backend did not start after the actual coverage decision");
+  assert.equal(team.snapshot().repair.dispatched, 4);
+  assert.equal(team.snapshot().repair.noProgress, 2, "an actual decision by itself does not reset accounting");
+  for (let i = 7; i <= 9; i++) await replayFinish(prompts, i);
+  await replayUntil(() => blockers[1], "bound verification did not open");
+  await ui.refresh(true);
+  assert.equal($("team-attention").textContent, "Awaiting verification · see Main chat");
+  assert.equal($("team-task-checks-status").textContent, "Awaiting Main verification");
+  assert.equal($("team-apply-result").hidden, true);
+  await team.submitEvidence(blockers[1].verification.binding, passing, () => true);
+  team.start("Account independently for genuine follow-up", undefined, true);
+  await replayUntil(() => prompts[10], "follow-up round did not dispatch");
+  assert.equal(team.snapshot().round, 2);
+  assert.equal(team.snapshot().repair.dispatched, 0);
+  assert.equal(team.snapshot().repair.noProgress, 0);
+  assert.equal(team.snapshot().repair.lastMeaningful, undefined);
+  await ui.refresh(true);
+  assert.equal($("team-status").textContent, "", "a genuine follow-up clears the displayed round diagnostics");
+  await replayRead(replay, prompts[10], "design.txt", "fresh-in-the-new-round");
+  assert.equal(team.snapshot().repair.lastMeaningful, "new workspace lines read");
+});
+
 test("scoping requires a valid ordered plan and passes it to the next role", async (t) => {
   const { team, calls } = mockTeam();
   t.after(team.close);
@@ -169,8 +530,10 @@ test("scoping requires a valid ordered plan and passes it to the next role", asy
 
 test("invalid plans block before edits; failed and not-run evidence require fresh review in the same round", async (t) => {
   let candidate = "integrated-a";
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-team-bind-repair-")));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
   const blockers = [], handoffs = [];
-  const { team, calls } = mockTeam({ identifyCandidate: async () => candidate,
+  const { team, calls } = mockTeam({ prepare: async () => ({ cwd, head: "base" }), identifyCandidate: async () => candidate,
     captureBlocker: () => (item) => !!blockers.push(item), captureHandoff: () => (item) => !!handoffs.push(item) });
   t.after(team.close);
   const finish = async (index, report, acceptanceChecks) => {
@@ -180,11 +543,12 @@ test("invalid plans block before edits; failed and not-run evidence require fres
   team.start("Exercise the helper acceptance checks");
   await finish(0, "Designed");
   await finish(1, "Ideas, not checks", []);
-  await finish(2, "Duplicate IDs", [...checks, ...checks]);
+  await until(() => calls[2], "invalid plan did not retry");
+  calls[2].finish("blocked", "Duplicate IDs; which criterion is required?", undefined, [...checks, ...checks]);
   await until(() => blockers.length === 1);
   assert.equal(blockers[0].stage, "checks");
   assert.ok(calls.every(({ writable }) => !writable));
-  team.resume("testLead", blockers[0].pause, "Use the observable success criterion.");
+  team.resume("testLead", blockers[0].pause, "Use the observable success criterion.", undefined, undefined, { decision: "scope-choice" });
   await finish(3, "Concrete checks");
   await finish(4, "Backend edited");
   await finish(5, "Frontend integrated");
@@ -205,11 +569,11 @@ test("invalid plans block before edits; failed and not-run evidence require fres
   assert.throws(() => team.resume("testLead", first.pause, "Looks good"), /Direction alone/);
   assert.equal(team.snapshot().result, undefined);
   assert.equal(team.snapshot().applyToken, undefined);
-  await submit(first, [{ id: "result", status: "not run", details: "No trusted runner available" }]);
+  await team.submitEvidence(first, [{ id: "result", status: "not run", details: "No trusted runner available" }], () => true, { trustUnavailable: true });
   assert.equal(team.snapshot().verification.status, "not-run");
   await assert.rejects(submit(first, passing), /already supplied/);
   await assert.rejects(team.finish("apply", paths.cwd, () => true), /Wait for the verified/);
-  team.resume("testLead", first.pause, "Trusted runner is now available; re-review.");
+  team.resume("testLead", first.pause, "Request fresh Teams verification", undefined, undefined, { decision: "trust-restored", executionAvailable: () => true });
   await finish(7, "Architectural review repeated");
   await until(() => team.snapshot().verification?.status === "awaiting");
   const second = nextBinding();
@@ -217,7 +581,9 @@ test("invalid plans block before edits; failed and not-run evidence require fres
   assert.equal(team.snapshot().verification.status, "failed");
   assert.equal(team.snapshot().result, undefined);
   assert.equal(handoffs.length, 0);
-  team.resume("testLead", second.pause, "Fix the UI status without changing API.", "frontend");
+  await team.resume("testLead", second.pause, "Fix the UI status without changing API.", "frontend");
+  await until(() => calls[8], "Frontend repair did not dispatch");
+  await replayWrite({ cwd }, calls[8], "panel.js", "repair-panel", "export const status = 'ready';\n");
   candidate = "integrated-b";
   await finish(8, "Frontend fixed");
   assert.match(calls[8].text, /Frontend implementer/);
@@ -328,7 +694,7 @@ test("dashboard status stays absent when initial workspace preparation fails", a
   team.close();
 });
 
-test("hands off one shared workspace, pauses after two attempts, and resumes before the next implementer", async () => {
+test("hands off one shared workspace, pauses on a decision, and resumes before the next implementer", async () => {
   const { team, calls, disposed } = mockTeam();
   team.start("Split the UI and server responsibility.");
   assert.equal(team.dashboardStatus, "working");
@@ -344,12 +710,12 @@ test("hands off one shared workspace, pauses after two attempts, and resumes bef
   assert.match(calls[2].text, /Backend owns API/);
   calls[2].finish("retry", "First approach failed");
   await turn();
-  calls[3].finish("retry", "No change after reading the loader");
+  calls[3].finish("blocked", "No change after reading the loader; need to choose the route.");
   await turn();
   const backend = team.snapshot("backend").roles.find(({ id }) => id === "backend");
   assert.equal(backend.status, "paused");
   assert.equal(team.dashboardStatus, "blocked");
-  assert.match(backend.report, /Two attempts.*No change/);
+  assert.match(backend.report, /No change.*choose the route/);
   assert.equal(calls.length, 4, "frontend must not start while the backend is paused");
   assert.throws(() => team.resume("backend", backend.pause + 1, "Use the old route"), /not waiting/);
   team.resume("backend", backend.pause, "Use the old route");
@@ -385,7 +751,8 @@ test("two identical tool errors pause without making another model turn", async 
   }
   await turn();
   assert.equal(calls.length, 1);
-  assert.match(team.snapshot().roles.find(({ id }) => id === "architect").report, /read failed twice.*Missing file/);
+  assert.match(team.snapshot().roles.find(({ id }) => id === "architect").report, /read failed twice/);
+  assert.match(team.snapshot("architect").messages.find(({ who }) => who === "Tool error").text, /Missing file/);
   team.close();
 });
 
@@ -1465,7 +1832,7 @@ test("Main-chat-managed role transcripts and results route the user back to Main
   d.querySelector('.team-card[data-role="po"]').click();
   assert.equal($("team-attention").textContent, "Blocked · see Main chat");
   assert.equal($("team-direction"), null);
-  assert.match($("team-blocker-note").textContent, /Need a decision\s+Give direction in Main chat/);
+  assert.match($("team-blocker-note").textContent, /Need a decision\s+See Main chat for the next step/);
   d.querySelector('.team-card[data-role="lead"]').click();
   assert.equal($("team-panel").hidden, false);
   assert.equal($("team-conversation").hidden, true);
@@ -1524,7 +1891,7 @@ test("the sidebar opens the selected role transcript without offering a directio
   assert.match(thread.textContent, /Notes for po/);
   assert.equal(thread.querySelector("img"), null);
   assert.equal(d.getElementById("team-direction"), null);
-  assert.match(d.getElementById("team-blocker-note").textContent, /Need a decision\s+Give direction in Main chat/);
+  assert.match(d.getElementById("team-blocker-note").textContent, /Need a decision\s+See Main chat for the next step/);
   assert.equal(d.getElementById("team-blocker-note").hidden, false);
   assert.deepEqual(posts, [], "reading either transcript does not send direction");
   lead.click();

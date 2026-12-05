@@ -142,12 +142,13 @@ function replayClock() {
       timers.add(timer);
       return () => timers.delete(timer);
     },
+    elapseWithoutCallbacks(minutes) { now += minutes * minute; },
     advance(minutes) {
       const end = now + minutes * minute;
       for (;;) {
         const next = [...timers].filter(({ at }) => at <= end).sort((a, b) => a.at - b.at)[0];
         if (!next) break;
-        now = next.at;
+        now = Math.max(now, next.at);
         timers.delete(next);
         next.callback();
       }
@@ -156,11 +157,11 @@ function replayClock() {
   };
 }
 
-function watchdogReplay(cwd) {
-  const clock = replayClock(), prompts = [], aborts = [], blockers = [];
+function watchdogReplay(cwd, { prepare = async () => ({ cwd, head: "base" }), separateIdle = false, settleOnDispose = true } = {}) {
+  const clock = replayClock(), prompts = [], aborts = [], idleWaits = [], blockers = [];
   const team = createAgentTeam({
     clock,
-    prepare: async () => ({ cwd, head: "base" }),
+    prepare,
     inspectWorkspace: async () => exampleChanges,
     identifyCandidate: async () => "watchdog-candidate",
     resolveRoleSettings: (role) => ({ model: { id: role } }),
@@ -186,16 +187,21 @@ function watchdogReplay(cwd) {
           });
         },
         abort() {
-          return new Promise((resolve) => aborts.push({ prompt: active, at: clock.now(), resolve }));
+          return new Promise((resolve, reject) => aborts.push({ prompt: active, at: clock.now(), resolve, reject }));
         },
+        ...(separateIdle && { waitForIdle() {
+          return new Promise((resolve, reject) => idleWaits.push({ prompt: active, resolve, reject }));
+        } }),
         dispose() {
+          if (!settleOnDispose) return;
           active?.resolve();
           for (const abort of aborts) if (abort.prompt === active) abort.resolve();
+          for (const wait of idleWaits) if (wait.prompt === active) wait.resolve();
         },
       };
     },
   });
-  return { team, clock, prompts, aborts, blockers };
+  return { team, clock, prompts, aborts, idleWaits, blockers };
 }
 
 async function replayUntil(condition, message) {
@@ -268,9 +274,9 @@ test("Teams watchdog keeps progressing workers alive past the original deadline"
   assert.equal(team.snapshot().applyToken, undefined);
 });
 
-async function makeWatchdogReplay(t) {
+async function makeWatchdogReplay(t, options) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), "pi-team-watchdog-")));
-  const replay = watchdogReplay(cwd);
+  const replay = watchdogReplay(cwd, options);
   t.after(async () => { replay.team.close(); await rm(cwd, { recursive: true, force: true }); });
   return { ...replay, cwd };
 }
@@ -296,6 +302,329 @@ async function replayFinish(prompts, index, extra = {}) {
   await replayUntil(() => prompts[index], `prompt ${index} did not dispatch`);
   prompts[index].finish({ status: "done", report: "Assignment complete", ...extra });
 }
+
+test("Teams watchdog pauses when a worker never acknowledges cancellation", async (t) => {
+  const { team, clock, prompts, aborts, blockers } = await makeWatchdogReplay(t);
+  team.start("Pause safely when the Backend worker cannot be stopped");
+  await replayFinish(prompts, 0);
+  await replayFinish(prompts, 1, { acceptanceChecks: checks });
+  await replayUntil(() => prompts[2], "Backend did not dispatch");
+  const backend = prompts[2];
+  assert.equal(backend.role, "backend");
+  assert.equal(backend.writable, true);
+
+  clock.advance(9);
+  assert.equal(aborts.length, 0);
+  clock.advance(1);
+  assert.equal(aborts.length, 1);
+  assert.equal(aborts[0].prompt, backend);
+  assert.equal(aborts[0].at, 10 * minute);
+
+  // Leave both the prompt and abort pending throughout the grace window.
+  const hostState = () => ({ dashboardStatus: team.dashboardStatus, blockerRoles: blockers.map(({ role }) => role) });
+  clock.advance(59 / 60);
+  await turn();
+  assert.deepEqual(hostState(), { dashboardStatus: "working", blockerRoles: [] });
+  clock.advance(1 / 60);
+  await turn();
+  assert.deepEqual(hostState(), { dashboardStatus: "blocked", blockerRoles: ["backend"] });
+});
+
+async function replayBackend({ team, prompts }, beforeDesignFinishes) {
+  team.start("Implement the agreed change with a watchdog");
+  if (beforeDesignFinishes) {
+    await replayUntil(() => prompts[0], "Design did not dispatch");
+    await beforeDesignFinishes(prompts[0]);
+  }
+  await replayFinish(prompts, 0);
+  await replayFinish(prompts, 1, { acceptanceChecks: checks });
+  await replayUntil(() => prompts[2], "Backend did not dispatch");
+  assert.equal(prompts[2].role, "backend");
+  assert.equal(prompts[2].writable, true);
+  return prompts[2];
+}
+
+test("Teams watchdog grace blocker identifies the worker and retains its workspace", async (t) => {
+  for (const progress of ["backend-edit", "none", "architect-read"]) {
+    const replay = await makeWatchdogReplay(t, { settleOnDispose: false });
+    const { cwd, team, clock, prompts, aborts, blockers } = replay;
+    const withEdit = progress === "backend-edit";
+    const priorProgress = progress === "architect-read" ? "new workspace lines read" : undefined;
+    if (priorProgress) await writeFile(join(cwd, "design.txt"), "Earlier Architect design evidence\n");
+    const backend = await replayBackend(replay, priorProgress ? async (architect) => {
+      assert.equal(architect.role, "architect");
+      await replayRead(replay, architect, "design.txt", "earlier-architect-read");
+      assert.equal(team.snapshot().repair.lastMeaningful, priorProgress);
+    } : undefined);
+    const workspace = structuredClone(team.snapshot().workspace);
+    const path = "retained.txt";
+    const edited = "completed Backend edit\n";
+    if (withEdit) await replayWrite(replay, backend, path, "persistent-edit", edited);
+    // Display a nonempty repair ledger carrying earlier Architect progress.
+    const dispatched = priorProgress ? 1 : 0;
+    if (priorProgress) {
+      backend.finish({ status: "retry", report: "Try a different approach." });
+      await replayUntil(() => prompts[3]?.role === "backend", "automatic Backend retry did not dispatch");
+    }
+    assert.equal(team.snapshot().repair.dispatched, dispatched);
+    const listener = await startChatServer({ chat: { team }, closeTeamOnClose: false });
+    t.after(listener.close);
+    const url = new URL(listener.url);
+    const dom = new JSDOM(await readFile(new URL("../web/index.html", import.meta.url), "utf8"));
+    t.after(() => dom.window.close());
+    const { document } = dom.window;
+    const $ = (id) => document.getElementById(id);
+    const actions = [];
+    const ui = mountAgentTeam(dom.window, { onViewChange() {}, async api(path, body) {
+      if (body) actions.push(body);
+      const response = await fetch(url.origin + path, {
+        headers: { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" },
+        ...(body && { method: "POST", body: JSON.stringify(body) }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      return data;
+    } });
+    clock.advance(10);
+    await ui.refresh(true);
+    assert.match($("team-task-progress").textContent, /Backend implementer working/);
+    assert.equal($("team-attention").textContent, "");
+    clock.advance(1);
+    await turn();
+    const meaningful = withEdit ? "workspace content edited" : undefined;
+    assert.equal(aborts.length, 1);
+    assert.equal(aborts[0].prompt, prompts[2 + dispatched]);
+    assert.equal(team.dashboardStatus, "blocked");
+    assert.equal(blockers.length, 1);
+    const [blocker] = blockers;
+    assert.equal(blocker.role, "backend");
+    assert.equal(blocker.stage, "backend");
+    assert.equal(blocker.cancellationUnacknowledged, true);
+    assert.match(blocker.report, /Backend implementer did not acknowledge cancellation/);
+    assert.ok(blocker.report.includes(`Last meaningful result: ${meaningful ?? "none"}.`));
+    assert.equal(blocker.repair.lastMeaningful, meaningful ?? priorProgress);
+    assert.equal(team.snapshot().repair.lastMeaningful, meaningful ?? priorProgress);
+    assert.equal(blocker.repair.dispatched, dispatched);
+    assert.equal(team.snapshot().repair.dispatched, dispatched);
+    assert.deepEqual(blocker.workspace, workspace);
+    assert.deepEqual(team.snapshot().workspace, workspace);
+    if (withEdit) assert.equal(await readFile(join(cwd, path), "utf8"), edited);
+    await ui.refresh(); // Exercise the revised snapshot through normal API polling.
+    assert.match($("team-task-progress").textContent, /Blocked · cancellation not acknowledged/);
+    assert.equal($("team-attention").textContent, "Blocked · cancellation not acknowledged · see Main chat");
+    assert.match($("team-status").textContent, /worker may still be running.*retained workspace cannot be resumed.*fresh workspace/);
+    if (priorProgress) assert.match($("team-status").textContent, /1\/16 dispatched/);
+    assert.doesNotMatch($("team-status").textContent, /Last meaningful result:/, "the round ledger must not be mistaken for the interrupted attempt's progress");
+    $("team-view-toggle").click();
+    assert.equal($("team-panel").hidden, false);
+    document.querySelector('.team-card[data-role="backend"]').click();
+    await ui.refresh(true);
+    assert.ok($("team-blocker-note").textContent.includes(blocker.report));
+    assert.equal($("team-paths").textContent, cwd);
+    for (const id of ["team-open-approval", "team-open-result", "team-apply-result"]) assert.equal($(id).hidden, true);
+    assert.deepEqual(actions, [], "observing the blocker does not act on it");
+    const discard = $("team-stop");
+    assert.equal(discard.hidden, false);
+    assert.equal(discard.disabled, false);
+    discard.click();
+    await until(() => discard.hidden, "discard did not reach the host and return a stopped snapshot");
+    assert.deepEqual(actions, [{ action: "stop", taskId: blocker.taskId }]);
+    assert.equal(team.snapshot().disposition, "discarded");
+    assert.deepEqual(team.snapshot().workspace, workspace);
+    assert.equal($("team-attention").textContent, "");
+    assert.match($("team-status").textContent, /Discarded\. The workspace was retained\./);
+    if (withEdit) assert.equal(await readFile(join(cwd, path), "utf8"), edited);
+    assert.equal(team.snapshot().repair.dispatched, dispatched);
+    assert.equal(prompts.length, 3 + dispatched);
+  }
+});
+
+test("Teams watchdog grace pause rejects unsafe same-workspace resume paths", async (t) => {
+  const cannotResume = /did not acknowledge cancellation.*cannot be resumed/;
+  const direction = "Clarify the requirements and continue only within the original brief.";
+  const writable = await makeWatchdogReplay(t);
+  await replayBackend(writable);
+  writable.clock.advance(11);
+  const [backendPause] = writable.blockers;
+  assert.equal(backendPause.role, "backend");
+  const beforeDirection = writable.team.snapshot();
+  assert.throws(() => writable.team.resume(backendPause.role, backendPause.pause, direction), cannotResume);
+  assert.throws(() => writable.team.resume(backendPause.role, backendPause.pause, direction, undefined, undefined, { decision: "scope-choice" }), cannotResume);
+  assert.deepEqual(writable.team.snapshot(), beforeDirection);
+  assert.equal(writable.prompts.length, 3);
+  assert.equal(writable.blockers.length, 1);
+
+  let selectedWorkspace;
+  const prepareInputs = [];
+  const replay = await makeWatchdogReplay(t, {
+    settleOnDispose: false,
+    prepare: async ({ workspace }) => { prepareInputs.push(workspace); return { cwd: selectedWorkspace, head: "base" }; },
+  });
+  const { cwd, team, clock, prompts, aborts, blockers } = replay;
+  selectedWorkspace = cwd;
+  await replayBackend(replay);
+  await replayFinish(prompts, 2);
+  await replayFinish(prompts, 3);
+  await replayUntil(() => prompts[4], "Architect review did not dispatch");
+  assert.equal(prompts[4].role, "architect");
+  clock.advance(11);
+  await turn();
+  assert.equal(aborts[0].prompt, prompts[4]);
+  assert.equal(blockers.length, 1);
+  const [pause] = blockers;
+  const before = team.snapshot();
+  assert.equal(pause.stage, "review");
+  assert.equal(pause.reviewCandidateId, undefined, "an unfinished review cannot authorize a candidate-bound return");
+  assert.throws(() => team.resume(pause.role, pause.pause, direction), cannotResume);
+  assert.throws(() => team.resume(pause.role, pause.pause, direction, undefined, undefined, { decision: "scope-choice" }), cannotResume);
+  for (const target of ["backend", "frontend"]) {
+    assert.throws(() => team.resume(pause.role, pause.pause, direction, target), cannotResume);
+  }
+  const binding = { taskId: pause.taskId, round: pause.round, stage: "verify", pause: pause.pause, candidateId: "watchdog-candidate" };
+  await assert.rejects(team.requestFreshVerification(binding, () => true, () => true), /requires the current/);
+  await assert.rejects(team.reissueVerification(binding, () => true), /stale or not awaiting/);
+  assert.throws(() => team.start("Start a different task"), /already started/);
+  assert.throws(() => team.start("Follow-up on the same task", undefined, true), /Wait for the team/);
+  assert.deepEqual(team.snapshot(), before, "rejected actions must leave the original pause and repair ledger current");
+  assert.equal(blockers.length, 1);
+  assert.equal(prompts.length, 5);
+
+  team.discardUnfinished(pause.taskId, () => true);
+  team.start("Start a different task");
+  await replayUntil(() => team.snapshot().phase !== "starting", "new task did not reject the reused workspace");
+  assert.equal(team.snapshot().phase, "stopped");
+  assert.match(team.snapshot().issue, /needs a fresh workspace/);
+  assert.equal(prompts.length, 5);
+  assert.deepEqual(prepareInputs, [undefined, undefined]);
+  const fresh = await realpath(await mkdtemp(join(tmpdir(), "pi-team-watchdog-fresh-")));
+  t.after(() => rm(fresh, { recursive: true, force: true }));
+  selectedWorkspace = fresh;
+  team.start("Start an independent task");
+  await replayUntil(() => prompts[5], "fresh workspace did not dispatch");
+  assert.equal(team.snapshot().workspace.cwd, fresh);
+  assert.notEqual(team.snapshot().taskId, pause.taskId);
+  assert.deepEqual(prepareInputs, [undefined, undefined, undefined]);
+});
+
+test("Teams watchdog fences late worker events and settlement after grace expiry", async (t) => {
+  for (const promptFirst of [true, false]) {
+    const replay = await makeWatchdogReplay(t);
+    const { cwd, team, clock, prompts, aborts, blockers } = replay;
+    const backend = await replayBackend(replay);
+    await writeFile(join(cwd, "late.txt"), "private late result\n");
+    replayToolStart(backend, "read", "pending-read", { path: "late.txt" });
+    clock.advance(11);
+    assert.equal(team.dashboardStatus, "blocked");
+    assert.equal(blockers.length, 1);
+    const before = structuredClone(team.snapshot("backend"));
+    backend.event({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: '{"status":"done","report":"Late completion"}' }] } });
+    replayToolResult(backend, "read", "pending-read", "private late result\n");
+    await replayRead(replay, backend, "late.txt", "late-read");
+    const assertFenced = () => {
+      assert.deepEqual(team.snapshot("backend"), before, "late work must not change transcript, progress, or pause");
+      assert.equal(team.dashboardStatus, "blocked");
+      assert.equal(team.snapshot().verification, undefined);
+      assert.equal(team.snapshot().applyToken, undefined);
+      assert.equal(prompts.length, 3);
+      assert.equal(blockers.length, 1);
+    };
+    const settlements = promptFirst ? [backend.resolve, aborts[0].resolve] : [aborts[0].resolve, backend.resolve];
+    for (const settle of settlements) {
+      settle();
+      await turn();
+      assertFenced();
+    }
+    clock.advance(20);
+    assertFenced();
+  }
+});
+
+test("Teams watchdog recovery waits for prompt settlement and confirmed idle", async (t) => {
+  for (const order of ["prompt-first", "abort-first", "abort-fails", "idle-unconfirmed"]) {
+    const replay = await makeWatchdogReplay(t, { separateIdle: true });
+    const { team, clock, prompts, aborts, idleWaits, blockers } = replay;
+    const backend = await replayBackend(replay);
+    clock.advance(10);
+    assert.equal(aborts.length, 1);
+    const assertWaiting = () => {
+      assert.equal(team.dashboardStatus, "working");
+      assert.equal(team.snapshot().repair.dispatched, 0);
+      assert.equal(prompts.length, 3);
+      assert.equal(blockers.length, 0);
+    };
+    assertWaiting();
+    if (order === "prompt-first") {
+      backend.resolve();
+      await turn();
+      assertWaiting();
+      aborts[0].resolve();
+    } else if (order === "abort-first") {
+      aborts[0].resolve();
+      await turn();
+      assertWaiting();
+      backend.resolve();
+    } else {
+      aborts[0].reject(new Error("Abort failed"));
+      await replayUntil(() => idleWaits[0], "abort failure did not request independent idle confirmation");
+      assert.equal(idleWaits[0].prompt, backend);
+      backend.resolve();
+      await turn();
+      assertWaiting();
+      if (order === "idle-unconfirmed") {
+        idleWaits[0].reject(new Error("Idle could not be confirmed"));
+        await turn();
+        assertWaiting();
+        clock.advance(1);
+        assert.equal(team.dashboardStatus, "blocked");
+        assert.equal(blockers.length, 1);
+        assert.equal(team.snapshot().repair.dispatched, 0);
+        assert.equal(prompts.length, 3);
+        continue;
+      }
+      idleWaits[0].resolve();
+    }
+    await replayUntil(() => prompts[3], "confirmed idle did not allow recovery");
+    assert.equal(prompts[3].role, "backend");
+    assert.equal(team.snapshot().repair.dispatched, 1);
+    clock.advance(2);
+    assert.equal(team.dashboardStatus, "working");
+    assert.equal(team.snapshot().repair.dispatched, 1);
+    assert.equal(prompts.length, 4);
+    assert.equal(aborts.length, 1);
+    assert.equal(blockers.length, 0);
+  }
+});
+
+test("Teams watchdog grace expiry and confirmed idle produce only one outcome", async (t) => {
+  for (const [seconds, deliverTimerFirst] of [[59, false], [60, false], [61, false], [60, true]]) {
+    const replay = await makeWatchdogReplay(t);
+    const { team, clock, prompts, aborts, blockers } = replay;
+    const backend = await replayBackend(replay);
+    clock.advance(10);
+    const grace = clock.pending().find(({ at }) => at === 11 * minute);
+    assert.ok(grace, "cancellation did not schedule the grace deadline");
+    assert.equal(team.snapshot().repair.dispatched, 0);
+    if (deliverTimerFirst) clock.advance(seconds / 60);
+    else {
+      clock.elapseWithoutCallbacks(seconds / 60);
+      assert.equal(team.dashboardStatus, "working", "the scheduled expiry has not been delivered");
+      assert.equal(blockers.length, 0);
+    }
+    backend.resolve();
+    aborts[0].resolve();
+    const idleWins = seconds < 60;
+    if (idleWins) await replayUntil(() => prompts[3], "pre-deadline confirmation did not recover");
+    else await turn();
+    const hostState = () => ({ status: team.dashboardStatus, prompts: prompts.length, blockers: blockers.length, dispatched: team.snapshot().repair.dispatched });
+    const expected = idleWins ? { status: "working", prompts: 4, blockers: 0, dispatched: 1 }
+      : { status: "blocked", prompts: 3, blockers: 1, dispatched: 0 };
+    assert.deepEqual(hostState(), expected, `settlement at ${seconds}s, timer delivered first: ${deliverTimerFirst}`);
+    clock.advance(Math.max(0, (60 - seconds) / 60));
+    grace.callback(); // Simulate an obsolete deadline callback delivered after the decision.
+    await turn();
+    assert.deepEqual(hostState(), expected, "the obsolete callback must not change the outcome");
+  }
+});
 
 test("Teams watchdog expires on duplicate and no-op activity without losing edits", async (t) => {
   const replay = await makeWatchdogReplay(t);

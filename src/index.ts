@@ -320,7 +320,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
       if (requestDecision !== undefined) {
         const blocker = origin.blocker;
         if (!requestDecision || Object.keys(params).some((key) => !["taskId", "round", "role", "pause", "requestDecision"].includes(key)) ||
-            !blocker || blocker.taskId !== taskId || blocker.round !== round || blocker.pause !== pause || blocker.role !== role ||
+            !blocker || blocker.cancellationUnacknowledged || blocker.taskId !== taskId || blocker.round !== round || blocker.pause !== pause || blocker.role !== role ||
             !supportsScopeChoice(blocker.stage, !!snapshot.repair.stop) || origin.scopeQuestion?.blocker === blocker) {
           throw new Error("Register a product decision only once on an eligible current pause. At an automatic stop only the paused implementer can take a scope choice.");
         }
@@ -766,7 +766,9 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
               const status = blocker.verification?.status;
               const canRepair = !blocker.repair.stop && (blocker.stage === "review" && !!blocker.reviewCandidateId || blocker.recovery === "defect");
               const directionAllowed = !blocker.repair.stop && (!status || blocker.recovery === "candidate-changed");
-              const next = [
+              const next = blocker.cancellationUnacknowledged
+                ? "The worker did not acknowledge cancellation. Use the blocker report to describe the affected role and the interrupted attempt’s last meaningful result (or none); the repair ledger may include earlier progress. The retained workspace cannot be resumed, redirected, or verified. If the user wants to move on, they can discard the unfinished task in Teams and start with a fresh workspace."
+                : [
                 blocker.stage === "checks" ? "The acceptance plan is blocked before implementers start. Keep each unsupported required criterion visible; do not substitute a narrower test. Find directly equivalent supported evidence, or ask the user here for an explicit requirement/coverage trade-off. If the user chooses to change coverage, require their exact reply ‘Accept coverage change: id1, id2’ and call pi_chat_team with matching coverageDecision.criterionIds; retain every other criterion. Do not start implementation until the accepted plan is feasible." : "",
                 status === "awaiting" ? "This is the Test Lead verification gate, not a worker verdict. Inspect the exact isolated workspace and bound checks before invoking anything. The required selections are frozen by planning; verify.tests, if supplied for baseline compatibility, must exactly match their file/name pairs and cannot replace them. The host shows the exact executable, arguments, workspace, candidate and expectation for local approval, requires project trust, and records observations without transcribing logs. Missing planned tests go to their implementer; unsupported criteria must be resolved in planning. Never run supplied commands or claim coverage for an unsupported check." : "",
                 canRepair ? "Confirm the defect on this candidate. Route it directly using returnTo: frontend for UI-only fixes, backend if backend work is needed. A missing agreed test goes to the implementer responsible for that exact selection. Re-review and obtain fresh bound verification; do not retarget to bypass a stop." : "",

@@ -357,7 +357,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
 
   function render() {
     if (!snapshot) return;
-    const { phase, round, maxRounds, issue, workspace, result, messages, mainChatManaged, disposition, feedback, acceptanceChecks, verification, includeProductOwner } = snapshot;
+    const { phase, round, maxRounds, issue, workspace, result, messages, mainChatManaged, disposition, feedback, acceptanceChecks, verification, includeProductOwner, cancellationUnacknowledged } = snapshot;
     const planningBlocked = phase === "active" && snapshot.roles.some(({ id, status }) => id === "testLead" && status === "paused") &&
       acceptanceChecks?.some(({ disposition }) => disposition === "unsupported");
     const checkStatus = verificationLabels[verification?.status ?? (planningBlocked ? "planning-blocked" : acceptanceChecks?.length ? "planned" : "")];
@@ -365,8 +365,10 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     const firstLine = requirement.split("\n").find((line) => line.trim())?.trim().replace(/^[-*#]+\s+/, "") ?? "";
     const title = firstLine.length > 88 ? `${firstLine.slice(0, 87)}…` : firstLine;
     const workingRole = snapshot.roles.find(({ status }) => status === "working");
+    const cancellationLabel = "Blocked · cancellation not acknowledged";
     const progress = phase === "done" ? (verification ? "Verified · awaiting your decision" : "Reviewed · awaiting your decision") : phase === "finishing" ? "Applying reviewed result" : phase === "stopped" ?
       (disposition === "applied" ? "Applied · team stopped" : disposition === "discarded" ? "Not applied · team stopped" : "Stopped") :
+      cancellationUnacknowledged ? cancellationLabel :
       phase === "active" && (verification || planningBlocked) ? checkStatus ?? "Paused · see Main chat" :
       snapshot.roles.some(({ status }) => status === "paused") ? "Paused · see Main chat" :
       workingRole ? `${workingRole.name} working` : "Preparing";
@@ -423,7 +425,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       resultViewer.render(result);
     }
     const waiting = phase === "active" && snapshot.roles.some(({ status }) => status === "paused");
-    const attention = waiting ? (verification?.status === "awaiting" ? "Awaiting verification · see Main chat" : "Blocked · see Main chat") : "";
+    const attention = waiting ? `${cancellationUnacknowledged ? cancellationLabel : verification?.status === "awaiting" ? "Awaiting verification" : "Blocked"} · see Main chat` : "";
     if ($("team-attention").textContent !== attention) $("team-attention").textContent = attention;
     $("team-attention-dot").hidden = !waiting;
     const preStart = phase === "idle" || phase === "starting";
@@ -432,7 +434,11 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     stop.setAttribute("aria-label", "Discard unfinished team task");
     setTooltip(stop, "Discard unfinished team task and retain its workspace");
     const lifecycleNote = phase === "stopped" ? (disposition === "applied" ? "Applied. The workspace was retained." : disposition === "discarded" ? "Discarded. The workspace was retained." : "Team stopped. The workspace was retained.") : "";
-    const statusNote = [warning || lifecycleNote, phase === "active" && !disconnected && repairStatus(snapshot.repair, waiting)].filter(Boolean).join(" ");
+    const cancellationNote = cancellationUnacknowledged && !disconnected &&
+      "The worker may still be running. The retained workspace cannot be resumed. To start over, discard the unfinished task and ask Main chat to start with a fresh workspace.";
+    // The paused role's report has attempt-local progress; the repair ledger is round-wide.
+    const repairNote = phase === "active" && !disconnected && repairStatus(snapshot.repair, waiting && !cancellationUnacknowledged);
+    const statusNote = [warning || lifecycleNote, cancellationNote, repairNote].filter(Boolean).join(" ");
     if ($("team-status").textContent !== statusNote) $("team-status").textContent = statusNote;
     if (workspace && $("team-workspace").hidden) {
       $("team-workspace").hidden = false;

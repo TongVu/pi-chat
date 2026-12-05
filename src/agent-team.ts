@@ -41,6 +41,7 @@ const roles = {
 };
 const roleInactivityMinutes = 10;
 const inactivityMs = roleInactivityMinutes * 60_000;
+const cancellationGraceMs = 60_000;
 const repairLimit = 16;
 const noProgressLimit = 2;
 type DispatchKind = "normal" | "automatic" | "user-decision";
@@ -416,6 +417,7 @@ type TeamCompletion = (handoff: TeamHandoff) => boolean;
 export type TeamBlocker = Pick<TeamHandoff, "taskId" | "round" | "brief" | "feedback" | "workspace"> & {
   role: string; stage: string; pause: number; report: string;
   reviewCandidateId?: string;
+  cancellationUnacknowledged?: true;
   repair: { dispatched: number; limit: number; noProgress: number; lastMeaningful?: string; pending?: string; stop?: "budget" | "no-progress" };
   recovery?: "prerequisite" | "defect" | "candidate-changed";
   testNameReviewIds?: string[];
@@ -481,6 +483,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     pending: undefined as string | undefined, progress: createWorkerProgress(), started: new Set<string>() });
   let repair = newRepairRound();
   let cancelAttempt: (() => void) | undefined;
+  let cancellationUnacknowledged = false;
+  const quarantinedWorkspaces = new Set<string>();
   let awaitingDirection: object | undefined;
   let verificationDefect = false;
   let testNameReviewIds = new Set<string>();
@@ -528,6 +532,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     try {
       delivered = publishBlocker({ taskId, round, role: roleId, stage: id, pause: role.pause, report: role.report.slice(0, 4000),
         brief, feedback, workspace: { ...workspace }, repair: repairSummary(), ...(reviewCandidateId && { reviewCandidateId }),
+        ...(cancellationUnacknowledged && { cancellationUnacknowledged: true as const }),
         ...(id === "verify" && verification?.status !== "awaiting" && { recovery: verification?.status === "changed" ? "candidate-changed" : verificationDefect ? "defect" : "prerequisite" }),
         ...(id === "verify" && verification?.status === "not-run" && testNameReviewIds.size && { testNameReviewIds: [...testNameReviewIds] }),
         ...(id === "verify" && verification?.status === "not-run" && trustPrerequisite && { trustPrerequisite: true }),
@@ -594,7 +599,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
   function schedule() {
     const generation = taskGeneration, scheduledTaskId = taskId, scheduledRound = round;
     const current = () => generation === taskGeneration && scheduledTaskId === taskId && scheduledRound === round;
-    if (phase !== "active" || Object.values(jobs).includes("paused")) return;
+    if (phase !== "active" || cancellationUnacknowledged || Object.values(jobs).includes("paused")) return;
     if (jobs.verify === "done") {
       if (!current() || verification?.status !== "verified" || !reviewedOutcome) return;
       outcome = reviewedOutcome;
@@ -624,12 +629,17 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     if (next) void run(next[0], undefined, repair.started.has(next[0]) ? "automatic" : "normal");
   }
   async function promptWorker({ id, worker, role, writable, root, currentTask, text, images, kind, assignment }) {
-    let live = true, progressed = false, failed = false, timedOut = false, timerRevision = 0;
-    let response: string | undefined, previousFailure: string | undefined;
+    let live = true, failed = false, timerRevision = 0;
+    let response: string | undefined, previousFailure: string | undefined, attemptLastMeaningful: string | undefined;
     let interrupted: EditInterruption | undefined, unresolvedStale: StaleEdit | undefined;
     let aborting: Promise<boolean> | undefined;
-    let cancelTimer: (() => void) | undefined;
-    let expires = 0;
+    let cancelTimer: (() => void) | undefined, cancelGrace: (() => void) | undefined;
+    let stopWaiting!: () => void;
+    const stopped = new Promise<void>((resolve) => { stopWaiting = resolve; });
+    const confirmIdle = (idle: boolean) => idle || (live && currentTask() && worker.waitForIdle
+      ? Promise.resolve().then(() => worker.waitForIdle()).then(() => true, () => false)
+      : false);
+    let expires = 0, graceDeadline: number | undefined;
     type Before = ReturnType<ReturnType<typeof createWorkerProgress>["beforeWrite"]>;
     const calls = new Map<string, { name: string; key: string; path: string; target?: string; offset: unknown; limit: unknown; edits?: EditText[]; before?: Before }>();
     const usedIds = new Set<string>();
@@ -637,14 +647,37 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     function interrupt(report: string, staleEdit?: StaleEdit) {
       interrupted = { report, staleEdit };
       cancelTimer?.();
+      // Pi's abort resolves after waitForIdle; an abort failure is not an idle signal.
       try { aborting = Promise.resolve(worker.abort()).then(() => true, () => false); }
       catch { aborting = Promise.resolve(false); }
+      return aborting;
+    }
+    function expireGrace() {
+      if (!live || !currentTask() || graceDeadline === undefined || clock.now() < graceDeadline) return false;
+      // Once this pause is published, late idle cannot make this workspace resumable.
+      cancellationUnacknowledged = true;
+      quarantinedWorkspaces.add(root ?? resolve(workspace!.cwd));
+      if (kind === "automatic" && !attemptLastMeaningful) repair.noProgress++;
+      jobs[id] = role.status = "paused";
+      role.pause++;
+      role.report = `${role.name} did not acknowledge cancellation within ${cancellationGraceMs / 1000} seconds: prompt settlement and worker idle were not both confirmed before the deadline. The workspace was retained and will not be resumed because the worker may still be running. Last meaningful result: ${attemptLastMeaningful ?? "none"}. Pending operation: ${repair.pending ?? "none"}.`;
+      cleanup();
+      change();
+      reportBlocker(id);
+      return true;
     }
     function expire() {
       const pending = [...calls.values()].find(({ name }) => observedTools.has(name))?.name ?? (calls.size ? "tool" : undefined);
       repair.pending = pending;
-      timedOut = true;
-      interrupt(`No meaningful progress for ${roleInactivityMinutes} minutes. Edits were retained. Last meaningful result: ${repair.lastMeaningful ?? "none"}. Pending operation: ${pending ?? "none"}.`);
+      const deadline = graceDeadline = clock.now() + cancellationGraceMs;
+      const tick = () => {
+        if (!live || !currentTask()) return;
+        const left = deadline - clock.now();
+        if (left > 0) cancelGrace = clock.schedule(tick, Math.ceil(left));
+        else expireGrace();
+      };
+      cancelGrace = clock.schedule(tick, cancellationGraceMs);
+      aborting = interrupt(`No meaningful progress for ${roleInactivityMinutes} minutes. Edits were retained. Last meaningful result: ${repair.lastMeaningful ?? "none"}. Pending operation: ${pending ?? "none"}.`).then(confirmIdle);
     }
     function arm(at: number) {
       cancelTimer?.();
@@ -703,9 +736,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
               ? repair.progress.read(root, call.path, call.offset, call.limit, content)
               : call.name === "grep" && repair.progress.grep(root, call.path, content)));
           if (progress) {
-            progressed = true;
             repair.noProgress = 0;
-            repair.lastMeaningful = workspaceMutation(call.name) ? "workspace content edited" : call.name === "read" ? "new workspace lines read" : "new workspace search matches";
+            attemptLastMeaningful = workspaceMutation(call.name) ? "workspace content edited" : call.name === "read" ? "new workspace lines read" : "new workspace search matches";
+            repair.lastMeaningful = attemptLastMeaningful;
             repair.pending = undefined;
             arm(at);
             change(false);
@@ -721,7 +754,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (!live) return;
       live = false;
       cancelTimer?.();
+      cancelGrace?.();
       unsubscribe();
+      stopWaiting();
       if (cancelAttempt === cleanup) cancelAttempt = undefined;
     };
     cancelAttempt = cleanup;
@@ -734,27 +769,30 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       // Single charging boundary; nothing asynchronously interleaves before prompt().
       repair.started.add(id);
       if (kind === "automatic") repair.dispatched++;
-      await worker.prompt(text, { expandPromptTemplates: false, ...(images.length ? { images } : {}) });
-      if (!currentTask()) return;
-      if (listening() && clock.now() >= expires) expire();
-      attachmentRound.set(worker, round);
-      result = failed ? { status: "blocked", report: "Pi could not complete the turn. Check the selected model or credentials before retrying." } : resultOf(response);
-    } catch {
-      result = { status: "blocked", report: "Pi could not start this turn. Check the selected model or credentials before retrying." };
+      try {
+        await Promise.race([worker.prompt(text, { expandPromptTemplates: false, ...(images.length ? { images } : {}) }), stopped]);
+        if (!live || !currentTask()) return;
+        if (listening() && clock.now() >= expires) expire();
+        attachmentRound.set(worker, round);
+        result = failed ? { status: "blocked", report: "Pi could not complete the turn. Check the selected model or credentials before retrying." } : resultOf(response);
+      } catch {
+        result = { status: "blocked", report: "Pi could not start this turn. Check the selected model or credentials before retrying." };
+      }
+      if (!live || !currentTask()) return;
+      const timedOut = graceDeadline !== undefined;
+      if (aborting) {
+        // Both signals must be processed before the deadline, even if the timer is delayed.
+        const idle = await Promise.race([timedOut ? aborting : aborting.then(confirmIdle), stopped]);
+        if (!live || !currentTask() || expireGrace()) return;
+        if (!idle && timedOut) { await stopped; return; }
+        if (!idle) { workers.delete(stages[id].role); worker.dispose(); }
+      }
+      if (kind === "automatic" && !attemptLastMeaningful) repair.noProgress++;
+      if (interrupted) result = { status: "blocked", report: interrupted.report };
+      const reportedToolError = unresolvedStale && [unresolvedStale.detail, `team_edit: ${unresolvedStale.detail}`].includes(result?.report ?? "");
+      const stale = interrupted ? interrupted.staleEdit : result?.status !== "blocked" || reportedToolError ? unresolvedStale : undefined;
+      return { result, timedOut, stale };
     } finally { cleanup(); }
-    if (!currentTask()) return;
-    if (aborting) {
-      let idle = await aborting;
-      if (!currentTask()) return;
-      if (!idle && worker.waitForIdle) idle = await Promise.resolve().then(() => worker.waitForIdle()).then(() => true, () => false);
-      if (!currentTask()) return;
-      if (!idle) { workers.delete(stages[id].role); worker.dispose(); }
-    }
-    if (kind === "automatic" && !progressed) repair.noProgress++;
-    if (interrupted) result = { status: "blocked", report: interrupted.report };
-    const reportedToolError = unresolvedStale && [unresolvedStale.detail, `team_edit: ${unresolvedStale.detail}`].includes(result?.report ?? "");
-    const stale = interrupted ? interrupted.staleEdit : result?.status !== "blocked" || reportedToolError ? unresolvedStale : undefined;
-    return { result, timedOut, stale };
   }
 
   type TeamWorker = Awaited<ReturnType<typeof createTeamWorker>>;
@@ -763,7 +801,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
   async function run(id: string, direction?: string, firstKind: DispatchKind = "normal", approvedCoverageIds?: ReadonlySet<string>, preparedReturn?: PreparedReturn) {
     const runTaskId = taskId, generation = taskGeneration, runRound = round;
     const runWorkspace = workspace!;
-    const currentTask = () => phase === "active" && generation === taskGeneration && taskId === runTaskId && round === runRound && jobs[id] === "working";
+    const currentTask = () => phase === "active" && !cancellationUnacknowledged && generation === taskGeneration && taskId === runTaskId && round === runRound && jobs[id] === "working";
+    if (cancellationUnacknowledged) return;
     const stage = stages[id];
     const role = state[stage.role];
     jobs[id] = role.status = "working";
@@ -931,7 +970,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     },
     snapshot(role?) {
       if (role !== undefined && !Object.hasOwn(state, role)) throw new Error("Unknown team role.");
-      return { phase, revision, taskId, taskGeneration, repair: repairSummary(), canStart: phase === "idle" || (phase === "stopped" && !!disposition), round, maxRounds: maxTeamRounds, brief, taskBrief, plannedChanges, feedback, disposition, mainChatManaged: !!captureBlocker, workspace, result: outcome, includeProductOwner, acceptanceChecks: structuredClone(acceptanceChecks.map((check) => check.disposition === "optional-manual"
+      return { phase, revision, taskId, taskGeneration, repair: repairSummary(),
+        ...(phase === "active" && cancellationUnacknowledged && { cancellationUnacknowledged: true as const }),
+        canStart: phase === "idle" || (phase === "stopped" && !!disposition), round, maxRounds: maxTeamRounds, brief, taskBrief, plannedChanges, feedback, disposition, mainChatManaged: !!captureBlocker, workspace, result: outcome, includeProductOwner, acceptanceChecks: structuredClone(acceptanceChecks.map((check) => check.disposition === "optional-manual"
         ? { ...check, status: "not run", details: "not run — optional/manual" } : check)), verification: verification && structuredClone(verification), ...(phase === "done" && outcome && applyToken ? { applyToken } : {}), issue, modelChoices, settings: structuredClone(settings), roles: Object.values(state).map(({ messages, ...data }) => ({ ...data, active: data.id !== "po" || includeProductOwner, ...settings[data.id], settingsFallback: settingsFallbacks[data.id] })), messages: role === undefined ? undefined : state[role].messages };
     },
     updateSettings(role, requested) {
@@ -983,6 +1024,10 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
           const preparedWorkspace = await prepare({ hasImages: items.some((item) => item.type === "image"), workspace: newTask ? undefined : workspace, settings: roundSettings });
           if (phase !== "starting" || generation !== taskGeneration) { await upload?.discard(); return; }
           if (newTask) {
+            if (quarantinedWorkspaces.size && quarantinedWorkspaces.has(realpathSync(preparedWorkspace.cwd))) {
+              throw new Error("A new team needs a fresh workspace; the previous worker's workspace cannot be reused.");
+            }
+            cancellationUnacknowledged = false;
             for (const worker of workers.values()) worker.dispose();
             workers.clear();
             attachmentBlocks = [];
@@ -1063,6 +1108,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         executionAvailable?: () => boolean;
       } = {}) {
       if (phase !== "active" || !Object.hasOwn(state, role) || state[role].status !== "paused" || state[role].pause !== pause) throw new Error("That role is not waiting for this direction.");
+      if (cancellationUnacknowledged) throw new Error("The worker did not acknowledge cancellation. This workspace cannot be resumed; discard the unfinished task before starting with a fresh workspace.");
       if (typeof direction !== "string" || !direction.trim() || direction.length > 8000) throw new Error("Enter direction (up to 8,000 characters).");
       const id = Object.keys(jobs).find((id) => jobs[id] === "paused" && stages[id].role === role);
       if (!id || !isCurrent() || awaitingDirection) throw new Error("The paused stage is no longer current or direction is already pending.");
@@ -1098,7 +1144,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (id === "review" && returnTo && !pausedReviewCandidate) throw new Error("Re-review the current candidate before routing a defect to an implementer.");
       if (kind === "automatic" && stopReason()) throw new Error(stoppedRepair(state[role].report));
       const generation = taskGeneration, pausedTask = taskId, pausedRound = round, pending = verification;
-      const stillPaused = () => phase === "active" && taskGeneration === generation && taskId === pausedTask && round === pausedRound &&
+      const stillPaused = () => phase === "active" && !cancellationUnacknowledged && taskGeneration === generation && taskId === pausedTask && round === pausedRound &&
         jobs[id] === "paused" && state[role].pause === pause && verification === pending && isCurrent();
       const dispatch = (preparedReturn?: PreparedReturn) => {
         if (!stillPaused()) throw new Error("The blocker is no longer current.");

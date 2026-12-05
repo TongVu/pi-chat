@@ -1572,18 +1572,20 @@ async function checkChatShortcuts(t, isMac) {
       Object.defineProperty(window.navigator, "platform", { value: isMac ? "MacIntel" : "Linux x86_64" });
     },
     async chatFetch(path, body) {
-      if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [] });
+      if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], team: true });
       if (path === "/api/sessions") return json({ current: { id: "live", cwd: "/work" }, sessions: [] });
       if (path === "/api/activity") return json({ sessions: [] });
+      if (path.startsWith("/api/team?")) return json({ phase: "idle", revision: 0, roles: [] });
       assert.equal(path, "/api/session/focus-terminal");
       requests.push(body);
       return terminal.promise;
     },
   });
   const { document } = f.window;
-  const press = (digit, options = {}) => {
+  const press = (key, options = {}) => {
     const event = new f.window.KeyboardEvent("keydown", {
-      key: (isMac ? "⁄€‹" : "!@#")[digit - 1], code: `Digit${digit}`,
+      key: key === "A" ? (isMac ? "Å" : "A") : (isMac ? "⁄€‹" : "!@#")[key - 1],
+      code: key === "A" ? "KeyA" : `Digit${key}`,
       ctrlKey: !isMac, altKey: isMac, shiftKey: true, bubbles: true, cancelable: true, ...options,
     });
     document.activeElement.dispatchEvent(event);
@@ -1616,10 +1618,31 @@ async function checkChatShortcuts(t, isMac) {
   assert.equal(press(3), true);
   assert.equal(f.$("chat-explorer").hidden, true);
   assert.equal(document.activeElement, right);
+  const agents = f.$("team-view-toggle");
+  for (let attempt = 0; agents.hidden && attempt < 50; attempt++) await tick();
+  assert.equal(agents.hidden, false);
+  const panel = f.$("team-panel");
+  assert.equal(agents.getAttribute("aria-keyshortcuts"), `${isMac ? "Alt" : "Control"}+Shift+A`);
+  assert.equal(agents.dataset.tooltip, `Open Agents (${modifier}+Shift+A)`);
+  input.focus();
+  assert.equal(press("A", { ctrlKey: isMac, altKey: !isMac }), false);
+  assert.equal(press("A", { isComposing: true }), false);
+  assert.equal(panel.hidden, true);
+  assert.equal(press("A"), true);
+  assert.equal(panel.hidden, false);
+  assert.equal(document.activeElement, input);
+  assert.equal(agents.dataset.tooltip, `Hide Agents (${modifier}+Shift+A)`);
+  assert.equal(press("A", { repeat: true }), true);
+  assert.equal(panel.hidden, false);
+  assert.equal(press("A"), true);
+  assert.equal(panel.hidden, true);
+  assert.equal(agents.dataset.tooltip, `Open Agents (${modifier}+Shift+A)`);
   const dialog = f.$("comment-dialog");
   dialog.showModal();
   f.$("comment").focus();
   assert.equal(press(1), false);
+  assert.equal(press("A"), false);
+  assert.equal(panel.hidden, true);
   dialog.close();
   input.focus();
   assert.equal(press(1, { isComposing: true }), false);

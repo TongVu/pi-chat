@@ -220,8 +220,8 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     ? tooltipFactory({ sideTargets: "#chat-explorer" })
     : { set: (target, text) => { target.title = text; }, hide: () => {} };
 
-  function setShortcutTooltip(button, digit) {
-    setTooltip(button, `${button.getAttribute("aria-label")} (${shortcutModifier}+Shift+${digit})`);
+  function setShortcutTooltip(button, key) {
+    setTooltip(button, `${button.getAttribute("aria-label")} (${shortcutModifier}+Shift+${key})`);
   }
 
   function updateSubchatOriginVisibility() {
@@ -421,11 +421,12 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
       ["Digit1", focusTerminalButton],
       ["Digit2", chatToolsToggle],
       ["Digit3", $("explorer-toggle")],
+      ["KeyA", $("team-view-toggle")],
     ]);
     for (const [code, button] of shortcuts) {
-      const digit = code.slice(-1);
-      button.setAttribute("aria-keyshortcuts", `${isMac ? "Alt" : "Control"}+Shift+${digit}`);
-      setShortcutTooltip(button, digit);
+      const key = code.slice(-1);
+      button.setAttribute("aria-keyshortcuts", `${isMac ? "Alt" : "Control"}+Shift+${key}`);
+      setShortcutTooltip(button, key);
     }
     document.addEventListener("keydown", (event) => {
       const hasModifier = isMac ? event.altKey && !event.ctrlKey : event.ctrlKey && !event.altKey;
@@ -476,7 +477,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
       helpers = mountHelpers(window, { api, onAvailable: () => team?.showHelpers() });
     }).catch(() => {});
     if (data.team === true || hasHelpers) void import("./team.js").then(({ mountAgentTeam }) => {
-      team = mountAgentTeam(window, { api, hasTeam: data.team === true, setTooltip, status, focusMain: composer.focus, onViewChange() {
+      team = mountAgentTeam(window, { api, hasTeam: data.team === true, viewShortcut: `${shortcutModifier}+Shift+A`, setTooltip, status, focusMain: composer.focus, onViewChange() {
         annotations.hideSelectionAction();
         updateControls();
       } });

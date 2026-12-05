@@ -26,14 +26,18 @@ function repairStatus(repair, paused) {
   ].filter(Boolean).join(" ");
 }
 
-export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
+export function mountAgentTeam(window, { api, hasTeam = true, viewShortcut, onViewChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
   const { document } = window;
   const $ = (id) => document.getElementById(id);
   const panel = $("team-panel"), viewToggle = $("team-view-toggle"), autoDelegateToggle = $("team-auto-delegate");
   const rosterTab = $("team-roster-tab"), contextTab = $("team-context-tab");
   const roles = $("team-roles"), transcript = $("team-transcript");
   const teamMonitor = $("team-monitor"), teamChip = $("agents-team-chip");
-  setTooltip(viewToggle, viewToggle.getAttribute("aria-label"));
+  function updateViewTooltip() {
+    const label = viewToggle.getAttribute("aria-label");
+    setTooltip(viewToggle, viewShortcut ? `${label} (${viewShortcut})` : label);
+  }
+  updateViewTooltip();
   const roleView = $("team-conversation"), resultView = $("team-result"), approvalView = $("team-approval");
   const choices = [...approvalView.querySelectorAll('input[name="team-approval-decision"]')];
   const stop = $("team-stop"), cancelStart = $("team-cancel-start");
@@ -418,7 +422,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     const label = visible ? "Hide Agents" : "Open Agents";
     if (viewToggle.getAttribute("aria-label") !== label) {
       viewToggle.setAttribute("aria-label", label);
-      setTooltip(viewToggle, label);
+      updateViewTooltip();
     }
   }
 

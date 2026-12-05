@@ -54,9 +54,10 @@ the right edge.
 
 With the chat tab focused, use **Option+Shift** on macOS or **Ctrl+Shift** on Linux
 with **1** to switch to the terminal tab running that chat, **2** to toggle notes
-and annotations, or **3** to toggle the explorer. Switching to the terminal is the
-same as clicking **Switch to Terminal**: it does not start Pi, open a new tab, or
-send text to the terminal.
+and annotations, **3** to toggle the explorer, or **A** to toggle Agents when
+available. If your browser intercepts the Agents shortcut, use the **Open Agents**
+button instead. Switching to the terminal is the same as clicking **Switch to
+Terminal**: it does not start Pi, open a new tab, or send text to the terminal.
 On macOS, use Terminal.app and allow Terminal Automation if prompted. On Linux,
 Kitty needs a local remote-control socket. For example, in `kitty.conf`, use:
 

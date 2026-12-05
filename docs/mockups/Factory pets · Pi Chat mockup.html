@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Factory pets · Pi Chat mockup</title>
+<style>
+:root{color-scheme:light dark;font:14px/1.45 system-ui,sans-serif;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--page:#faf9f5;--side:#f2f0e9;--paper:#fff;--border:#e4e1d6;--ink:#191b17;--muted:#64645a;--link:#276b70;--accent:#9c452c;--floor:#d9d5c6;
+--c-work:#ab5c20;--c-ready:#307a55;--c-err:#b13f35;--c-off:#6b7069;--c-saved:#777469}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--page:#171815;--side:#1f201c;--paper:#252621;--border:#3a3b34;--ink:#ecebe4;--muted:#a3a396;--link:#7cc4c9;--accent:#e5896d;--floor:#34352f;--c-work:#e8985a;--c-ready:#5fbf8b;--c-err:#ef7a6e;--c-off:#9a9f98;--c-saved:#a8a598}}
+:root[data-theme="dark"]{--page:#171815;--side:#1f201c;--paper:#252621;--border:#3a3b34;--ink:#ecebe4;--muted:#a3a396;--link:#7cc4c9;--accent:#e5896d;--floor:#34352f;--c-work:#e8985a;--c-ready:#5fbf8b;--c-err:#ef7a6e;--c-off:#9a9f98;--c-saved:#a8a598}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body,h1,h2,h3,p{margin:0}
+body{background:var(--page);color:var(--ink)}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.shell{max-width:1500px;margin:auto;padding:28px 32px}
+.bar{display:flex;justify-content:space-between;align-items:end;flex-wrap:wrap;gap:16px;margin-bottom:18px}
+.eyebrow,.nav-label{font:600 10px/1.3 ui-monospace,monospace;letter-spacing:.13em;text-transform:uppercase}
+.eyebrow{color:var(--accent)}
+h1{font:500 clamp(32px,4vw,46px)/1.1 Georgia,serif;letter-spacing:-.035em;margin:4px 0 6px}
+.intro,.note{color:var(--muted)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.switch{display:inline-flex;gap:3px;padding:3px;background:var(--side);border:1px solid var(--border);border-radius:10px}
+.switch button,#motion{padding:6px 11px;border-radius:7px;border:1px solid transparent;background:transparent;font-size:12px}
+.switch button[aria-pressed="true"]{background:var(--paper);border-color:var(--border);font-weight:650}
+#motion{border-color:var(--border);background:var(--paper)}
+#motion[aria-pressed="true"]{background:var(--side)}
+.app{display:grid;grid-template-columns:180px minmax(0,1fr);border:1px solid var(--border);border-radius:16px;background:var(--page);overflow:hidden}
+.side{padding:20px 12px;background:var(--side);border-right:1px solid var(--border)}
+.brand{display:flex;align-items:center;gap:8px;margin:0 7px 14px;font:500 21px Georgia,serif}
+.brand span{display:grid;place-items:center;width:25px;height:25px;border-radius:7px;background:#a6d5c3;color:#225448;font:700 15px ui-monospace,monospace}
+.nav-label{color:var(--muted);margin:18px 7px 5px}
+.nav-item{padding:7px 8px;font-size:13px;border-radius:7px}
+.nav-item.selected{background:var(--paper);font-weight:650}
+.main{min-width:0;padding:22px 24px 26px}
+.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.top h2{font:500 32px/1.2 Georgia,serif;letter-spacing:-.025em}
+.top p{color:var(--muted);margin-top:2px;font-size:13px}
+.tagline{border:1px solid var(--border);border-radius:99px;padding:4px 9px;color:var(--muted);font:11px ui-monospace,monospace}
+/* andon board */
+.stats{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:20px;padding-top:12px}
+.stats::before{content:"";position:absolute;top:0;left:0;right:0;height:5px;border-radius:3px;background:repeating-linear-gradient(45deg,#e0a526 0 8px,#2b2b27 8px 16px)}
+.stat,.card{background:var(--paper);border:1px solid var(--border);border-radius:13px}
+.stat{padding:10px 12px}
+.stat b{display:block;margin-top:2px;font-size:19px;font-weight:650}
+.stat .dot{width:14px;height:14px;box-shadow:0 0 0 3px var(--tint),0 0 10px var(--signal)}
+.stat[data-zero] .dot{opacity:.35;box-shadow:none}
+[data-state]{--tint:color-mix(in srgb,var(--signal) 12%,var(--paper))}
+[data-state="working"]{--signal:var(--c-work)}
+[data-state="ready"]{--signal:var(--c-ready)}
+[data-state="error"]{--signal:var(--c-err)}
+[data-state="disconnected"]{--signal:var(--c-off)}
+[data-state="saved"]{--signal:var(--c-saved)}
+.pill{display:inline-flex;align-items:center;gap:7px;color:var(--muted);text-align:left;font-size:12px;line-height:1.25}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--signal)}
+[data-state="disconnected"] .dot{background:transparent;border:2px solid var(--signal)}
+.grid-label{margin:0 0 9px;font-weight:650;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,253px),1fr));gap:13px}
+.card{display:flex;flex-direction:column;gap:9px;padding:12px 13px;min-width:0}
+.card-head{display:flex;justify-content:space-between;align-items:center;min-height:25px}
+button.pill{border:1px solid transparent;border-radius:99px;background:transparent;padding:4px 7px;margin-left:-7px}
+button.pill:hover,button.pill:focus-visible{background:var(--tint)}
+.bookmark{color:var(--link)}
+.card-main{display:grid;grid-template-rows:minmax(58px,auto) auto;gap:8px}
+.copy{min-width:0;overflow-wrap:anywhere}
+.card h3{margin-bottom:5px;font-size:15px;line-height:1.3}
+.card p{color:var(--muted);font-size:12.5px;line-height:1.45}
+.foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-top:auto;padding-top:9px;border-top:1px solid var(--border);color:var(--muted);font-size:12px}
+.action{color:var(--link);font-weight:650}
+/* station */
+.stage{position:relative;isolation:isolate;overflow:hidden;height:132px;display:grid;justify-items:center;align-items:end;color:var(--signal);background-color:var(--tint);background-image:radial-gradient(color-mix(in srgb,var(--signal) 19%,transparent) 1px,transparent 1px);background-size:9px 9px;border-radius:8px}
+.tag{position:absolute;top:8px;left:8px;z-index:3;padding:2px 8px;border:1px solid color-mix(in srgb,var(--signal) 40%,transparent);border-radius:99px;background:color-mix(in srgb,var(--paper) 75%,transparent);color:var(--signal);font:700 10px/1.4 ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase}
+.belt{position:absolute;left:0;right:0;bottom:0;height:14px;background:var(--floor);border-top:2px solid var(--muted);overflow:hidden}
+.belt::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,transparent 0 6px,color-mix(in srgb,var(--ink) 25%,transparent) 6px 8px)}
+[data-state="working"] .belt::before{animation:roll .4s steps(4) infinite}
+[data-state="error"] .belt{background:repeating-linear-gradient(45deg,#e0a526 0 6px,#2b2b27 6px 12px)}
+[data-state="error"] .belt::before{display:none}
+[data-state="saved"] .belt,[data-state="saved"] .crate{display:none}
+.crate{position:absolute;bottom:14px;left:-16px;z-index:0;width:13px;height:10px;background:#d9b36a;border:1px solid #9a7430;box-shadow:inset 0 3px 0 #ecd195}
+[data-state="working"] .crate{animation:ship 5s linear infinite}
+[data-state="working"] .crate.b{animation-delay:-2.5s}
+[data-state="ready"] .crate{display:none}
+:is([data-state="error"],[data-state="disconnected"]) .crate.b{display:none}
+:is([data-state="error"],[data-state="disconnected"]) .crate.a{left:22%}
+.pet{--h:96px;position:relative;z-index:1;width:auto;height:var(--h);aspect-ratio:32/19;margin-bottom:14px;overflow:visible}
+[data-state="saved"] .pet{margin-bottom:2px}
+.pet{--body:#6eb4a9;--shade:#39766e;--screen:#152e2b;--eye:#9df4dd;--hat:#ebd49d;--brim:#bd985b}
+[data-job="assembler"] .pet{--body:#d98b5f;--shade:#9a5530}
+[data-job="inspector"] .pet{--body:#7fa7d8;--shade:#44689a}
+[data-job="packer"] .pet{--body:#c9a24e;--shade:#8a6a22}
+[data-job="forklift"] .pet{--body:#e0b43c;--shade:#8f6f12}
+[data-job="drafter"] .pet{--body:#a58ad0;--shade:#6a4f9c}
+.body{fill:var(--body)}.shade{fill:var(--shade)}.screen{fill:var(--screen)}
+.eye{fill:var(--eye)}.lamp,.led{fill:currentColor}
+.hat{fill:var(--hat)}.brim{fill:var(--brim)}
+.face-line{fill:none;stroke:var(--eye);stroke-width:.8}
+.cross{stroke:#fba49a}.led{opacity:.35}
+.tool{fill:#8a8f94}.lens{fill:#ffffff55;stroke:var(--shade);stroke-width:.9}
+.line{fill:none;stroke:var(--shade);stroke-width:1}
+.bp{fill:#4f84c4}.bp-l{fill:none;stroke:#fff;stroke-width:.5}.pencil{fill:#e8b84a}
+.pet g,.pet rect{transform-box:fill-box;transform-origin:center}
+.eyes{animation:blink 5s infinite}
+.happy,.cross,.sleep,.alarm,.archive,.prop,.spark,.stack,.carry{display:none}
+.spark{opacity:0}
+[data-job="assembler"] .assembler,[data-job="inspector"] .inspector,[data-job="packer"] .packer,[data-job="forklift"] .forklift,[data-job="drafter"] .drafter{display:inline}
+[data-state="ready"] :is(.happy,.stack,.carry),[data-state="error"] :is(.cross,.alarm),[data-state="disconnected"] .sleep,[data-state="saved"] .archive,[data-state="working"] .spark{display:inline}
+[data-state="working"] .arm-left{transform:translate(3px,4px);animation:type .55s steps(1) infinite}
+[data-state="working"] .arm-right{transform:translate(-3px,4px);animation:type .55s .27s steps(1) infinite}
+[data-state="working"] .led{animation:led 1.2s steps(1) infinite}
+[data-state="working"] .swing{animation:swing .6s steps(1) infinite}
+[data-state="working"] .spark{animation:spark .6s steps(1) infinite}
+[data-state="working"] .lens-g{animation:scan 1.6s steps(4) infinite alternate}
+[data-state="working"] .lid{animation:flap .8s steps(1) infinite}
+[data-state="working"] .lift{animation:lift 2.4s steps(4) infinite alternate}
+[data-state="working"] .pencil{animation:draw .5s steps(1) infinite}
+[data-state="ready"] .prop{display:none}
+[data-state="ready"] .carry{animation:carry 5s steps(5) infinite}
+[data-state="ready"] :is(.arm-left,.arm-right){animation:armsup 5s steps(1) infinite}
+[data-state="ready"] .led{opacity:1}
+[data-state="error"] .pet{animation:wobble 2.8s ease-in-out infinite}
+[data-state="disconnected"] .robot{filter:grayscale(.92);opacity:.78}
+[data-state="disconnected"] .antenna{transform:rotate(34deg);transform-origin:center bottom}
+[data-state="disconnected"] .sleep-mark{animation:doze 3.2s ease-in-out infinite}
+[data-state="saved"] .robot,:is([data-state="ready"],[data-state="error"],[data-state="disconnected"]) .eyes{display:none}
+.swing{transform-origin:left center!important}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.15)}}
+@keyframes type{50%{translate:0 .65px}}
+@keyframes led{0%{opacity:1}33%{opacity:.35}}
+@keyframes carry{0%,18%{transform:translate(0,0);opacity:1}30%{transform:translate(10.5px,-1px)}45%{transform:translate(15px,-7px)}62%,86%{transform:translate(25.9px,-8px);opacity:1}90%{transform:translate(25.9px,-8px);opacity:0}91%{transform:translate(0,0);opacity:0}100%{transform:translate(0,0);opacity:1}}
+@keyframes armsup{0%{transform:none}20%{transform:translateY(-1.25px)}66%{transform:none}}
+@keyframes wobble{0%,16%,100%{transform:none}4%,12%{transform:translateX(-1px) rotate(-3deg)}8%{transform:translateX(1px) rotate(3deg)}}
+@keyframes doze{50%{transform:translateY(-1px);opacity:.65}}
+@keyframes roll{to{background-position-x:8px}}
+@keyframes ship{to{left:100%}}
+@keyframes swing{0%{transform:rotate(-20deg)}50%{transform:rotate(32deg)}}
+@keyframes spark{0%{opacity:1}50%{opacity:0}}
+@keyframes scan{to{transform:translateX(-3px)}}
+@keyframes flap{0%{transform:translateY(-1px)}50%{transform:translateY(-3px) rotate(-8deg)}}
+@keyframes lift{to{transform:translateY(-4px)}}
+@keyframes draw{0%{transform:translateX(0)}50%{transform:translateX(-3px)}}
+[data-paused] .belt::before,[data-paused] .crate,[data-paused] .pet,[data-paused] .pet *{animation:none!important}
+@media(prefers-reduced-motion:reduce){.belt::before,.crate,.pet,.pet *{animation:none!important}#motion{display:none}}
+/* factory floor layout */
+[data-layout="floor"] .grid{display:flex;gap:0;overflow-x:auto;border:1px solid var(--border);border-radius:13px;background:var(--paper)}
+[data-layout="floor"] .card{flex:0 0 205px;padding:10px;border:0;border-right:1px dashed var(--border);border-radius:0;background:none}
+[data-layout="floor"] :is(.copy p,.foot,.bookmark){display:none}
+[data-layout="floor"] .card-main{grid-template-rows:auto auto}
+[data-layout="floor"] .copy h3{margin:0}
+[data-layout="floor"] .stage{height:170px;margin:0 -10px -10px;border-radius:0}
+[data-layout="floor"] .pet{--h:116px}
+.note{margin-top:11px;font-size:12px}
+@media(max-width:840px){.shell{padding:18px}.app{grid-template-columns:minmax(0,1fr)}.side{display:none}}
+@media(max-width:500px){.shell{padding:12px}.main{padding:14px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body>
+<main class="shell">
+  <header class="bar">
+    <div>
+      <p class="eyebrow">Pi Chat / Design preview</p>
+      <h1>Factory pets</h1>
+      <p class="intro">Every session is a pet with a job. Click a status to change its state, or a job tag to change its role.</p>
+    </div>
+    <div class="controls">
+      <div class="switch" role="group" aria-label="Layout">
+        <button type="button" data-mode="stage" aria-pressed="true">Workstations</button>
+        <button type="button" data-mode="floor" aria-pressed="false">Factory floor</button>
+      </div>
+      <button id="motion" type="button" aria-pressed="false">Pause motion</button>
+    </div>
+  </header>
+  <div class="app" id="preview" data-layout="stage">
+    <aside class="side" aria-label="Sample sidebar">
+      <div class="brand"><span aria-hidden="true">π</span> Pi Chat</div>
+      <p class="nav-label">Views</p>
+      <p class="nav-item selected">All sessions</p>
+      <p class="nav-item">Needs attention</p>
+      <p class="nav-item">Bookmarks</p>
+      <p class="nav-label">Projects</p>
+      <p class="nav-item">field-notes</p>
+    </aside>
+    <section class="main" aria-labelledby="t">
+      <header class="top">
+        <div><h2 id="t">All sessions</h2><p id="summary"></p></div>
+        <span class="tagline">Sample sessions</span>
+      </header>
+      <div class="stats" id="stats" aria-label="Andon board: session counts"></div>
+      <h3 class="grid-label">field-notes</h3>
+      <div class="grid" id="cards"></div>
+    </section>
+  </div>
+  <p class="note" id="note" role="status"></p>
+</main>
+<template id="tpl">
+  <article class="card">
+    <header class="card-head">
+      <button type="button" class="pill" title="Cycle demo status"><span class="dot" aria-hidden="true"></span><span class="status" aria-live="polite"></span></button>
+      <svg class="bookmark" width="13" height="16" viewBox="0 0 13 16" aria-hidden="true" hidden><path fill="currentColor" d="M2 1h9v14l-4.5-3L2 15z"/></svg>
+    </header>
+    <div class="card-main">
+      <div class="copy"><h3></h3><p></p></div>
+      <div class="stage">
+        <button type="button" class="tag" title="Cycle demo job"></button>
+        <i class="crate a" aria-hidden="true"></i><i class="crate b" aria-hidden="true"></i>
+        <div class="belt" aria-hidden="true"></div>
+        <svg class="pet" viewBox="-5 -2 32 19" focusable="false" aria-hidden="true">
+          <g class="robot">
+            <g class="antenna"><rect class="shade" x="10.6" y="1.1" width=".8" height="3"/><rect class="lamp" x="9.8" y="0" width="2.4" height="1.8"/></g>
+            <path class="shade" d="M6 13h2v2.5H6zM14 13h2v2.5h-2z"/>
+            <path class="body" d="M5 5h12v1h1v7h-1v1H5v-1H4V6h1z"/>
+            <path class="shade" d="M16.8 7h1.2v6h-1.2z"/>
+            <rect class="screen" x="5.7" y="7" width="10.6" height="4.2"/>
+            <g class="eyes"><path class="eye" d="M7.3 7.9h1.65v2.25H7.3zM13.05 7.9h1.65v2.25h-1.65z"/></g>
+            <path class="happy face-line" d="m7 9.45 1.15-1.15 1.15 1.15m3.4 0 1.15-1.15L15 9.45"/>
+            <path class="cross face-line" d="m7.2 8 1.85 1.9m0-1.9-1.85 1.9M13 8l1.85 1.9m0-1.9L13 9.9"/>
+            <path class="sleep face-line" d="M7.2 9.35h2m3.6 0h2"/>
+            <g><rect class="led" x="8.3" y="12" width="1" height="1"/><rect class="led" x="10.5" y="12" width="1" height="1"/><rect class="led" x="12.7" y="12" width="1" height="1"/></g>
+            <path class="hat" d="M8 2.6h6v1h1v1.9h2v.7h1v.9h-3V6.8H7v.3H4v-.9h1v-.7h2V3.6h1z"/>
+            <path class="brim" d="M7 4.75h8v.75H7zM5 6.5h2v.6H5zm10 0h2v.6h-2z"/>
+            <rect class="body arm-left" x="1.9" y="8.9" width="2.2" height="2"/>
+            <rect class="body arm-right" x="17.9" y="8.9" width="2.2" height="2"/>
+            <!-- ready: crate carried from the belt to the stack -->
+            <g class="carry"><path class="hat" d="M-4.5 11.5h4.5v4h-4.5z"/><path class="brim" d="M-4.5 12.9h4.5v.8h-4.5z"/></g>
+            <!-- assembler: hammer, anvil, sparks -->
+            <g class="prop assembler"><rect class="shade" x="21.5" y="12.6" width="5" height="3"/><g class="swing"><rect class="tool" x="20" y="9.4" width="4" height="1"/><rect class="tool" x="23.4" y="8.2" width="2.2" height="3.4"/></g><g class="spark"><rect class="lamp" x="23.6" y="11.2" width="1" height="1"/><rect class="lamp" x="26" y="11.6" width="1" height="1"/><rect class="lamp" x="22.4" y="11.8" width=".8" height=".8"/></g></g>
+            <!-- inspector: magnifier -->
+            <g class="prop inspector"><g class="lens-g"><circle class="lens" cx="-.8" cy="8.4" r="2.4"/><path class="line" d="M1 10.2l1.5.8"/></g></g>
+            <!-- packer: box with flapping lid -->
+            <g class="prop packer"><path class="hat" d="M6 11.6h10v4H6z"/><path class="brim" d="M10 11.6h2v4h-2z"/><rect class="brim lid" x="5.6" y="10.7" width="10.8" height=".9"/></g>
+            <!-- forklift: mast, fork and load -->
+            <g class="prop forklift"><rect class="shade" x="-1" y="4" width="1" height="11.5"/><g class="lift"><rect class="shade" x="-5" y="14.2" width="5" height="1"/><path class="hat" d="M-4.8 10h4.4v4.2h-4.4z"/><path class="brim" d="M-4.8 11.6h4.4v.8h-4.4z"/></g></g>
+            <!-- drafter: blueprint and pencil -->
+            <g class="prop drafter"><rect class="bp" x="5.4" y="11.3" width="11.2" height="4.3"/><path class="bp-l" d="M6.6 13h4m1.2 0h3M6.6 14.4h2m2 0h5"/><rect class="pencil" x="15.4" y="10.9" width=".9" height="2.8"/></g>
+            <path class="alarm lamp" d="M17.7 1h3v3h-3z"/><path class="alarm" fill="#fff" d="M18.9 1.4h.6v1.2h-.6zm0 1.65h.6v.55h-.6z"/>
+            <path class="sleep sleep-mark lamp" d="M16.8 1h2.3v.52L17.6 3h1.5v.52h-2.3V3l1.5-1.48h-1.5z"/>
+          </g>
+          <g class="stack"><path class="hat" d="M21.4 11.5h4.6v4h-4.6zM21.4 7.5h4.6v4h-4.6z"/><path class="brim" d="M21.4 12.9h4.6v.8h-4.6zM21.4 8.9h4.6v.8h-4.6z"/></g>
+          <g class="archive"><path class="shade" d="M1 15.4h20v1H1z"/><path class="hat" d="M4 10.4h6v5H4zM11.5 11.4h6v4h-6z"/><path class="brim" d="M3.6 9.8h6.8v1.3H3.6zM11.1 10.8h6.8v1.2h-6.8z"/><path class="lamp" d="M5.8 12.5h2.4v.9H5.8zM13.3 13.2h2.4v.8h-2.4z"/></g>
+        </svg>
+      </div>
+    </div>
+    <footer class="foot"><span class="age"></span><span class="action"></span></footer>
+  </article>
+</template>
+<script>
+const states={working:['In progress',null,'Go to tab'],ready:['Ready to chat','Stacking','Go to tab'],error:['Error','Line stopped','Go to tab'],disconnected:['Disconnected','Power off','Reopen chat'],saved:['Saved','In storage','Resume chat']};
+const jobs={assembler:['Assembler','Assembling'],inspector:['Inspector','Inspecting'],packer:['Packer','Packing'],forklift:['Forklift driver','Hauling'],drafter:['Drafter','Drafting']};
+const fixtures=[
+['Refactor note search','Read the search index and update tests for empty results.','2m','working','assembler'],
+['Write release notes','Draft the highlights for the next release and list anything worth calling out.','Just now','ready','packer'],
+['Debug flaky CI test','Look at the last three failed builds and find what they have in common.','4m','error','inspector'],
+['Migrate the local database','Review the migration plan before changing the schema.','12m','disconnected','forklift'],
+['Sketch onboarding ideas','Keep a short list of first-run improvements for the next sprint.','2d','saved','drafter',true]];
+const order=Object.keys(states),jobList=Object.keys(jobs);
+const preview=document.querySelector('#preview'),grid=document.querySelector('#cards'),tpl=document.querySelector('#tpl'),stats=document.querySelector('#stats'),counters={};
+for(const s of order.slice(0,4)){
+  const el=document.createElement('div');el.className='stat';el.dataset.state=s;
+  el.innerHTML='<span class="pill"><span class="dot" aria-hidden="true"></span><span></span></span><b></b>';
+  el.querySelector('.pill span:last-child').textContent=s==='error'?'Line stopped':states[s][0];
+  counters[s]=el;stats.append(el);
+}
+function paint(card){
+  const [label,react,action]=states[card.dataset.state],[name,verb]=jobs[card.dataset.job];
+  card.querySelector('.status').textContent=label;
+  card.querySelector('.action').textContent=action;
+  card.querySelector('.tag').textContent=name+' · '+(react||verb);
+}
+function count(){
+  const c=Object.fromEntries(order.map(s=>[s,0]));
+  for(const card of grid.children)c[card.dataset.state]++;
+  for(const s in counters){counters[s].querySelector('b').textContent=c[s];counters[s].toggleAttribute('data-zero',!c[s]);}
+  const a=c.ready+c.error;
+  document.querySelector('#summary').textContent=`${grid.children.length} sessions · ${a} need${a===1?'s':''} attention · ${c.saved} saved`;
+}
+for(const [title,snippet,age,state,job,mark] of fixtures){
+  const card=tpl.content.firstElementChild.cloneNode(true);
+  card.querySelector('h3').textContent=title;
+  card.querySelector('.copy p').textContent=snippet;
+  card.querySelector('.age').textContent=age==='Just now'?age:`Updated ${age}`;
+  card.querySelector('.bookmark').toggleAttribute('hidden',!mark);
+  card.dataset.state=state;card.dataset.job=job;paint(card);
+  card.querySelector('.pill').addEventListener('click',()=>{card.dataset.state=order[(order.indexOf(card.dataset.state)+1)%order.length];paint(card);count();});
+  card.querySelector('.tag').addEventListener('click',()=>{card.dataset.job=jobList[(jobList.indexOf(card.dataset.job)+1)%jobList.length];paint(card);});
+  grid.append(card);
+}
+count();
+const notes={stage:'Workstations · Each session gets its own station and belt. Saved sessions sit on the warehouse shelf.',floor:'Factory floor · The whole operation on one line. Scroll sideways on small screens.'};
+const modes=document.querySelectorAll('[data-mode]'),note=document.querySelector('#note');
+note.textContent=notes.stage;
+for(const b of modes)b.addEventListener('click',()=>{preview.dataset.layout=b.dataset.mode;note.textContent=notes[b.dataset.mode];for(const o of modes)o.setAttribute('aria-pressed',String(o===b));});
+document.querySelector('#motion').addEventListener('click',e=>{e.currentTarget.setAttribute('aria-pressed',String(preview.toggleAttribute('data-paused')));});
+</script>
+</body>
+</html>

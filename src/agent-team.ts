@@ -948,11 +948,6 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         truncated: reviewedOutcome.truncated, patchCheck: reviewedOutcome.patchCheck,
         checks: acceptanceChecks.filter(({ disposition }) => disposition === "required") });
     },
-    notificationResult() {
-      if (phase !== "done" || verification?.status !== "verified" || !outcome) return undefined;
-      const binding = verification.binding;
-      return { kind: "result" as const, key: `result:${binding.taskId}:${binding.round}:${binding.pause}:${binding.candidateId}` };
-    },
     snapshot(role?) {
       if (role !== undefined && !Object.hasOwn(state, role)) throw new Error("Unknown team role.");
       return { phase, revision, taskId, taskGeneration, repair: repairSummary(),

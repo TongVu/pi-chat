@@ -8,7 +8,6 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { createChatPresence } from "../src/chat-presence.ts";
 import { createChatNoteStore } from "../src/chat-notes.ts";
 import { startChatServer } from "../src/server.ts";
-import { createTeamNotificationLease } from "../src/team-notification-service.ts";
 
 async function fixture(t, options = {}) {
   const sent = [];
@@ -30,50 +29,32 @@ async function fixture(t, options = {}) {
   return { base, headers, body, post, legacyPost, sent };
 }
 
-test("notification service lease single-flights overlap and releases late acquisition after close", async () => {
-  let resolveAcquire, acquisitions = 0, releases = 0;
-  const lease = createTeamNotificationLease(() => {
-    acquisitions++;
-    return new Promise((resolve) => { resolveAcquire = resolve; });
-  });
-  const first = lease.get(), second = lease.get();
-  await Promise.resolve();
-  assert.equal(acquisitions, 1, "overlapping gets share one acquire and one owned reference");
-  resolveAcquire({ available: true, owned: true, release() { releases++; } });
-  const [a, b] = await Promise.all([first, second]);
-  assert.equal(a, b);
-  lease.close();
-  assert.equal(releases, 1, "chat close releases the acquired service exactly once");
-
-  let resolveLate, lateReleases = 0;
-  const closingLease = createTeamNotificationLease(() => new Promise((resolve) => { resolveLate = resolve; }));
-  const inFlight = closingLease.get();
-  await Promise.resolve();
-  closingLease.close();
-  resolveLate({ available: true, owned: true, release() { lateReleases++; } });
-  assert.equal((await inFlight).available, false);
-  assert.equal(lateReleases, 1, "a handle resolving after close is released immediately");
-});
-
-test("separate live chats expose the same notification-only loopback bootstrap", async (t) => {
-  const team = { snapshot: () => ({ revision: 0, roles: [], messages: [] }), close() {} };
-  const one = await fixture(t, { chat: { team, getSessionId: () => "session-one" } });
+test("live Teams polling works without desktop notification data or assets", async (t) => {
+  const pollState = { revision: 7, active: true };
+  const approval = { requestId: "review-1", state: "pending" };
+  const snapshot = { revision: 7, roles: [], messages: [] };
+  const team = {
+    snapshot: () => snapshot, pollState, close() {},
+    verificationApproval: { snapshot: () => approval },
+  };
+  const one = await fixture(t, { chat: { team, getSessionId: () => "session-one", teamDelegation: { get: () => true } } });
   const two = await fixture(t, { chat: { team, getSessionId: () => "session-two" } });
-  const read = async (f) => (await fetch(`${f.base}/api/team`, { headers: f.headers })).json();
-  const a = await read(one), b = await read(two);
-  assert.equal((await fetch(`${one.base}/api/team`, { headers: { ...two.headers, Origin: one.base } })).status, 401, "a sibling chat bearer cannot obtain this chat bootstrap");
-  assert.equal(a.notifications.available, true);
-  assert.equal(b.notifications.available, true);
-  assert.equal(a.notifications.origin, b.notifications.origin);
-  assert.notEqual(a.notifications.origin, one.base);
-  assert.notEqual(a.notifications.origin, two.base);
-  const page = await fetch(a.notifications.origin);
-  assert.equal(page.status, 200);
-  assert.match(await page.text(), /Pi Chat Teams notifications/);
-  assert.equal((await fetch(`${a.notifications.origin}/api/response`, { headers: { Origin: a.notifications.origin } })).status, 404, "allowed-origin ordinary chat route is absent");
-  assert.equal((await fetch(`${a.notifications.origin}/api/response`, { headers: { Origin: one.base } })).status, 403, "foreign-origin route access is rejected before lookup");
-  assert.notEqual(a.notifications.preference, b.notifications.preference);
-  assert.ok(a.notifications.ticket);
+  const get = (path, headers = one.headers) => fetch(`${one.base}${path}`, { headers });
+  const settings = { autoDelegate: true, verificationApproval: approval };
+  assert.deepEqual(await (await get("/api/team")).json(), { ...snapshot, ...settings });
+  assert.deepEqual(await (await get("/api/team?revision=7")).json(), { revision: 7, ...settings });
+  const initial = await (await get("/api/response")).json();
+  const incremental = await (await get(`/api/response?after=${initial.cursor}`)).json();
+  assert.equal(initial.cursor, "message-1");
+  assert.equal(initial.messages.length, 1);
+  assert.deepEqual(incremental.messages, []);
+  for (const response of [initial, incremental]) {
+    assert.equal(response.team, true);
+    assert.deepEqual(response.teamPolling, pollState);
+    assert.ok(!Object.hasOwn(response, "teamNotice"));
+  }
+  assert.equal((await get("/chat/team-notifications.js")).status, 404);
+  assert.equal((await get("/api/team", { ...one.headers, Authorization: two.headers.Authorization })).status, 401, "a sibling chat bearer cannot read this Team");
 });
 
 test("loopback app requires token for response, serves safe static assets", async (t) => {
@@ -196,14 +177,14 @@ test("rejects cross-origin requests, invalid Host, missing origin and invalid to
   assert.equal(f.sent.length, 0);
 });
 
-test("session/branch invalidation prevents reads, writes, and notification bootstrap", async (t) => {
+test("session/branch invalidation prevents transcript reads, chat writes, and Team reads", async (t) => {
   let current = true;
   const f = await fixture(t, { isCurrent: () => current, chat: {
     team: { snapshot: () => ({ revision: 0, roles: [], messages: [] }), close() {} }, getSessionId: () => "expiring-session",
   } });
   const team = await fetch(`${f.base}/api/team`, { headers: f.headers });
   assert.equal(team.status, 200);
-  assert.ok((await team.json()).notifications.ticket);
+  assert.equal((await team.json()).revision, 0);
   current = false;
   assert.equal((await f.post()).status, 410);
   assert.equal((await fetch(`${f.base}/api/response`, { headers: f.headers })).status, 410);

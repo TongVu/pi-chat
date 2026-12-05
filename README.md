@@ -123,34 +123,6 @@ its divider and use the left and right arrow keys. Widths survive a page refresh
 
 ![Trail Atlas browser chat with a Markdown checklist and a follow-up question quoting a line from Pi’s reply](docs/screenshots/browser-chat.png)
 
-## Teams desktop notifications
-
-In **Agents → Team**, connect the session to the shared notification site, then use **Enable desktop notifications** in that separate window. Browser permission alone
-does not opt in; each chat session has an independent choice, which survives reloads
-and reopening that session. Disabling one session does not disable another. New
-sessions start off. Notifications contain only generic action/result wording. A visible
-live chat suppresses alerts; a hidden tab or a visible unrelated saved session can
-receive them. A connected, open chat page and running Pi are required. If Pi or the chat
-page disconnects, delivery pauses. Reopen `/chat`, then use **Reconnect desktop
-notifications** in Team; the same session’s choice is restored without another prompt
-when permission is still granted. A fresh session remains off. Background-tab
-throttling can delay or miss a notice. There is no Web Push or delivery after the
-page/browser closes.
-
-For Safari on macOS, notification APIs require a secure context; loopback is a local
-origin. The first Enable gesture requests permission from the shared Pi Chat
-notification site; later sessions reuse a grant there and do not prompt again. Safari may
-block a popup: allow pop-ups for the chat, then reconnect. A denied prompt must be
-changed in Safari **Settings → Websites → Notifications**; also allow Safari in
-**System Settings → Notifications**. The intended stable loopback origin is
-`http://127.0.0.1:49173`; distinct chat ports use it only for notifications and do not
-move chat pages, APIs, or transcripts onto that origin. The permission grant is shared
-by sessions, but each session still needs its own explicit Enable. macOS Focus and notification
-presentation settings may suppress or defer banners. Do not interpret, migrate, or
-remove pre-existing duplicate `127.0.0.1` entries as app consent. Automated browser
-stub tests are not native Safari/macOS verification; native delivery has not been
-verified here.
-
 ## More details
 
 The browser connects to Pi on your own machine. Messages you send still go

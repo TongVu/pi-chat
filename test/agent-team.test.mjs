@@ -1588,6 +1588,16 @@ test("the served Agents panel preserves Main and shows the verified combined Tea
   const dom = new JSDOM(await (await fetch(opened.url)).text(), { url: opened.url });
   const { window } = dom;
   t.after(() => window.close());
+  const oldAttachmentKey = "pi-chat:team-notifications:attachment-v1";
+  const oldAttachment = JSON.stringify({ origin: "http://127.0.0.1:49173", attachment: "a".repeat(36), preference: "b".repeat(64), ticket: "old-ticket" });
+  window.sessionStorage.setItem(oldAttachmentKey, oldAttachment);
+  const desktopCalls = [];
+  window.open = (...args) => { desktopCalls.push(["popup", ...args]); return null; };
+  window.Notification = class {
+    static permission = "granted";
+    static async requestPermission() { desktopCalls.push(["permission"]); return "granted"; }
+    constructor(title) { desktopCalls.push(["notification", title]); }
+  };
   let postRequests = 0;
   window.fetch = (path, opts = {}) => {
     if (opts.method === "POST") postRequests++;
@@ -1651,6 +1661,7 @@ test("the served Agents panel preserves Main and shows the verified combined Tea
   assert.equal($("team-panel").parentElement, window.document.body, "the team sidebar is outside the notes and the conversation");
   assert.equal(composer.readOnly, false);
   assertPreStartRoster(window.document);
+  assert.equal($("team-panel").querySelector(".team-notifications, #team-notifications-toggle, #team-notifications-status"), null);
   assert.equal($("team-stop").hidden, true);
   const autoDelegate = $("team-auto-delegate");
   assert.equal(autoDelegate.hidden, false);
@@ -1828,6 +1839,8 @@ test("the served Agents panel preserves Main and shows the verified combined Tea
   assert.match(calls[5].text, /Build the status screen[\s\S]+User feedback for round 2:\nMake the status easier to read/);
   assert.equal(calls[5].options.images, undefined, "do not resend past round attachments");
   assert.match(JSON.stringify(team.snapshot("architect").messages), /Design ready/, "the role transcript is retained");
+  assert.equal(window.sessionStorage.getItem(oldAttachmentKey), oldAttachment, "retired preferences are left untouched");
+  assert.deepEqual(desktopCalls, [], "opening Agents and polling Team activity no longer triggers desktop APIs");
 });
 
 test("team result distinguishes binary, unavailable, truncated, and empty previews", async (t) => {

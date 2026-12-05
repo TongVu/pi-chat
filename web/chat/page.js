@@ -5,7 +5,6 @@ import { mountAnnotationDraft } from "./annotations.js";
 import { mountAttachmentUi } from "./attachments.js";
 import { mountComposerDraft } from "./composer.js";
 import { mountComposerControls } from "./composer-controls.js";
-import { createTeamNoticeObserver } from "./team-notifications.js";
 
 function mountPanelResizers(window) {
   const { document } = window;
@@ -457,21 +456,12 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     annotations.start(data.annotationImages === true, typeof notes?.append === "function" && Boolean(data.sessionId));
     window.addEventListener("pagehide", () => {
       stopPolling();
-      team?.disconnectNotifications?.();
       // A closing tab can't wait for a reply. If the request is dropped, the idle timer reaps it.
       const markdown = notes?.markdownForClose();
       const body = markdown === undefined ? {} : { markdown };
       void api("/api/close", body, { keepalive: true }).catch(() => {});
     }, { once: true });
     updateChat(data);
-    const consumeTeamNotice = createTeamNoticeObserver(window, {
-      isEnabled: () => team?.notificationsEnabled?.() === true,
-      permission: () => team?.notificationPermission?.() ?? "unsupported",
-      isSavedView: () => explorer.isSaved(),
-      deliver: (notice) => team?.deliverNotification?.(notice) === true,
-      companionOnly: true,
-    });
-    consumeTeamNotice(data, { baseline: true });
     status("");
     const hasHelpers = Number.isInteger(data.helpersRevision);
     if (hasHelpers) void import("./helpers.js").then(({ mountHelpers }) => {
@@ -516,13 +506,9 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
         const sendsAtPollStart = sender.accepted;
         const data = await api(cursor === null ? "/api/response" : `/api/response?after=${encodeURIComponent(cursor)}`);
         if (stopped) return;
-        consumeTeamNotice(data);
         // A poll started before send acknowledgement may still report the previous idle state.
         if (sendsAtPollStart === sender.accepted) updateChat(data);
-        if (!wasConnected) {
-          explorer.refreshConnection();
-          void team?.refreshNotifications?.();
-        }
+        if (!wasConnected) explorer.refreshConnection();
         explorer.pollActivity();
         teamActive = data.teamPolling?.active;
         team?.refreshIfChanged(data.teamPolling?.revision);
@@ -532,10 +518,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
         const wasConnected = connected;
         connected = false;
         composerControls.updateContext();
-        if (wasConnected) {
-          explorer.refreshConnection();
-          team?.disconnectNotifications?.();
-        }
+        if (wasConnected) explorer.refreshConnection();
         refreshChatUi();
         if ([401, 410].includes(error.status)) stopPolling();
       } finally {

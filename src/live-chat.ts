@@ -52,7 +52,7 @@ export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSess
       const messages = branch.slice(index + 1).map(render).filter(Boolean);
       const state = status(branch);
       const origin = after === null && subchatOrigin(branch, getSessionId?.());
-      reply(200, { ...(origin ? { subchatOrigin: origin } : {}), mode: "chat", protocol: 2, annotationImages: true, skills: getSkills?.() ?? [], team: team ? true : undefined, ...(team && { teamNotice: typeof team.teamNotice === "function" ? team.teamNotice() : null }), teamPolling: team?.pollState, helpersRevision: helpers?.revision, sessionId: getSessionId?.(), sessionName: getSessionName?.(), cursor: branch.at(-1)?.id ?? null, messages, busy: state === "working", failed: state === "error", stoppableRequestId: stoppableRequestId(), contextUsage: getContextUsage?.(), canCompact: typeof onCompact === "function" && branch.some((entry) => entry.type === "message" && entry.message.role === "user") });
+      reply(200, { ...(origin ? { subchatOrigin: origin } : {}), mode: "chat", protocol: 2, annotationImages: true, skills: getSkills?.() ?? [], team: team ? true : undefined, teamPolling: team?.pollState, helpersRevision: helpers?.revision, sessionId: getSessionId?.(), sessionName: getSessionName?.(), cursor: branch.at(-1)?.id ?? null, messages, busy: state === "working", failed: state === "error", stoppableRequestId: stoppableRequestId(), contextUsage: getContextUsage?.(), canCompact: typeof onCompact === "function" && branch.some((entry) => entry.type === "message" && entry.message.role === "user") });
     },
     async modelSettings(reply, checkCurrent, change?) {
       if (!getModelSettings || (change && !setModelSettings)) {

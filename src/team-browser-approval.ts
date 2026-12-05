@@ -13,9 +13,6 @@ export function createTeamBrowserApproval({ validate, execute, decline, onChange
   return {
     snapshot,
     isApproved(requestId: string) { return current?.id === requestId && current.state === "approved"; },
-    isPendingFor(binding: unknown) {
-      return current?.state === "pending" && JSON.stringify(current.binding) === JSON.stringify(binding);
-    },
     stage(binding: unknown, packet: unknown, plans: readonly unknown[]) {
       if (current && ["pending", "approved"].includes(current.state)) throw new Error("A Teams browser decision is already pending or executing.");
       const request = { id: randomUUID(), binding: clone(binding), packet: clone(packet), plans: clone(plans), state: "pending" as const };

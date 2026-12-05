@@ -7,7 +7,6 @@ import { createLiveChat } from "./live-chat.ts";
 import { isLocalRequest, isSameOriginJson, setLocalPageHeaders } from "./loopback-http.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { readWebAsset } from "./web-assets.ts";
-import { acquireTeamNotificationService, createTeamNotificationBootstrap, createTeamNotificationLease } from "./team-notification-service.ts";
 
 const assets = {
   "/": ["index.html", "text/html; charset=utf-8"],
@@ -22,7 +21,6 @@ const assets = {
   "/chat/attachments.js": ["chat/attachments.js", "text/javascript; charset=utf-8"],
   "/chat/notes.js": ["chat/notes.js", "text/javascript; charset=utf-8"],
   "/chat/team.js": ["chat/team.js", "text/javascript; charset=utf-8"],
-  "/chat/team-notifications.js": ["chat/team-notifications.js", "text/javascript; charset=utf-8"],
   "/chat/team-pets.js": ["chat/team-pets.js", "text/javascript; charset=utf-8"],
   "/chat/helpers.js": ["chat/helpers.js", "text/javascript; charset=utf-8"],
   "/chat/team-result-viewer.js": ["chat/team-result-viewer.js", "text/javascript; charset=utf-8"],
@@ -83,8 +81,6 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
   const presence = chat.presence;
   const explorer = chat.explorer && createChatCatalog(chat.explorer, presence);
   const reopenCommand = "/chat";
-  const notificationLease = chat.team ? createTeamNotificationLease(acquireTeamNotificationService) : undefined;
-  if (notificationLease) await notificationLease.get();
   const token = randomBytes(32).toString("hex");
   const landing = `/?tab=${randomBytes(16).toString("hex")}`;
   let origin;
@@ -173,21 +169,8 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           const current = chat.team.snapshot(role);
           const unchanged = url.searchParams.get("revision") === String(current.revision);
           const snapshot = unchanged ? { revision: current.revision } : projectTeamMarkdown(current);
-          const autoDelegate = chat.teamDelegation?.get();
-          const notificationService = await notificationLease?.get();
           if (!checkCurrent()) return;
-          let notifications = { available: false, reason: notificationService?.reason ?? "Desktop notifications are unavailable." };
-          const sessionId = chat.getSessionId?.();
-          if (notificationService?.available && typeof sessionId === "string" && sessionId.length > 0) {
-            try {
-              const bootstrap = await createTeamNotificationBootstrap(origin, sessionId);
-              if (!checkCurrent()) return;
-              notifications = { available: true, ...bootstrap };
-            } catch { notifications = { available: false, reason: "The shared notification service could not be initialized." }; }
-          } else if (notificationService?.available) {
-            notifications.reason = "A stable chat session identity is unavailable.";
-          }
-          reply(200, { ...snapshot, autoDelegate, verificationApproval: chat.team.verificationApproval?.snapshot(), notifications });
+          reply(200, { ...snapshot, autoDelegate: chat.teamDelegation?.get(), verificationApproval: chat.team.verificationApproval?.snapshot() });
           return;
         }
         if (req.method === "POST") {
@@ -433,7 +416,6 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
     server.close();
     server.closeAllConnections();
     void presence?.close();
-    notificationLease?.close();
     if (closeTeamOnClose) chat.team?.close();
     onClose?.();
   };

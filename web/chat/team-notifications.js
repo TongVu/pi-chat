@@ -1,4 +1,4 @@
-export function createTeamNoticeObserver(window, { isEnabled, permission, isSavedView = () => false }) {
+export function createTeamNoticeObserver(window, { isEnabled, permission, isSavedView = () => false, deliver, companionOnly = false }) {
   const seen = new Set();
   return function observe(response, { baseline = false } = {}) {
     if (!Object.prototype.hasOwnProperty.call(response, "teamNotice")) return;
@@ -7,6 +7,8 @@ export function createTeamNoticeObserver(window, { isEnabled, permission, isSave
     if (seen.has(notice.key)) return;
     seen.add(notice.key);
     if (baseline || (window.document.visibilityState !== "hidden" && !isSavedView()) || !isEnabled() || permission() !== "granted") return;
+    if (companionOnly) { deliver?.(notice); return; }
+    if (deliver?.(notice)) return;
     try {
       new window.Notification("Pi Chat Teams", {
         body: notice.kind === "action" ? "Action needed" : "Result ready",

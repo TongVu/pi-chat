@@ -455,6 +455,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     annotations.start(data.annotationImages === true, typeof notes?.append === "function" && Boolean(data.sessionId));
     window.addEventListener("pagehide", () => {
       stopPolling();
+      team?.disconnectNotifications?.();
       // A closing tab can't wait for a reply. If the request is dropped, the idle timer reaps it.
       const markdown = notes?.markdownForClose();
       const body = markdown === undefined ? {} : { markdown };
@@ -465,6 +466,8 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
       isEnabled: () => team?.notificationsEnabled?.() === true,
       permission: () => team?.notificationPermission?.() ?? "unsupported",
       isSavedView: () => explorer.isSaved(),
+      deliver: (notice) => team?.deliverNotification?.(notice) === true,
+      companionOnly: true,
     });
     consumeTeamNotice(data, { baseline: true });
     status("");
@@ -514,7 +517,10 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
         consumeTeamNotice(data);
         // A poll started before send acknowledgement may still report the previous idle state.
         if (sendsAtPollStart === sender.accepted) updateChat(data);
-        if (!wasConnected) explorer.refreshConnection();
+        if (!wasConnected) {
+          explorer.refreshConnection();
+          void team?.refreshNotifications?.();
+        }
         explorer.pollActivity();
         teamActive = data.teamPolling?.active;
         team?.refreshIfChanged(data.teamPolling?.revision);
@@ -524,7 +530,10 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
         const wasConnected = connected;
         connected = false;
         composerControls.updateContext();
-        if (wasConnected) explorer.refreshConnection();
+        if (wasConnected) {
+          explorer.refreshConnection();
+          team?.disconnectNotifications?.();
+        }
         refreshChatUi();
         if ([401, 410].includes(error.status)) stopPolling();
       } finally {

@@ -794,7 +794,9 @@ test("Auto-delegate grants a scoped start only to a new user run and can be revo
   assert.deepEqual(await (await set(true)).json(), { autoDelegate: true });
   await assert.rejects(auto(), /not authorized/, "turning on the setting does not authorize an already-running prompt");
   await f.run();
-  assert.deepEqual(await (await request(undefined, { revision: "?revision=0" })).json(), { revision: 0, autoDelegate: true });
+  const { notifications, ...unchangedTeam } = await (await request(undefined, { revision: "?revision=0" })).json();
+  assert.deepEqual(unchangedTeam, { revision: 0, autoDelegate: true });
+  assert.equal(typeof notifications?.available, "boolean", "notification availability accompanies unchanged Team snapshots");
 
   assert.equal(begin("custom"), undefined);
   await assert.rejects(auto(), /not authorized/, "a custom follow-up cannot authorize a start");

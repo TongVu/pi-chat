@@ -38,23 +38,167 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   const choices = [...approvalView.querySelectorAll('input[name="team-approval-decision"]')];
   const stop = $("team-stop"), cancelStart = $("team-cancel-start");
   const notificationToggle = $("team-notifications-toggle"), notificationStatus = $("team-notifications-status");
-  const notificationPreferenceKey = "pi-chat:team-desktop-notifications";
-  let notificationsEnabled = false;
-  try { notificationsEnabled = window.localStorage.getItem(notificationPreferenceKey) === "on"; } catch {}
-  const notificationPermission = () => {
-    try { return typeof window.Notification === "function" ? window.Notification.permission : "unsupported"; }
-    catch { return "unsupported"; }
-  };
+  const notificationAttachmentStorageKey = "pi-chat:team-notifications:attachment-v1";
+  let notificationsEnabled = false, notificationConnected = false, notificationAttachment, notificationWindow, notificationOrigin, notificationNonce, notificationBootstrap, reconnectRecord, notificationReattachInfo, notificationPendingAttachment, notificationIdentityVerified = false;
+  let notificationAttempt = 0, notificationReadyChallenge, notificationPendingBlank = false, notificationAttemptTimer;
+  try {
+    const record = JSON.parse(window.sessionStorage.getItem(notificationAttachmentStorageKey) || "null");
+    const origin = new URL(record?.origin);
+    if (origin.origin === record.origin && origin.protocol === "http:" && origin.hostname === "127.0.0.1" && origin.port === "49173" && /^[a-f0-9]{36}$/.test(record.attachment || "") && /^[a-f0-9]{64}$/.test(record.preference || "") && typeof record.ticket === "string" && record.ticket.length <= 2048) {
+      reconnectRecord = record;
+      notificationOrigin = record.origin;
+      notificationAttachment = record.attachment;
+      notificationPendingAttachment = record.attachment;
+    }
+    else window.sessionStorage.removeItem(notificationAttachmentStorageKey);
+  } catch { try { window.sessionStorage.removeItem(notificationAttachmentStorageKey); } catch {} }
+  let notificationState = reconnectRecord ? "Reconnecting to the notification companion; this session’s saved choice is retained." : "Alerts are disconnected until this chat reconnects to the shared notification site. Reconnect restores this session’s choice; new sessions start off.";
+  const notificationPermission = () => notificationsEnabled ? "granted" : "default";
   function renderNotificationControl(message) {
-    notificationToggle.textContent = notificationsEnabled ? "Disable desktop notifications" : "Enable desktop notifications";
-    notificationToggle.setAttribute("aria-pressed", String(notificationsEnabled));
-    notificationStatus.textContent = message ?? (notificationPermission() === "unsupported" ?
-      "Desktop notifications are not supported here; Team status remains available in chat." :
-      notificationsEnabled ? notificationPermission() === "granted" ? "Enabled for this browser origin while this page is open." : "Enabled in this app, but browser permission is not granted." :
-      "Off. Alerts require browser permission and this chat tab to stay open and connected.");
+    if (notificationConnected && notificationWindow?.closed) invalidateNotification("Alerts disconnected. Reconnect this chat to resume delivery; its session choice is retained.");
+    notificationToggle.textContent = notificationConnected ? notificationsEnabled ? "Disable desktop notifications" : "Enable desktop notifications" : notificationAttachment ? "Reconnect desktop notifications" : "Connect desktop notifications";
+    notificationToggle.setAttribute("aria-pressed", String(notificationConnected && notificationsEnabled));
+    notificationStatus.textContent = message ?? notificationState;
   }
+  function saveReconnectRecord(info) {
+    reconnectRecord = { origin: info.origin, ticket: info.ticket, attachment: info.attachment, preference: info.preference };
+    notificationAttachment = info.attachment;
+    notificationIdentityVerified = true;
+    try { window.sessionStorage.setItem(notificationAttachmentStorageKey, JSON.stringify(reconnectRecord)); } catch {}
+  }
+  function clearNotificationAttemptTimer() {
+    if (notificationAttemptTimer) window.clearTimeout(notificationAttemptTimer);
+    notificationAttemptTimer = undefined;
+  }
+  function armNotificationAttemptTimeout(attempt, expectedAttachment) {
+    clearNotificationAttemptTimer();
+    notificationAttemptTimer = window.setTimeout(() => {
+      if (attempt !== notificationAttempt || notificationConnected || notificationPendingAttachment !== expectedAttachment) return;
+      notificationState = "Notification companion did not connect. Reconnect to retry; Team status remains available.";
+      renderNotificationControl();
+    }, 10_000);
+  }
+  function invalidateNotification(message = "Alerts disconnected. Reconnect this chat to resume delivery; its session choice is retained.") {
+    notificationAttempt++;
+    clearNotificationAttemptTimer();
+    if (notificationPendingBlank && notificationWindow && !notificationWindow.closed) notificationWindow.close();
+    notificationPendingBlank = false;
+    const disconnectAttachment = notificationNonce ?? notificationPendingAttachment;
+    if (notificationWindow && !notificationWindow.closed && notificationOrigin && disconnectAttachment) {
+      notificationWindow.postMessage({ type: "pi-chat-notification-disconnect", attachment: disconnectAttachment }, notificationOrigin);
+    }
+    notificationConnected = false;
+    notificationNonce = undefined;
+    notificationPendingAttachment = undefined;
+    notificationReattachInfo = undefined;
+    notificationState = message;
+    renderNotificationControl();
+  }
+  function attachMessage(info) {
+    if (!notificationWindow || notificationWindow.closed) return;
+    notificationPendingAttachment = info.attachment;
+    notificationWindow.postMessage({ type: "pi-chat-notification-attach", attachment: info.attachment, preference: info.preference, ticket: info.ticket }, info.origin);
+    armNotificationAttemptTimeout(notificationAttempt, info.attachment);
+  }
+  function reattachMessage(info, challenge, target = notificationWindow) {
+    if (!target || target.closed || !reconnectRecord || !challenge) return;
+    notificationPendingAttachment = info.attachment;
+    notificationReattachInfo = info;
+    target.postMessage({ type: "pi-chat-notification-reattach", challenge, fromAttachment: reconnectRecord.attachment, ticket: info.ticket, attachment: info.attachment, preference: info.preference, chatOrigin: window.location.origin }, info.origin);
+    armNotificationAttemptTimeout(notificationAttempt, info.attachment);
+  }
+  function navigateCompanion(target, info, attempt) {
+    if (attempt !== notificationAttempt || target.closed) return;
+    notificationOrigin = info.origin;
+    notificationPendingAttachment = info.attachment;
+    notificationNonce = undefined;
+    notificationConnected = false;
+    saveReconnectRecord(info);
+    const targetUrl = new URL("/", info.origin);
+    targetUrl.searchParams.set("ticket", info.ticket);
+    targetUrl.searchParams.set("attachment", info.attachment);
+    targetUrl.searchParams.set("chatOrigin", window.location.origin);
+    try { target.location.replace(targetUrl.href); notificationPendingBlank = false; }
+    catch { notificationState = "Could not open the shared notification site. Use Reconnect to try again."; renderNotificationControl(); return; }
+    notificationState = "Connecting to the shared notification site…";
+    armNotificationAttemptTimeout(attempt, info.attachment);
+    renderNotificationControl();
+  }
+  async function connectNotificationsFromGesture() {
+    const attempt = ++notificationAttempt;
+    clearNotificationAttemptTimer();
+    if (notificationConnected && notificationWindow && !notificationWindow.closed && notificationNonce) {
+      notificationWindow.postMessage({ type: "pi-chat-notification-disconnect", attachment: notificationNonce }, notificationOrigin);
+    }
+    notificationConnected = false;
+    notificationNonce = undefined;
+    notificationPendingAttachment = undefined;
+    notificationReattachInfo = undefined;
+    const reused = Boolean(notificationWindow && !notificationWindow.closed);
+    const popupSuffix = [...window.crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const popupName = `pi-chat-notifications-${popupSuffix}`;
+    const target = reused ? notificationWindow : window.open("about:blank", popupName);
+    notificationPendingBlank = Boolean(target && !reused);
+    if (!target) { notificationState = "Popup blocked. Allow pop-ups for this chat, then use Connect again."; renderNotificationControl(); return; }
+    notificationWindow = target;
+    notificationState = "Getting a fresh notification attachment…";
+    renderNotificationControl();
+    try {
+      const result = await api("/api/team");
+      if (attempt !== notificationAttempt || target.closed) return;
+      const info = result.notifications;
+      if (!info?.available || !info.origin || !info.ticket || !info.attachment || !info.preference) {
+        notificationState = info?.reason || "Shared desktop notifications are unavailable; Team status remains available.";
+        if (!reused) target.close();
+        notificationPendingBlank = false;
+        renderNotificationControl(); return;
+      }
+      notificationBootstrap = info;
+      notificationOrigin = info.origin;
+      notificationAttachment = info.attachment;
+      notificationPendingAttachment = info.attachment;
+      notificationIdentityVerified = true;
+      navigateCompanion(target, info, attempt);
+    } catch (error) {
+      if (attempt !== notificationAttempt) return;
+      notificationState = `${error.message || "Could not reconnect."} Try Connect again when chat is available.`;
+      if (!reused) target.close();
+      notificationPendingBlank = false;
+      renderNotificationControl();
+    }
+  }
+  function notificationMessage(event) {
+    if (notificationIdentityVerified && reconnectRecord && event.source && (!notificationWindow || event.source === notificationWindow) && event.origin === reconnectRecord.origin && event.data?.type === "pi-chat-notification-ready") {
+      notificationReadyChallenge = event.data.challenge;
+      if (notificationReattachInfo && event.data.attachment === reconnectRecord.attachment) {
+        notificationWindow = event.source;
+        notificationOrigin = notificationReattachInfo.origin;
+        reattachMessage(notificationReattachInfo, notificationReadyChallenge, notificationWindow);
+      } else if (notificationPendingAttachment && event.data.attachment === notificationPendingAttachment && notificationPendingAttachment !== notificationNonce) {
+        notificationWindow = event.source;
+        attachMessage({ ...notificationBootstrap, attachment: notificationPendingAttachment });
+      }
+      return;
+    }
+    if (!notificationWindow || event.source !== notificationWindow || event.origin !== notificationOrigin || event.data?.attachment !== notificationPendingAttachment) return;
+    const data = event.data;
+    if (data.type === "pi-chat-notification-state") {
+      notificationNonce = data.attachment;
+      notificationPendingAttachment = data.attachment;
+      notificationConnected = data.connected === true;
+      notificationsEnabled = data.enabled === true;
+      if (notificationConnected) clearNotificationAttemptTimer();
+      if (notificationConnected) {
+        const info = notificationReattachInfo?.attachment === data.attachment ? notificationReattachInfo : notificationBootstrap?.attachment === data.attachment ? notificationBootstrap : undefined;
+        if (info) saveReconnectRecord(info);
+        notificationReattachInfo = undefined;
+      }
+      notificationState = String(data.message || (notificationConnected ? "Connected to the shared notification site." : "Alerts disconnected. Reconnect this chat to resume."));
+      renderNotificationControl();
+    }
+  }
+  window.addEventListener("message", notificationMessage);
   window.addEventListener("focus", () => renderNotificationControl());
-  document.addEventListener("visibilitychange", () => renderNotificationControl());
   const resultActions = $("team-result-actions"), approvalButton = $("team-open-approval");
   const resultButton = $("team-open-result"), applyButton = $("team-apply-result");
   let showingResult = false, applyInFlight = false, displayedTaskId;
@@ -639,36 +783,16 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
   });
 
   renderNotificationControl();
-  notificationToggle.addEventListener("click", async () => {
-    if (notificationsEnabled) {
-      notificationsEnabled = false;
-      try { window.localStorage.setItem(notificationPreferenceKey, "off"); } catch {}
-      renderNotificationControl("Desktop notifications are off.");
-      return;
-    }
-    if (notificationPermission() === "unsupported") {
-      renderNotificationControl("Desktop notifications are unavailable in this browser; Team status remains available in chat.");
-      return;
-    }
-    if (window.Notification.permission === "denied") {
-      renderNotificationControl("Notifications are blocked by browser settings. Allow them for this site in browser settings, then enable here.");
-      return;
-    }
-    try {
-      const permission = window.Notification.permission === "default" ? await window.Notification.requestPermission() : window.Notification.permission;
-      if (permission !== "granted") {
-        renderNotificationControl(permission === "denied" ? "Notifications were denied. Allow them for this site in browser settings, then enable here." : "Permission was not granted. You can try again with Enable desktop notifications.");
-        return;
-      }
-      notificationsEnabled = true;
-      try { window.localStorage.setItem(notificationPreferenceKey, "on"); } catch {}
-      renderNotificationControl("Desktop notifications enabled for this browser origin while this page is open.");
-    } catch {
-      renderNotificationControl("Could not request notification permission. Team status remains available in chat.");
-    }
+  notificationToggle.addEventListener("click", () => {
+    if (notificationConnected && notificationAttachment && notificationWindow && !notificationWindow.closed) {
+      notificationWindow.postMessage({ type: "pi-chat-notification-choice", attachment: notificationNonce, enabled: !notificationsEnabled }, notificationOrigin);
+      notificationState = notificationsEnabled ? "Disabling alerts for this session…" : "Enable this session in the shared notification window.";
+      renderNotificationControl();
+    } else void connectNotificationsFromGesture();
   });
 
   let request = 0, refreshing = false;
+  const notificationTicketTimer = window.setInterval(() => { if (!saved && !disconnected) void refresh(true); }, 30_000);
   async function refresh(force = false) {
     if (!hasTeam || unavailable || saved || (!force && (pending || refreshing))) return;
     refreshing = true;
@@ -683,6 +807,28 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       const reconnecting = disconnected;
       supported = true;
       disconnected = false;
+      notificationBootstrap = result.notifications;
+      if (reconnectRecord && !notificationBootstrap?.available) {
+        notificationIdentityVerified = false;
+        notificationReattachInfo = undefined;
+        notificationState = notificationBootstrap?.reason || "Notifications are disconnected; the session choice is retained. Reconnect when the shared notification site is available.";
+      }
+      if (reconnectRecord && notificationBootstrap?.available) {
+        if (reconnectRecord.preference === notificationBootstrap.preference) {
+          notificationIdentityVerified = true;
+          if (!notificationConnected) {
+            notificationReattachInfo = notificationBootstrap;
+            notificationPendingAttachment = reconnectRecord.attachment;
+          }
+        } else {
+          invalidateNotification("Desktop alerts are off for this new session. Connect to choose whether to enable them.");
+          reconnectRecord = undefined;
+          notificationAttachment = undefined;
+          notificationIdentityVerified = false;
+          notificationReattachInfo = undefined;
+          try { window.sessionStorage.removeItem(notificationAttachmentStorageKey); } catch {}
+        }
+      }
       syncPanel();
       if (result.roles) snapshot = result;
       updateApprovalSummary(result.verificationApproval);
@@ -693,6 +839,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
     } catch (error) {
       if (!current()) return;
       disconnected = true;
+      if (notificationConnected || reconnectRecord) invalidateNotification("Teams connection lost. Alerts are disconnected; reconnect to restore this session’s choice.");
       unavailable = [401, 404, 410].includes(error.status);
       updateAutoDelegate();
       render();
@@ -731,8 +878,20 @@ export function mountAgentTeam(window, { api, hasTeam = true, onViewChange, focu
       if (revision === undefined || revision !== snapshot?.revision || disconnected) void refresh();
     },
     viewingTeam: () => !roleView.hidden || !resultView.hidden || !approvalView.hidden,
-    notificationsEnabled: () => notificationsEnabled,
+    notificationsEnabled: () => notificationConnected && notificationsEnabled,
     notificationPermission,
+    refreshNotifications() { return refresh(true); },
+    disconnectNotifications() {
+      window.clearInterval(notificationTicketTimer);
+      invalidateNotification(notificationsEnabled ? "Alerts disconnected. Reconnect this chat to resume delivery; its session choice is retained." : "This chat is disconnected; its alerts remain off.");
+    },
+    deliverNotification(notice) {
+      if (!notificationConnected || !notificationsEnabled || !notificationWindow || notificationWindow.closed || !notificationOrigin || !reconnectRecord?.preference || !notificationNonce) return false;
+      const random = [...window.crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      const tag = `${reconnectRecord.preference}:${random}`;
+      notificationWindow.postMessage({ type: "pi-chat-team-notice", attachment: notificationNonce, kind: notice.kind, tag }, notificationOrigin);
+      return true;
+    },
     showHelpers() {
       if (helpersAvailable) return;
       helpersAvailable = true;

@@ -24,7 +24,7 @@
     "typebox": "*"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
     "build:git-reader": "node src/native/build-dashboard-git-reader.mjs",
     "build:helper-reader": "node src/native/build-helper-files-reader.mjs",
     "preview:git": "node test/preview-dashboard-git.mjs",

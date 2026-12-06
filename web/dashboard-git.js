@@ -247,9 +247,32 @@ export function mountDashboardGit(window, { api, chatScope }) {
     if (restoreFocus) closeButton.focus();
     return true;
   }
+  const worktreePurpose = item => item.description || "Task not recorded";
+  const shellPath = path => typeof path === "string" && path.startsWith("/") && !/[\x00-\x1f\x7f-\x9f]/.test(path)
+    ? `'${path.replace(/'/g, "'\\''")}'` : null;
   function matchingWorktrees() {
     const query = worktreeSearch.value.trim().toLocaleLowerCase();
-    return registeredWorktrees.filter(item => [item.branch, item.path, item.folder, item.name].some(value => value?.toLocaleLowerCase().includes(query)));
+    return registeredWorktrees.filter(item => [item.branch, item.path, item.folder, item.name, worktreePurpose(item)].some(value => value?.toLocaleLowerCase().includes(query)));
+  }
+  function worktreeCopyAction(label, command, current, confirmation = "Copied. Paste into your terminal and run.") {
+    const actions = el("div", "git-worktree-diff-command");
+    const copyCommand = button(label, "git-copy-path");
+    const status = el("p", "meta"); status.setAttribute("role", "status");
+    const manual = el("code", "git-worktree-path", command); manual.hidden = true;
+    copyCommand.addEventListener("click", async () => {
+      if (!current() || copyCommand.disabled) return;
+      copyCommand.disabled = true;
+      try {
+        await navigator.clipboard.writeText(command);
+        status.textContent = confirmation;
+        manual.hidden = true;
+      } catch {
+        status.textContent = "Clipboard unavailable. Copy the command below.";
+        manual.hidden = false;
+      } finally { copyCommand.disabled = false; }
+    });
+    actions.append(copyCommand, status, manual);
+    return actions;
   }
   function renderWorktreeChoices() {
     const list = $("git-worktrees-list"), empty = $("git-worktrees-empty"), matches = matchingWorktrees();
@@ -259,7 +282,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
       choice.setAttribute("aria-label", `${item.name}, ${item.branch || "Detached HEAD"}, ${item.path}`);
       choice.setAttribute("aria-pressed", String(selectedWorktree?.path === item.path));
       if (item.branch !== item.name) choice.append(el("span", "meta", item.branch || "Detached HEAD"));
-      choice.append(el("span", "meta git-worktree-purpose", item.description || "No description"), el("code", "git-worktree-path", item.path));
+      choice.append(el("span", "meta git-worktree-purpose", worktreePurpose(item)), el("code", "git-worktree-path", item.path));
       choice.addEventListener("click", () => selectWorktree(item)); row.append(choice); list.append(row);
     }
     list.hidden = worktreeDetail.hidden = !matches.length;
@@ -272,29 +295,9 @@ export function mountDashboardGit(window, { api, chatScope }) {
     const request = ++worktreeSelection, generation = epoch; ++worktreeFileSelection;
     const current = () => isCurrent(generation) && request === worktreeSelection && selectedWorktree === item && !worktreesView.hidden;
     renderWorktreeChoices();
-    const description = item.description ? el("p", "git-worktree-purpose", item.description) : null;
-    const header = [el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), ...(description ? [description] : [])];
-    // Don't offer a command containing terminal control characters for paste.
-    if (item.path.startsWith("/") && !/[\x00-\x1f\x7f-\x9f]/.test(item.path)) {
-      const command = `cd -- '${item.path.replace(/'/g, "'\\''")}' && git diff HEAD --`;
-      const actions = el("div", "git-worktree-diff-command");
-      const copyCommand = button("Copy worktree diff command", "git-copy-path");
-      const status = el("p", "meta"); status.setAttribute("role", "status");
-      const manual = el("code", "git-worktree-path", command); manual.hidden = true;
-      copyCommand.addEventListener("click", async () => {
-        if (!current() || copyCommand.disabled) return;
-        copyCommand.disabled = true;
-        try {
-          await navigator.clipboard.writeText(command);
-          status.textContent = "Copied. Paste into your terminal and run.";
-          manual.hidden = true;
-        } catch {
-          status.textContent = "Clipboard unavailable. Copy the command below.";
-          manual.hidden = false;
-        } finally { copyCommand.disabled = false; }
-      });
-      actions.append(copyCommand, status, manual); header.push(actions);
-    }
+    const header = [el("h3", "git-detail-title", item.name), el("p", "meta", item.branch || "Detached HEAD"), el("code", "git-worktree-path", item.path), el("p", "git-worktree-purpose", worktreePurpose(item))];
+    const target = shellPath(item.path);
+    if (target) header.push(worktreeCopyAction("Copy worktree diff command", `cd -- ${target} && git diff HEAD --`, current));
     const loading = el("p", "git-state", "Loading local changes…");
     worktreeDetail.replaceChildren(...header, loading);
     try {
@@ -302,6 +305,12 @@ export function mountDashboardGit(window, { api, chatScope }) {
       if (!current()) return;
       if (result.state !== "ready") throw new Error("Worktree changes are unavailable.");
       worktreeView = result.view;
+      const from = shellPath(result.removalFrom);
+      if (from && target && !item.primary && item.branch && !result.limited && !result.files.length) {
+        const actions = worktreeCopyAction("Copy removal command", `git -C ${from} worktree remove -- ${target}`, current, "Copied. Confirm the checkout is still the one you want and isn’t in use before running this in your terminal.");
+        actions.append(el("p", "meta", "Copies a Git command. It does not remove anything here."));
+        loading.before(actions);
+      }
       const groups = ["staged", "unstaged", "untracked"];
       const sections = groups.map(kind => {
         const files = result.files.filter(file => file.kind === kind);
@@ -412,7 +421,7 @@ export function mountDashboardGit(window, { api, chatScope }) {
       if (result?.state !== "ready") throw new Error("Unexpected response while loading worktrees.");
       registeredWorktrees = result.worktrees.map(record => {
         const folders = record.path.split(/[\\/]/).filter(Boolean), folder = folders.at(-1) || record.path;
-        return { ...record, folder, name: record.primary ? "Main checkout" : record.branch || (folder === "workspace" ? folders.at(-2) : folder) || record.path };
+        return { ...record, folder, name: record.primary ? "Main checkout" : record.taskName || record.branch || (folder === "workspace" ? folders.at(-2) : folder) || record.path };
       });
       showWorktreeChoices();
     } catch (e) { if (current()) worktreeStatus.textContent = e.message; }

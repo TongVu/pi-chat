@@ -225,7 +225,7 @@ test("Dashboard Git graph selects detached HEAD, connects pages, copies paths an
   assert.equal($("git-graph-view").hidden, true);
   const rows = [...document.querySelectorAll(".git-worktree")];
   assert.deepEqual(rows.map(row => row.querySelector("code").textContent), [saved.cwd, "/work/team-1/workspace"]);
-  assert.deepEqual(rows.map(row => row.querySelector(".git-worktree-purpose").textContent), ["Development checkout.", "No description"]);
+  assert.deepEqual(rows.map(row => row.querySelector(".git-worktree-purpose").textContent), ["Development checkout.", "Task not recorded"]);
   $("git-view-graph").click();
   assert.equal($("git-worktrees-view").hidden, true);
   assert.equal(document.querySelector(".git-subject").textContent, "side");

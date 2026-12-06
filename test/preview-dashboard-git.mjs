@@ -44,6 +44,11 @@ await writeFile(join(linked, "local-changes.txt"), "staged version\n");
 await gitAt("add", "local-changes.txt");
 await writeFile(join(linked, "local-changes.txt"), "working-tree version\n");
 await writeFile(join(linked, "untracked-preview.txt"), "new untracked fixture\n");
+await git("config", "--local", `pi-chat-worktree.${linked}.name`, "Chat Explorer Enhancement");
+await git("config", "--local", `pi-chat-worktree.${linked}.description`, "Related chats explorer and fresh-chat handoff");
+const clean = join(base, "Clean Worktree");
+await git("worktree", "add", "-b", "preview/cleanup-example", clean);
+await git("config", "--local", "branch.preview/cleanup-example.description", "Example eligible for copying a removal command");
 const dashboard = await startDashboard({
   project,
   list: async () => [
@@ -66,7 +71,8 @@ if (process.argv.includes("--verify-api")) {
       return body;
     };
     const listing = await gitApi("worktrees");
-    assert.ok(listing.worktrees.some(item => item.path === linked && !item.primary));
+    assert.ok(listing.worktrees.some(item => item.path === linked && item.taskName === "Chat Explorer Enhancement"));
+    assert.ok(listing.worktrees.some(item => item.path === clean && item.description?.includes("copying a removal command")));
     const status = await gitApi("worktree-status", { worktree: linked });
     for (const [path, kind, expected] of [["local-changes.txt", "staged", "staged version"], ["local-changes.txt", "unstaged", "working-tree version"], ["untracked-preview.txt", "untracked", "new untracked fixture"]]) {
       const entry = status.files.find(file => file.path === path && file.kind === kind);
@@ -87,6 +93,7 @@ if (process.argv.includes("--verify-api")) {
 }
 console.log(`Disposable Project Git preview: ${dashboard.url}`);
 console.log(`Scoped linked-chat worktree preview: ${scopedUrl}`);
+console.log("In the project-only preview, search for Chat Explorer Enhancement to see a labeled dirty worktree, or cleanup-example to see Copy removal command for a clean worktree. No removal is executed by the page.");
 console.log('Safari unavailable-state check (use the first, unscoped URL): Select "Plain Project (No Git)", then open Project Git using the Git button beside the project heading. Check for the path, "This project is not a Git repository.", and Close, with no Graph/Worktrees switch, search, or selection prompt. Close the dialog by keyboard, select "Disposable Project" on the same page, open Project Git, then activate Worktrees. Verify the search and registered checkouts are usable and a search for "no-such-worktree" reports no matches.');
 console.log("The main checkout is clean. The linked worktree contains local-changes.txt in both Staged and Unstaged plus untracked-preview.txt. In Project Git > Worktrees, search TICKET-42, select the linked checkout, and inspect each distinct patch and File contents view; the primary checkout remains clean. Linux and macOS with the trusted native reader can show bounded live text (on macOS, build it with npm run build:git-reader). The short Disposable Project and long-named linked worktree are both selectable. Compare headers at one fixed width, then narrow across 860px and 700px; verify toolbar alignment, wrapping, and keyboard access. In Graph, search TICKET-42 and switch between Local and Remote-tracking without retyping; click or press Enter for the unique match to compare distinct histories. Press Ctrl-C to stop and remove the fixture.");
 let closing = false;

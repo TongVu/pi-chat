@@ -406,7 +406,7 @@ test("worktrees search/select loads categorized local changes and a category-spe
   assert.equal(document.activeElement, $("git-view-worktrees"), "a click without prefocus moves focus to the Worktrees button");
   take("worktrees").resolve({ state: "ready", worktrees: [
     { path: "/work/primary", primary: true, branch: "main" },
-    { path: linked, branch: localName, description: "Linked fixture" },
+    { path: linked, branch: localName, taskName: "Chat Explorer Enhancement", description: "Linked fixture" },
     { path: "/work/other", branch: "release", description: "Other checkout" },
   ] });
   await flush();
@@ -422,6 +422,11 @@ test("worktrees search/select loads categorized local changes and a category-spe
   assert.equal(visible("#git-worktree-detail"), true, "matching results restore the selection prompt");
   search.value = "linked-chat"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
   assert.equal(choices().length, 1, "folder/path search finds the linked checkout");
+  for (const query of ["chat explorer", "linked fixture"]) {
+    search.value = query; search.dispatchEvent(new window.Event("input", { bubbles: true }));
+    assert.equal(choices().length, 1, `finds the worktree by ${query}`);
+    assert.match(choices()[0].textContent, /Chat Explorer Enhancement/);
+  }
   search.value = "TICKET-42"; search.dispatchEvent(new window.Event("input", { bubbles: true }));
   search.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   const status = take("worktree-status", { worktree: linked });
@@ -473,6 +478,35 @@ test("worktrees search/select loads categorized local changes and a category-spe
   await flush();
   assert.match(detail.textContent, /Working tree is clean/);
   assert.equal(detail.querySelectorAll(".git-change-group").length, 3, "clean checkout still shows each category");
+});
+
+test("eligible worktree copies a quoted non-forced removal command without sending a request", async t => {
+  const { $, take, open, window, pending, showWorktrees } = fixture(t);
+  const path = "/work/O'Brien checkout";
+  let copied;
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async value => { copied = value; } }, configurable: true });
+  await open();
+  take("history", { snapshot: "snapshot", view: "main-view" }).resolve(page("main-view", "Main tip"));
+  await flush();
+  showWorktrees();
+  take("worktrees").resolve({ state: "ready", worktrees: [{ path, branch: "topic" }, { path: "/work/detached" }] });
+  await flush();
+  const choices = $("git-worktrees-list").querySelectorAll("button"), detail = $("git-worktree-detail");
+  const copy = () => [...detail.querySelectorAll("button")].find(button => button.textContent === "Copy removal command");
+  choices[0].click();
+  assert.equal(copy(), undefined, "inspection must finish first");
+  take("worktree-status", { worktree: path }).resolve({ state: "ready", view: "safe", files: [], removalFrom: "/work/Main Project" });
+  await flush();
+  const requests = pending.length;
+  copy().click(); await flush();
+  assert.equal(copied, "git -C '/work/Main Project' worktree remove -- '/work/O'\\''Brien checkout'");
+  assert.equal(pending.length, requests);
+  assert.match(detail.textContent, /Confirm the checkout is still the one you want/);
+  $("git-worktrees-list").querySelectorAll("button")[1].click();
+  take("worktree-status", { worktree: "/work/detached" }).resolve({ state: "ready", view: "other", files: [] });
+  await flush();
+  assert.equal(copy(), undefined);
+  assert.match(detail.textContent, /Task not recorded/);
 });
 
 test("worktree diff command copies the selected shell-quoted path or shows it when clipboard access fails", async t => {

@@ -42,11 +42,13 @@ a file for a line-numbered diff or use **Copy path** to copy its repository-rela
 path. Merge commits compare against their first parent. Uncommitted changes are
 not shown.
 
-Switch to **Worktrees** to search registered checkouts by branch, folder, or path.
-Selecting a checkout loads its local changes on demand; nothing is scanned until
-selection. Use **Copy worktree diff command** and paste it into your terminal
-for Git’s net tracked diff against HEAD (staged and unstaged combined, no
-untracked files). The dashboard does not run the command for you.
+Switch to **Worktrees** to search registered checkouts by task name, description,
+branch, folder, or path. Selecting a checkout loads its local changes on demand.
+**Copy worktree diff command** copies Git’s net tracked diff command (staged and
+unstaged combined, no untracked files). **Copy removal command** is offered for
+eligible clean, branch-linked checkouts with no known chat association. It copies
+a non-forced Git command; Pi Chat never executes it. Recheck that the path still
+points to the intended checkout and that it is not in use before running it.
 This view is read-only. **Staged** shows changes from HEAD to the
 index, **Unstaged** shows changes from the index to the working tree, and
 **Untracked** shows new files. A path changed in both the index and working tree
@@ -68,8 +70,20 @@ live changes metadata-only; index-backed text and deletion patches do not
 need the helper. Repository-defined clean filters are disabled for status
 inspection; a configured process filter makes inspection unavailable rather
 than running its helper.
-Worktrees without a supplied purpose have no description; the Dashboard does not
-infer or save descriptions.
+The dashboard reads the first line of a local Git branch description, if set.
+To give any registered worktree (including a detached Teams checkout) an explicit
+name and purpose, use its exact absolute path from the Worktrees list. Run these
+commands from the repository, then reopen Project Git:
+
+```sh
+worktree='/absolute/path/to/the/worktree'
+git config --local "pi-chat-worktree.$worktree.name" 'Chat Explorer Enhancement'
+git config --local "pi-chat-worktree.$worktree.description" 'Related chats explorer and fresh-chat handoff'
+```
+
+These are local display labels only; they do not rename the checkout or imply a
+chat association. If no description was supplied, the dashboard shows
+**Task not recorded** rather than inferring it from a transcript.
 The active chat worktree (when its launch supplied verified runtime context) is
 shown separately from the main checkout. Graph remains committed-history only;
 neither view checks out branches or changes Git state.

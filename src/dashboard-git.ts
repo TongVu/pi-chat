@@ -179,6 +179,19 @@ async function cleanFilterOverrides(root: string): Promise<string[]> {
   return [...keys].flatMap(key => ["-c", `${key}=`]);
 }
 
+const localWorktreeLabels = async (root: string) => {
+  const raw = await git(root, ["config", "--local", "--no-includes", "--null", "--get-regexp", "^(pi-chat-worktree\\..*\\.(name|description)|branch\\..*\\.description)$"], 128 * 1024)
+    .catch(() => Buffer.alloc(0));
+  const labels = new Map<string, string>();
+  for (const field of text(raw).split("\0")) {
+    const split = field.indexOf("\n");
+    if (split < 1) continue;
+    const value = field.slice(split + 1).trim().split(/\r?\n/, 1)[0].trim();
+    if (value && !/[\u0000-\u001f\u007f-\u009f]/.test(value)) labels.set(field.slice(0, split), value.slice(0, 240));
+  }
+  return labels;
+};
+
 export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, string> = new Map()) {
   const snapshots = new Map<string, Snapshot>();
   const localViews = new Map<string, LocalView>();
@@ -221,12 +234,16 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
       const root = await git(cwd, ["rev-parse", "--show-toplevel"]).then(gitPath, () => undefined);
       if (!root || root !== await realpath(cwd)) return { state: "not-repo" };
       const raw = text(await git(cwd, ["worktree", "list", "--porcelain", "-z"], 256 * 1024));
+      const labels = await localWorktreeLabels(root);
       const worktrees = raw.split("\0\0").flatMap((record, index) => {
         const [location, ...fields] = record.split("\0");
         if (!location.startsWith("worktree ")) return [];
         const path = location.slice("worktree ".length);
         const branch = fields.find(field => field.startsWith("branch refs/heads/"))?.slice("branch refs/heads/".length);
-        return [{ path, primary: index === 0, branch, description: worktreeDescriptions.get(path) }];
+        const labelKey = `pi-chat-worktree.${path}`;
+        const taskName = labels.get(`${labelKey}.name`);
+        const description = labels.get(`${labelKey}.description`) || worktreeDescriptions.get(path) || (branch ? labels.get(`branch.${branch}.description`) : undefined);
+        return [{ path, primary: index === 0, branch, taskName, description }];
       });
       return { state: "ready", worktrees };
     }
@@ -339,12 +356,23 @@ export function createDashboardGit(worktreeDescriptions: ReadonlyMap<string, str
             selections.set(id, item); files.push({ id, path, kind, status: xy, canRequestContents: canRequestContents(kind, xy) });
           }
         }
+        let removalFrom: string | undefined;
+        if (process.platform !== "win32" && !chat && !raw.length && !cleanOverrides.length && root !== registryRoot && registered !== records[0] &&
+            registered.some(field => field.startsWith("branch refs/heads/")) && !registered.some(field => /^(?:locked|prunable)(?: |$)/.test(field))) {
+          // This only controls a clipboard suggestion; it never authorizes filesystem changes.
+          const eligible = await (async () => {
+            const index = nulUtf8(await git(root, ["ls-files", "-v", "--stage", "-z"], 512 * 1024));
+            if (!index.every(entry => /^H (?:100644|100755|120000) [0-9a-f]+ 0\t/.test(entry))) return false;
+            return !(await git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 512 * 1024)).length;
+          })().catch(() => false);
+          if (eligible) removalFrom = registryRoot;
+        }
         if (!await rootStillCurrent()) throw new Error("This registered worktree has changed.");
         const id = token(24);
         localViews.set(id, { cwd, scopeKey: chat?.key, root, rootIdentity, gitDir, commonDir, gitDev: gitInfo.dev, gitIno: gitInfo.ino, expires: Date.now() + SNAPSHOT_TTL, files: selections });
         while (localViews.size > MAX_SNAPSHOTS) localViews.delete(localViews.keys().next().value!);
         for (const [key, value] of localViews) if (value.expires < Date.now()) localViews.delete(key);
-        return { state: "ready", view: id, files, limited };
+        return { state: "ready", view: id, files, limited, removalFrom };
       }
       const view = typeof body.view === "string" ? localViews.get(body.view) : undefined;
       const file = view?.files.get(body.file);

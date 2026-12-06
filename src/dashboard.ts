@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { mkdir, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
 import { dashboardChatStatus, listLiveChats, listTeamStatuses } from "./chat-presence.ts";
 import { readCodexQuota, type CodexQuota } from "./codex-quota.ts";
@@ -182,7 +182,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
         if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.cwd !== "string" || !isAbsolute(body.cwd) || /[\u0000-\u001f\u007f]/.test(body.cwd) || !["repo", "history", "files", "diff", "worktrees", "worktree-status", "worktree-diff", "worktree-contents"].includes(body.action)) {
           return reply(400, { error: "Choose a Dashboard project and Git view." });
         }
-        const { projects } = await discover(true);
+        const { projects, live, owned, saved, archived } = await discover(true);
         if (closed) return;
         if (!projects.has(body.cwd)) return reply(404, { error: "That project is no longer on the dashboard." });
         const scopeKey = typeof body.chatScope === "string" ? body.chatScope : undefined;
@@ -191,8 +191,24 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
           if (scope) chatScopes.delete(scopeKey);
           return reply(410, { error: "This chat context is no longer current. Reopen the dashboard from the active chat." });
         }
-        try { return reply(200, await dashboardGit(body.cwd, body, scope ? { cwd: scope.cwd, key: scopeKey } : undefined)); }
-        catch (error) { return reply(400, { error: error instanceof Error ? error.message : "Could not read Git data." }); }
+        try {
+          const result = await dashboardGit(body.cwd, body, scope ? { cwd: scope.cwd, key: scopeKey } : undefined);
+          if (result.removalFrom) {
+            const target = body.worktree;
+            const within = (path: string) => path === target || path.startsWith(`${target}${sep}`);
+            // Conservatively hide the suggestion for any known chat association, not only bookmarks.
+            const directories = new Set([...live.values(), ...owned.values(), ...saved.values(), ...(archived ?? [])]
+              .map(chat => chat.cwd).filter(cwd => cwd && isAbsolute(cwd)));
+            for (const dir of directories) {
+              if (within(resolve(dir)) || await realpath(dir).then(within, error => error.code !== "ENOENT" && error.code !== "ENOTDIR")) {
+                delete result.removalFrom;
+                break;
+              }
+            }
+            if (archived === null || creating || verifying.size || forking.size || [...opening.values()].some(until => until > Date.now())) delete result.removalFrom;
+          }
+          return reply(200, result);
+        } catch (error) { return reply(400, { error: error instanceof Error ? error.message : "Could not read Git data." }); }
       }
       const newChat = req.url === "/api/session/new";
       const verify = req.url === "/api/session/verify";

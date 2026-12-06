@@ -20,6 +20,69 @@ async function run(cwd, ...args) {
     p.once("error", reject); p.once("close", (code) => code === 0 ? resolve(stdout.trim()) : reject(new Error(`git ${args.join(" ")} failed: ${stderr}`)));
   });
 }
+test("Worktree labels are explicit and the dashboard only suggests non-forced removal for eligible clean checkouts", { skip: process.platform === "win32" }, async t => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "pi-dashboard-worktree-labels-")));
+  const project = join(base, "Project");
+  const linked = join(base, "O'Brien checkout");
+  const detached = join(base, "opaque");
+  await mkdir(project);
+  t.after(() => rm(base, { recursive: true, force: true }));
+  await run(project, "init", "-b", "main");
+  await run(project, "config", "user.name", "Fixture Author");
+  await run(project, "config", "user.email", "fixture@example.test");
+  await writeFile(join(project, "tracked"), "original\n");
+  await writeFile(join(project, ".gitignore"), "ignored\n");
+  await run(project, "add", "."); await run(project, "commit", "-m", "Fixture");
+  await run(project, "worktree", "add", "-b", "Task/Review", linked);
+  await run(project, "worktree", "add", "--detach", detached);
+  await run(project, "config", "--local", "branch.Task/Review.description", "Review the feature\nLonger internal notes");
+  await run(project, "config", "--local", `pi-chat-worktree.${detached}.name`, "Explicit detached task");
+  await run(project, "config", "--local", `pi-chat-worktree.${detached}.description`, "Review layout options");
+  let sessions = [];
+  const dashboard = await startDashboard({ project, list: async () => sessions,
+    presenceDir: join(base, "live"), ownerDir: join(base, "owners"), bookmarkDir: join(base, "bookmarks") });
+  t.after(() => dashboard.close());
+  const url = new URL(dashboard.url);
+  const headers = { Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" };
+  async function call(action, worktree) {
+    const response = await fetch(`${url.origin}/api/dashboard/git`, { method: "POST", headers,
+      body: JSON.stringify({ cwd: project, action, worktree }) });
+    const body = await response.json();
+    return { status: response.status, body };
+  }
+  const listing = (await call("worktrees")).body.worktrees;
+  assert.deepEqual(listing.find(item => item.path === detached), { path: detached, primary: false, taskName: "Explicit detached task", description: "Review layout options" });
+  assert.equal(listing.find(item => item.path === linked).description, "Review the feature");
+  const suggestion = async worktree => {
+    const result = await call("worktree-status", worktree);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    return result.body.removalFrom;
+  };
+  assert.equal(await suggestion(linked), project);
+  assert.equal(await suggestion(project), undefined);
+  assert.equal(await suggestion(detached), undefined);
+  await run(project, "worktree", "lock", linked);
+  assert.equal(await suggestion(linked), undefined);
+  await run(project, "worktree", "unlock", linked);
+  await writeFile(join(linked, "ignored"), "keep me\n");
+  assert.equal(await suggestion(linked), undefined);
+  await rm(join(linked, "ignored"));
+  for (const flag of ["assume-unchanged", "skip-worktree"]) {
+    await run(linked, "update-index", `--${flag}`, "tracked");
+    await writeFile(join(linked, "tracked"), "hidden changes\n");
+    assert.equal(await suggestion(linked), undefined);
+    await run(linked, "update-index", `--no-${flag}`, "tracked");
+  }
+  assert.equal(await suggestion(linked), undefined, "ordinary unstaged changes suppress the command");
+  await writeFile(join(linked, "tracked"), "original\n");
+  const nested = join(linked, "nested"); await mkdir(nested);
+  sessions = [{ id: "saved-chat", cwd: nested }];
+  assert.equal(await suggestion(linked), undefined, "a known chat inside the worktree suppresses the command");
+  assert.equal((await call("worktree-remove", linked)).status, 400, "there is no removal endpoint");
+  assert.equal(await readFile(join(linked, "tracked"), "utf8"), "original\n");
+  assert.ok((await run(project, "worktree", "list", "--porcelain")).includes(`worktree ${linked}`));
+});
+
 test("Dashboard Git graph reads committed topology and diffs without changing the worktree or checkout", async (t) => {
   const base = await mkdtemp(join(tmpdir(), "pi-dashboard-git-")); const repo = join(base, "Project 42 With Spaces"); const outside = join(base, "outside");
   await mkdir(repo); await mkdir(outside);

@@ -1,3 +1,19 @@
+import TurndownService from "../../node_modules/turndown/lib/turndown.browser.es.js";
+import { strikethrough, tables } from "../../node_modules/turndown-plugin-gfm/lib/turndown-plugin-gfm.es.js";
+
+const toMarkdown = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
+toMarkdown.use([strikethrough, tables]);
+toMarkdown.addRule("tableCell", {
+  filter: ["th", "td"],
+  // A literal pipe in a cell must not turn into a new column on preview.
+  replacement: (content, cell) => `${cell.previousElementSibling ? " " : "| "}${content.replaceAll("|", "\\|")} |`,
+});
+// Selections without a table header should stay readable rather than become raw HTML.
+toMarkdown.addRule("partialTable", {
+  filter: (node) => node.nodeName === "TABLE" && node.rows[0]?.parentElement.tagName !== "THEAD",
+  replacement: (content) => `\n\n${content.trim().replace(/\n+/g, "  \n")}\n\n`,
+});
+
 const noSession = "Session ID unavailable. Run /reload in Pi, then reopen /chat to save this note.";
 
 export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentUi }) {
@@ -24,6 +40,7 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
   let saveTimer;
   let saveQueue = Promise.resolve();
   let previewing = false;
+  let previewRequest = 0;
   let home;
 
   function status(message, error = false) {
@@ -194,11 +211,13 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
     previewToggle.setAttribute("aria-pressed", "false");
   }
 
-  function append(text) {
+  function append(fragment) {
     if (!loaded) {
       status(id ? "The saved note is not loaded. Reopen the chat if this persists." : noSession, true);
       return;
     }
+    const text = toMarkdown.turndown(fragment) || fragment.textContent.trim();
+    if (!text) return;
     const current = input.value;
     const separator = !current || current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
     const next = current + separator + text;
@@ -212,20 +231,16 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
     updateCopy();
     status("Added to note. Saving…");
     void save();
+    void showPreview();
   }
 
-  previewToggle.addEventListener("click", async () => {
-    if (previewing) {
-      showEditor();
-      input.focus();
-      return;
-    }
+  async function showPreview() {
+    const request = ++previewRequest;
     previewToggle.disabled = true;
-    status("");
     const markdown = input.value;
     try {
       const { html } = await api("/api/markdown", { markdown });
-      if (markdown !== input.value) return;
+      if (request !== previewRequest || markdown !== input.value) return;
       preview.innerHTML = html || "<p>Nothing to preview yet.</p>";
       input.hidden = true;
       preview.hidden = false;
@@ -234,9 +249,19 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
       setTooltip(previewToggle, "Edit Markdown note");
       previewToggle.setAttribute("aria-pressed", "true");
     } catch (error) {
-      status(error.message || "Could not preview this note.", true);
+      if (request === previewRequest && markdown === input.value) status(error.message || "Could not preview this note.", true);
     } finally {
-      previewToggle.disabled = false;
+      if (request === previewRequest) previewToggle.disabled = false;
+    }
+  }
+
+  previewToggle.addEventListener("click", () => {
+    if (previewing) {
+      showEditor();
+      input.focus();
+    } else {
+      status("");
+      void showPreview();
     }
   });
   copy.addEventListener("click", async () => {

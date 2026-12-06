@@ -21,10 +21,10 @@ article { min-width: 0; padding: 30px 40px 80px; }
 #response ul, #response ol { padding-left: 1.5em; margin: 0 0 1em; }
 #response li { margin-bottom: .35em; } #response li > p { margin-bottom: .5em; }
 #response a { color: var(--text); text-decoration-color: var(--accent); text-underline-offset: 3px; }
-#response code, .annotation-comment code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .88em; padding: .15em .35em; background: var(--panel); border-radius: 4px; white-space: pre-wrap; }
-#response code:not(pre code), .annotation-comment code:not(pre code) { background: #0b3159; color: #fff; border-radius: 6px; }
-#response pre, .annotation-comment pre { padding: 16px; margin: 0 0 1em; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; line-height: 1.5; }
-#response pre code, .annotation-comment pre code { padding: 0; white-space: pre; overflow-wrap: normal; }
+#response code, :is(.annotation-comment, .annotation-quote, .chat-note-preview) code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .88em; padding: .15em .35em; background: var(--panel); border-radius: 4px; white-space: pre-wrap; }
+#response code:not(pre code), :is(.annotation-comment, .annotation-quote, .chat-note-preview) code:not(pre code) { background: #0b3159; color: #fff; border-radius: 6px; }
+#response pre, :is(.annotation-comment, .annotation-quote, .chat-note-preview) pre { padding: 16px; margin: 0 0 1em; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 9px; line-height: 1.5; }
+#response pre code, :is(.annotation-comment, .annotation-quote, .chat-note-preview) pre code { padding: 0; white-space: pre; overflow-wrap: normal; }
 .hljs { --syntax-keyword: #c7a7f6; --syntax-string: #add69e; --syntax-value: #f0bc83; --syntax-name: #98c4fb; --syntax-deletion: #ffa4a4; }
 .hljs :is(.hljs-keyword, .hljs-selector-tag) { color: var(--syntax-keyword); }
 .hljs :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--syntax-string); }
@@ -65,9 +65,7 @@ h2 { font-size: 17px; margin: 0 0 16px; }
 .chat-note-preview p, .chat-note-preview ul, .chat-note-preview ol, .chat-note-preview pre, .chat-note-preview blockquote, .chat-note-preview table { margin: 0 0 .75em; }
 .chat-note-preview ul, .chat-note-preview ol { padding-left: 1.4em; }
 .chat-note-preview a { color: var(--text); text-decoration-color: var(--accent); text-underline-offset: 2px; }
-.chat-note-preview code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9em; padding: .1em .25em; background: var(--panel); border-radius: 4px; }
-.chat-note-preview pre { padding: 8px; overflow: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 7px; }
-.chat-note-preview pre code { padding: 0; background: transparent; }
+.chat-note-preview pre { padding: 8px; }
 .chat-note-preview table { display: block; overflow: auto; }
 #chat-note-attachments { flex: none; padding-inline: 0; }
 #chat-note-attachments a { color: var(--accent); min-width: 0; }
@@ -88,11 +86,12 @@ ol { padding-left: 20px; margin: 0; }
 #annotations > li { position: relative; padding: 32px 0 20px 6px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
 blockquote { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--accent); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
 .annotation-comment { overflow-wrap: anywhere; line-height: 1.5; }
-.annotation-comment > :first-child { margin-top: 0; }
-.annotation-comment > :last-child { margin-bottom: 0; }
+.annotation-quote { white-space: normal; }
+:is(.annotation-comment, .annotation-quote) > :first-child { margin-top: 0; }
+:is(.annotation-comment, .annotation-quote) > :last-child { margin-bottom: 0; }
 .annotation-comment-source { white-space: pre-wrap; }
-.annotation-comment :is(ul, ol) { padding-inline-start: 1.5em; }
-.annotation-comment table { display: block; overflow: auto; }
+:is(.annotation-comment, .annotation-quote) :is(ul, ol) { padding-inline-start: 1.5em; }
+:is(.annotation-comment, .annotation-quote) table { display: block; overflow: auto; }
 .actions { display: flex; gap: 10px; justify-content: flex-end; }
 dialog { width: min(560px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; background: var(--panel); color: var(--text); padding: 24px; border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 20px 80px #0007; }
 #comment-dialog { width: min(560px, calc(100vw - 32px)); height: min(85dvh, 900px); max-height: 85dvh; overflow: hidden; padding: 20px 22px; }

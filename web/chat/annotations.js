@@ -1,3 +1,20 @@
+function cloneSelection(range, passage) {
+  let fragment = range.cloneContents();
+  let ancestor = range.commonAncestorContainer;
+  if (ancestor.nodeType !== passage.nodeType) ancestor = ancestor.parentElement;
+  // A selection entirely within e.g. <strong> or <code> doesn't clone that wrapper.
+  while (ancestor && ancestor !== passage) {
+    const wrapper = ancestor.cloneNode(false);
+    wrapper.append(fragment);
+    fragment = wrapper;
+    ancestor = ancestor.parentElement;
+  }
+  for (const button of fragment.querySelectorAll("button")) button.remove();
+  const root = passage.ownerDocument.createDocumentFragment();
+  root.append(fragment);
+  return root;
+}
+
 export function mountAnnotationDraft(window, { sender, attachmentUi, status, setTooltip, isViewingLive, renderMarkdown, addToNote }) {
   const { document, Node } = window;
   const $ = (id) => document.getElementById(id);
@@ -13,11 +30,12 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   const send = $("send");
   let annotations = [];
   const previews = new WeakMap();
+  const quotes = new WeakMap();
   let annotationImagesSupported = false;
   let annotationFiles = [];
   let readingAnnotationFiles = false;
   let selectedPassage;
-  let selectedNoteText;
+  let selectedRange;
   let pending;
   let editing = -1;
 
@@ -80,7 +98,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
       const item = document.createElement("li");
       item.className = "annotation-item";
       const quote = document.createElement("blockquote");
-      quote.textContent = annotation.quote;
+      renderQuote(quote, annotation);
       const text = document.createElement("div");
       text.className = "annotation-comment";
       const source = document.createElement("p");
@@ -131,9 +149,15 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     updateControls();
   }
 
+  function renderQuote(element, annotation) {
+    const rich = quotes.get(annotation);
+    element.classList.toggle("annotation-quote", Boolean(rich));
+    element.replaceChildren(rich ? rich.cloneNode(true) : annotation.quote);
+  }
+
   function showComment(selection) {
     pending = selection;
-    $("selected-quote").textContent = selection.quote;
+    renderQuote($("selected-quote"), selection);
     comment.value = editing >= 0 ? selection.comment : "";
     readingAnnotationFiles = false;
     setAnnotationFiles(selection.images ?? []);
@@ -144,7 +168,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
 
   function hideSelectionAction() {
     selectionActions.hidden = true;
-    selectedPassage = selectedNoteText = undefined;
+    selectedPassage = selectedRange = undefined;
   }
 
   function showSelectionAction() {
@@ -163,7 +187,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     if (!quote) return hideSelectionAction();
     const start = before.toString().length + text.length - text.trimStart().length;
     selectedPassage = { start, end: start + quote.length, quote, responseId: passage.dataset.responseId };
-    selectedNoteText = selection.toString();
+    selectedRange = { range: range.cloneRange(), passage };
     selectionActions.hidden = false;
     const rect = range.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = selectionActions;
@@ -199,12 +223,15 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   window.addEventListener("resize", hideSelectionAction);
   selectionActions.addEventListener("mousedown", (event) => event.preventDefault());
   noteAction.addEventListener("click", () => {
-    const text = selectedNoteText;
+    const selection = selectedRange;
     hideSelectionAction();
-    if (text && !dialog.open && isViewingLive()) addToNote(text);
+    if (selection && !dialog.open && isViewingLive()) {
+      addToNote(cloneSelection(selection.range, selection.passage));
+    }
   });
   selectionAction.addEventListener("click", () => {
     const passage = selectedPassage;
+    const selection = selectedRange;
     hideSelectionAction();
     if (!passage || sender.sending || dialog.open || !isViewingLive()) return;
     if (annotations.length >= 50) {
@@ -212,6 +239,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
       return;
     }
     editing = -1;
+    quotes.set(passage, cloneSelection(selection.range, selection.passage));
     showComment(passage);
   });
   $("comment-close").addEventListener("click", () => dialog.close());
@@ -266,6 +294,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     sendAfterSave = false;
     if (!pending || !comment.value.trim() || readingAnnotationFiles || sender.sending) return;
     const annotation = { ...pending, comment: comment.value.trim() };
+    quotes.set(annotation, quotes.get(pending));
     if (annotationFiles.length) annotation.images = annotationFiles;
     else delete annotation.images;
     const next = editing >= 0 ? annotations.map((item, i) => i === editing ? annotation : item) : [...annotations, annotation];

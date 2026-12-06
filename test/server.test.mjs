@@ -88,6 +88,16 @@ test("loopback app requires token for response, serves safe static assets", asyn
     assert.equal(module.status, 200, path);
     assert.match(module.headers.get("content-type"), /^text\/javascript\b/);
   }
+  for (const [path, marker] of [
+    ["turndown/lib/turndown.browser.es.js", /export .*TurndownService/],
+    ["turndown-plugin-gfm/lib/turndown-plugin-gfm.es.js", /export .*tables/],
+  ]) {
+    const module = await fetch(`${f.base}/node_modules/${path}`);
+    assert.equal(module.status, 200);
+    assert.match(module.headers.get("content-type"), /^text\/javascript\b/);
+    assert.match(await module.text(), marker);
+  }
+  assert.equal((await fetch(`${f.base}/node_modules/turndown/package.json`, { headers: f.headers })).status, 404);
   assert.equal((await fetch(f.base + "/logo.png")).headers.get("content-type"), "image/png");
   assert.equal((await fetch(`${f.base}/not-a-file`, { headers: f.headers })).status, 404);
 });

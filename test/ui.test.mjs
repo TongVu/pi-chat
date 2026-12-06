@@ -1260,13 +1260,14 @@ test("chat dots jump to user turns; failed questions are kept, accepted question
   assert.equal(posts[2].annotations[0].responseId, "a2");
 });
 
-test("Add to note appends selected reply text to the existing Markdown note", async (t) => {
+test("Add to note preserves selected reply formatting in saved Markdown and opens its preview", async (t) => {
   let markdown = "Keep this checklist.\n";
+  const reply = renderMarkdown("Read **this passage**.\n\n- [Example](https://example.com)\n\n```js\nconst value = 1;\n```\n\n| A | B |\n| --- | --- |\n| x\\|y | z |");
   const posts = [];
   const f = await fixture(t, { async chatFetch(path, body) {
     const json = (data) => ({ ok: true, json: async () => data });
     if (path === "/api/response") return json({ mode: "chat", protocol: 2, sessionId: "live", cursor: "a1", busy: false,
-      messages: [{ id: "a1", role: "assistant", ...renderMarkdown("Read **this passage**.") }] });
+      messages: [{ id: "a1", role: "assistant", ...reply }] });
     if (path === "/api/markdown") return json(renderMarkdown(body.markdown));
     if (path === "/api/note") {
       if (body) posts.push(markdown = body.markdown);
@@ -1291,8 +1292,23 @@ test("Add to note appends selected reply text to the existing Markdown note", as
   assert.equal(f.$("chat-tools-toggle").getAttribute("aria-expanded"), "true");
   assert.equal(f.$("reply-selection-actions").hidden, true);
   assert.equal(f.$("comment-dialog").open, false);
-  assert.equal(input.hidden, false, "the editor shows the appended selection");
-  assert.deepEqual(posts, ["Keep this checklist.\n\nthis passage"]);
+  assert.equal(input.hidden, true, "the appended selection is shown rendered");
+  assert.equal(f.$("chat-note-preview").querySelector("strong").textContent, "this passage");
+  assert.deepEqual(posts, ["Keep this checklist.\n\n**this passage**"]);
+  f.$("chat-note-preview-toggle").click();
+  assert.equal(input.hidden, false);
+  assert.equal(input.value, posts[0]);
+
+  const passage = f.$("response").querySelector('[data-response-id="a1"]');
+  f.select(reply.text.indexOf("Example"), reply.text.trimEnd().length, passage);
+  noteAction.click();
+  await tick();
+  const preview = f.$("chat-note-preview");
+  assert.equal(preview.querySelector("li a").href, "https://example.com/");
+  assert.equal(preview.querySelector("pre code.language-js").textContent.trimEnd(), "const value = 1;");
+  assert.deepEqual([...preview.querySelectorAll("td")].map((cell) => cell.textContent), ["x|y", "z"]);
+  assert.equal(preview.querySelector("button"), null, "transcript copy controls are not included");
+  f.$("chat-note-preview-toggle").click();
 
   const fullNote = "x".repeat(input.maxLength);
   input.value = fullNote;
@@ -1301,7 +1317,7 @@ test("Add to note appends selected reply text to the existing Markdown note", as
   await tick();
   assert.equal(input.value, fullNote);
   assert.match(f.$("chat-note-status").textContent, /32,000-character limit/);
-  assert.equal(posts.length, 1, "oversized additions do not save");
+  assert.equal(posts.length, 2, "oversized additions do not save");
 });
 
 test("selecting a reply offers an annotation by click or Enter without blocking copy", async (t) => {
@@ -2543,7 +2559,7 @@ test("queued annotation questions render Markdown without changing their quote o
   const f = await fixture(t, { chatFetch: async (path, body) => {
     if (path === "/api/response") return { ok: true, json: async () => ({
       mode: "chat", protocol: 2, cursor: "a1", busy: false,
-      messages: [{ id: "a1", role: "assistant", ...renderMarkdown(quote) }],
+      messages: [{ id: "a1", role: "assistant", ...renderMarkdown(`**${quote}**`) }],
     }) };
     if (path === "/api/markdown") return body.markdown === fallback
       ? { ok: false, status: 503, json: async () => ({ error: "Unavailable" }) }
@@ -2556,9 +2572,10 @@ test("queued annotation questions render Markdown without changing their quote o
   const preview = () => list.querySelector(".annotation-comment");
   f.select(0, quote.length, f.$("response").querySelector("[data-response-id]"));
   f.$("annotate-selection").click();
+  assert.equal(f.$("selected-quote").querySelector("strong").textContent, quote);
   f.add(question);
   await tick();
-  assert.equal(list.querySelector("blockquote").textContent, quote);
+  assert.equal(list.querySelector("blockquote strong").textContent, quote);
   assert.equal(list.querySelector("blockquote b"), null);
   assert.equal(preview().querySelector("code").textContent, "Downloads");
   assert.equal(preview().querySelector("li strong").textContent, "First");
@@ -2567,6 +2584,7 @@ test("queued annotation questions render Markdown without changing their quote o
   assert.equal(sent.length, 0);
   list.querySelector('[aria-label="Edit annotation"]').click();
   assert.equal(f.$("comment").value, question);
+  assert.equal(f.$("selected-quote").querySelector("strong").textContent, quote);
   f.add(fallback);
   await tick();
   assert.equal(preview().textContent, fallback, "a render failure leaves the source readable");

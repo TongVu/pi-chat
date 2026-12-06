@@ -427,9 +427,9 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   const annotations = mountAnnotationDraft(window, {
     sender, attachmentUi, status, setTooltip, isViewingLive,
     renderMarkdown: (markdown) => api("/api/markdown", { markdown }),
-    addToNote(text) {
+    addToNote(fragment) {
       if (chatToolsToggle.getAttribute("aria-expanded") === "false") chatToolsToggle.click();
-      notes?.append?.(text);
+      notes?.append?.(fragment);
     },
   });
   const transcript = mountTranscript(window, {

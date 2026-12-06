@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { CHAT_BODY_LIMIT } from "./chat-attachments.ts";
 import { createChatCatalog } from "./chat-catalog.ts";
 import { HANDOFF_BODY_LIMIT } from "./chat-continuation.ts";
@@ -32,6 +33,11 @@ const assets = {
   "/favicon.ico": ["favicon.ico", "image/x-icon"],
   "/logo.png": ["logo.png", "image/png"],
 };
+// Expose only the two browser builds, resolving them even if npm hoists the packages.
+const browserModules = new Map([
+  ["/node_modules/turndown/lib/turndown.browser.es.js", new URL("turndown.browser.es.js", import.meta.resolve("turndown"))],
+  ["/node_modules/turndown-plugin-gfm/lib/turndown-plugin-gfm.es.js", new URL("turndown-plugin-gfm.es.js", import.meta.resolve("turndown-plugin-gfm"))],
+]);
 const NOTE_BODY_LIMIT = 256 * 1024;
 const markdownCache = new Map();
 function cachedMarkdown(source) {
@@ -105,6 +111,13 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
         return false;
       };
       if (!checkCurrent()) return;
+      const browserModule = browserModules.get(req.url);
+      if (req.method === "GET" && browserModule) {
+        const data = await readFile(browserModule);
+        res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+        res.end(data);
+        return;
+      }
       const asset = Object.hasOwn(assets, req.url) ? assets[req.url] : req.url === landing ? assets["/"] : undefined;
       if (req.method === "GET" && asset) {
         const [file, type, prefix] = asset;

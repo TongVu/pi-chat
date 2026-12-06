@@ -1,12 +1,16 @@
 import { resolve } from "node:path";
 import { renderChatEntry, readChatImage } from "./chat-transcript.ts";
 import { shellQuote } from "./resume-chat.ts";
+import { dashboardChatStatus } from "./chat-presence.ts";
 
-export function createChatCatalog({ current, list, read, launch, clone }, presence) {
+export function createChatCatalog({ current, list, read, launch, clone, related }, presence) {
   let catalog = new Map();
   let liveCloneSession;
   let saved;
   let listing;
+  let refreshRelated;
+  let metadata;
+  let listAgain = 0;
   const opening = new Map();
   const cloning = new Map();
   const savedBranch = (id) => {
@@ -21,7 +25,7 @@ export function createChatCatalog({ current, list, read, launch, clone }, presen
     }
     return saved.branch;
   };
-  return {
+  const catalogApi = {
     async list() {
       listing ??= list().catch(() => { throw new Error("Could not list saved Pi sessions."); })
         .finally(() => { listing = undefined; });
@@ -42,11 +46,52 @@ export function createChatCatalog({ current, list, read, launch, clone }, presen
         const parent = parentId(session);
         catalog.set(id, { id, cwd, path, name: title, ...(parent ? { parentId: parent } : {}) });
       }
-      return {
+      metadata = {
         current: { id: live.id, cwd: live.cwd, name: live.name, ...(liveParent ? { parentId: liveParent } : {}), ...(liveRecord && clone ? { canClone: true } : {}) },
         sessions: [...catalog.values()].filter(({ id }) => id !== live.id).map(({ id, cwd, name, parentId }) => ({ id, cwd, name, ...(parentId ? { parentId } : {}), ...(clone ? { canClone: true } : {}) })),
         ...(launch ? { canOpen: true } : {}),
       };
+      listAgain = Date.now() + 5000;
+      return metadata;
+    },
+    async related(viewedId, liveStatus, ownTeamStatus) {
+      const live = current();
+      const id = viewedId ?? live.id;
+      // Relationship storage and each presence provider are independent. In
+      // particular, no owner or peer data must not hide saved handoff links.
+      const [edges, peers, owners, teams] = await Promise.all([
+        related?.edges?.(id) ?? [],
+        related?.peers?.() ?? presence?.list?.() ?? [],
+        related?.owners?.() ?? [],
+        related?.teams?.() ?? new Map(),
+      ]);
+      const continuedFrom = edges.filter((edge) => edge.destinationId === id).map((edge) => edge.sourceId);
+      const continuedIn = edges.filter((edge) => edge.sourceId === id).map((edge) => edge.destinationId);
+      const required = [id, ...continuedFrom, ...continuedIn];
+      if (!metadata || Date.now() >= listAgain || required.some((key) => key !== live.id && !catalog.has(key))) {
+        await (refreshRelated ??= catalogApi.list().finally(() => { refreshRelated = undefined; }));
+      }
+      catalogApi.noteActive(peers);
+      const byPeer = new Map(peers.map((peer) => [peer.id, peer]));
+      const byOwner = new Map(owners.map((owner) => [owner.id, owner]));
+      const row = (key) => {
+        if (key === live.id) return { ...metadata.current, name: live.name, status: liveStatus(), teamStatus: ownTeamStatus() ?? teams.get(key) };
+        const session = catalog.get(key);
+        const peer = byPeer.get(key);
+        const owner = byOwner.get(key);
+        return {
+          id: key, cwd: peer?.cwd || owner?.cwd || session?.cwd,
+          name: peer?.name?.trim() || session?.name || owner?.name?.trim() || "Unavailable chat",
+          parentId: session?.parentId, canRead: Boolean(session), canClone: Boolean(session && clone),
+          status: dashboardChatStatus(peer, owner, Boolean(session)), teamStatus: teams.get(key),
+          terminalWorking: !peer && owner?.working ? true : undefined,
+        };
+      };
+      if (id !== live.id && !catalog.has(id)) return;
+      const viewed = row(id);
+      const forkParent = viewed.parentId && viewed.parentId !== id ? row(viewed.parentId) : undefined;
+      return { liveId: live.id, current: viewed, continuedFrom: [...new Set(continuedFrom)].map(row), continuedIn: [...new Set(continuedIn)].map(row),
+        forkParent, ...(launch ? { canOpen: true } : {}) };
     },
     noteActive(sessions) {
       for (const { id } of sessions) if (Number.isFinite(opening.get(id))) opening.delete(id);
@@ -107,4 +152,5 @@ export function createChatCatalog({ current, list, read, launch, clone }, presen
       return branch && readChatImage(branch, id, index);
     },
   };
+  return catalogApi;
 }

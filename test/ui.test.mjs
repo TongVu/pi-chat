@@ -205,7 +205,13 @@ test("Main skill picker respects IME composition and stays usable beside Agents"
     if (path === "/api/response") return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false,
       skills: skillCatalog, team: true }) };
     if (path === "/api/chat") posts.push({ path, body });
-    if (path === "/api/sessions") return { ok: true, json: async () => ({ current: { id: "live", cwd: "/project", name: "Live" }, sessions: [{ id: "saved", cwd: "/project", name: "Saved" }], canOpen: false }) };
+    if (path.startsWith("/api/related-chats")) {
+      const live = { id: "live", cwd: "/project", name: "Live", status: "ready" };
+      const saved = { id: "saved", cwd: "/project", name: "Saved", status: "saved", canRead: true };
+      return { ok: true, json: async () => path.includes("?id=saved")
+        ? { liveId: live.id, current: saved, continuedFrom: [live], continuedIn: [] }
+        : { liveId: live.id, current: live, continuedFrom: [], continuedIn: [saved] } };
+    }
     if (path.startsWith("/api/session?")) return { ok: true, json: async () => ({ messages: [] }) };
     if (path.startsWith("/api/team")) return { ok: true, json: async () => ({ phase: "idle", revision: 0, roles: [] }) };
     if (path === "/api/activity") return { ok: true, json: async () => ({ sessions: [] }) };
@@ -1644,8 +1650,7 @@ async function checkChatShortcuts(t, isMac) {
     },
     async chatFetch(path, body) {
       if (path === "/api/response") return json({ mode: "chat", protocol: 2, cursor: null, messages: [], team: true });
-      if (path === "/api/sessions") return json({ current: { id: "live", cwd: "/work" }, sessions: [] });
-      if (path === "/api/activity") return json({ sessions: [] });
+      if (path === "/api/related-chats") return json({ liveId: "live", current: { id: "live", cwd: "/work", status: "ready" }, continuedFrom: [], continuedIn: [] });
       if (path.startsWith("/api/team?")) return json({ phase: "idle", revision: 0, roles: [] });
       assert.equal(path, "/api/session/focus-terminal");
       requests.push(body);
@@ -1685,7 +1690,7 @@ async function checkChatShortcuts(t, isMac) {
   assert.equal(left.getAttribute("aria-expanded"), "true");
   assert.equal(press(3), true);
   assert.equal(f.$("chat-explorer").hidden, false);
-  assert.equal(document.activeElement, f.$("session-search-toggle"));
+  assert.equal(document.activeElement, f.$("explorer-dashboard"));
   assert.equal(press(3), true);
   assert.equal(f.$("chat-explorer").hidden, true);
   assert.equal(document.activeElement, right);
@@ -1837,15 +1842,7 @@ test("a reply can start a named subchat without changing the parent draft", asyn
       if (submissions.length === 1) return { ok: false, status: 409, json: async () => ({ error: "Try again." }) };
       return { ok: true, json: async () => ({ launched: true }) };
     }
-    if (path === "/api/sessions") return { ok: true, json: async () => ({
-      current: { id: "parent", cwd: "/work", name: "Stage Aura changes" },
-      sessions: [
-        { id: "child", cwd: "/work", name: "Fix Aura compile error", parentId: "parent" },
-        { id: "nested", cwd: "/work", name: "Check the import", parentId: "child" },
-        { id: "sibling", cwd: "/work", name: "Review staged changes", parentId: "parent" },
-      ],
-    }) };
-    if (path === "/api/activity") return { ok: true, json: async () => ({ sessions: [] }) };
+
     return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: "later", busy: false, sessionName: "Stage Aura changes", messages: [
       { id: "target", role: "assistant", canBranch: true, ...renderMarkdown("Fix the missing import.") },
       { id: "later", role: "assistant", ...renderMarkdown("An intermediate reply without a branch action.") },
@@ -1878,12 +1875,6 @@ test("a reply can start a named subchat without changing the parent draft", asyn
   await tick();
   assert.equal(f.$("branch-chat-dialog").open, false);
   assert.deepEqual(submissions, [{ replyId: "target", name: "Fix Aura compile error" }, { replyId: "target", name: "Fix Aura compile error" }]);
-  const parentNode = f.$("session-list").querySelector(".session-tree-node");
-  assert.equal(parentNode.querySelector(":scope > .session-row .session-open").textContent, "Stage Aura changes");
-  const branches = parentNode.querySelector(":scope > .session-tree-children");
-  assert.deepEqual([...branches.children].map((node) => node.querySelector(":scope > .session-row .session-open").textContent),
-    ["Fix Aura compile error", "Review staged changes"]);
-  assert.equal(branches.firstElementChild.querySelector(":scope > .session-tree-children .session-open").textContent, "Check the import");
   assert.equal(f.$("session-title-text").textContent, "Stage Aura changes");
   assert.equal(f.$("subchat-origin").hidden, true, "unbranched chats do not show the subtitle");
   assert.equal(input.value, "Unsent draft");
@@ -1893,10 +1884,12 @@ test("a subchat marks its fork point and opens the original reply in the parent 
   const target = { id: "target", role: "assistant", ...renderMarkdown("Original reply") };
   const followup = { id: "followup", role: "user", ...renderMarkdown("Subchat follow-up") };
   const f = await fixture(t, { chatFetch: async (path) => {
-    if (path === "/api/sessions") return { ok: true, json: async () => ({
-      current: { id: "child", cwd: "/work", parentId: "parent" },
-      sessions: [{ id: "parent", cwd: "/work", name: "Stage Aura changes" }],
-    }) };
+    if (path.startsWith("/api/related-chats")) {
+      const parent = { id: "parent", cwd: "/work", name: "Stage Aura changes", status: "saved", canRead: true };
+      const child = { id: "child", cwd: "/work", parentId: "parent", status: "ready" };
+      return { ok: true, json: async () => ({ liveId: child.id, current: path.includes("?") ? parent : child,
+        continuedFrom: [], continuedIn: [], forkParent: path.includes("?") ? undefined : parent }) };
+    }
     if (path === "/api/session?id=parent") return { ok: true, json: async () => ({ messages: [target,
       { id: "later", role: "assistant", ...renderMarkdown("Later parent reply") },
     ] }) };
@@ -1928,16 +1921,18 @@ test("a subchat marks its fork point and opens the original reply in the parent 
   assert.equal(f.$("response").querySelector(".subchat-divider"), divider);
 });
 
-test("explorer groups chat branches and filters chats, then opens a saved transcript without losing the live draft", async (t) => {
+test("explorer opens a related saved transcript without losing the live draft", async (t) => {
   const calls = [];
   const longTitle = "Renovate updates for the important project with an extremely descriptive title";
   const f = await fixture(t, { chatFetch: async (path) => {
     calls.push(path);
-    if (path === "/api/activity") return { ok: true, json: async () => ({ sessions: [{ id: "a", name: "Earlier live work", cwd: "/work/alpha" }] }) };
-    if (path === "/api/sessions") return { ok: true, json: async () => ({
-      current: { id: "current", name: "Live chat", cwd: "/work/alpha", canClone: true },
-      sessions: [{ id: "a", name: "Earlier live work", cwd: "/work/alpha", parentId: "current", canClone: true }, { id: "b", name: longTitle, cwd: "/work/beta" }],
-    }) };
+    if (path.startsWith("/api/related-chats")) {
+      const live = { id: "current", name: "Live chat", cwd: "/work/alpha", status: "ready", canClone: true };
+      const saved = { id: "b", name: longTitle, cwd: "/work/beta", status: "saved", canRead: true };
+      return { ok: true, json: async () => path.includes("?id=b")
+        ? { liveId: live.id, current: saved, continuedFrom: [live], continuedIn: [] }
+        : { liveId: live.id, current: live, continuedFrom: [], continuedIn: [saved] } };
+    }
     if (path === "/api/session/resume?id=b") return { ok: true, json: async () => ({ command: "cd -- '/work/beta' && pi --session '/store/b.jsonl'" }) };
     if (path === "/api/session/clone") return { ok: true, json: async () => ({ ok: true }) };
     if (path === "/api/session?id=b") return { ok: true, json: async () => ({
@@ -1967,24 +1962,15 @@ test("explorer groups chat branches and filters chats, then opens a saved transc
   assert.ok(explorerToggle.querySelector('svg[aria-hidden="true"] rect'));
   assert.equal(explorerToggle.getAttribute("aria-controls"), "chat-explorer");
   assert.equal(explorerToggle.querySelector("svg path").getAttribute("d"), "M15 4v16");
-  const scrolled = [];
-  f.window.Element.prototype.scrollIntoView = function (options) { if (this.dataset.currentChat) scrolled.push(options); };
   explorerToggle.click();
   assert.equal(explorerToggle.getAttribute("aria-expanded"), "true");
   assert.equal(explorerToggle.getAttribute("aria-label"), "Toggle chat explorer");
   await tick();
   const list = f.$("session-list");
-  assert.equal(scrolled.length, 0, "opening the explorer does not change its view mode");
-  assert.deepEqual([...list.querySelectorAll("summary")].map(({ textContent }) => textContent), ["alpha", "beta"]);
-  assert.equal(list.querySelectorAll(".session-indicator.live").length, 2);
-  const peer = list.querySelector('[aria-label="Live in another tab"]');
-  assert.ok(peer);
-  assert.equal(peer.closest(".session-row").querySelector(".session-copy"), null);
   const live = list.querySelector('[aria-current="true"]');
-  assert.equal(live.textContent, "Live chat");
-  assert.equal(live.dataset.currentChat, "true");
-  assert.ok(live.parentElement.querySelector('.session-indicator.live[aria-label="Live session"]'));
-  const clone = live.parentElement.querySelector(".session-clone");
+  assert.equal(live.querySelector(".session-name").textContent, "Live chat");
+  assert.ok(live.querySelector('.session-indicator.ready[aria-label="Ready to chat"]'));
+  const clone = live.querySelector(".session-clone");
   assert.equal(clone.textContent, "🧬");
   assert.equal(clone.getAttribute("aria-label"), "Clone chat session Live chat");
   clone.dispatchEvent(new f.window.MouseEvent("mouseenter"));
@@ -1993,84 +1979,19 @@ test("explorer groups chat branches and filters chats, then opens a saved transc
   clone.click();
   await tick();
   assert.ok(calls.includes("/api/session/clone"));
-  assert.equal(live.parentElement.querySelector(".session-copy"), null);
-  const alphaGroup = list.querySelector('summary[data-tooltip="/work/alpha"]').parentElement;
-  assert.equal(alphaGroup.querySelector(".session-tree-children .session-open").textContent, "Earlier live work");
+  assert.equal(live.querySelector(".session-copy"), null);
 
-  const refresh = f.$("refresh-sessions");
-  assert.equal(refresh.textContent.trim(), "");
-  assert.equal(refresh.getAttribute("aria-label"), "Refresh chats");
-  assert.ok(refresh.querySelector("svg"));
-  assert.equal(refresh.parentElement, f.$("project-view-controls"));
-  const beta = list.querySelector('summary[data-tooltip="/work/beta"]');
-  beta.click();
-  await tick();
-  assert.equal(beta.parentElement.open, false);
-  const controls = f.$("project-view-controls");
-  assert.equal(controls.parentElement.querySelector("label"), null);
-  assert.ok(controls.parentElement.firstElementChild === controls, "view-mode pill replaces the old heading position");
-  assert.equal(f.$("session-filter").getAttribute("aria-label"), "Search chats by name or directory");
-  assert.ok(f.$("session-filter").closest(".session-search").querySelector('svg[aria-hidden="true"]'));
-  assert.deepEqual([...controls.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")), ["Collapse all", "Show current chat in explorer", "Expand all", "Refresh chats", "Search chats"]);
-  assert.ok(controls.querySelector('[data-action="show-current"] svg path'));
-  assert.ok(controls.querySelector('[data-action="show-current"] svg circle'));
-  assert.equal(controls.querySelectorAll('svg[aria-hidden="true"]').length, 5);
-  const setMode = (mode) => {
-    const button = controls.querySelector(`[data-mode="${mode}"]`);
-    button.click();
-    assert.equal(button.getAttribute("aria-pressed"), "true");
-    return [...list.querySelectorAll("details")].map((group) => group.open);
-  };
-  assert.deepEqual(setMode("collapse"), [false, false]);
-  assert.deepEqual(setMode("expand"), [true, true]);
-  assert.deepEqual(setMode("collapse"), [false, false]);
-  controls.querySelector('[data-action="show-current"]').click();
-  assert.deepEqual([...list.querySelectorAll("details")].map((group) => group.open), [true, false]);
-  assert.equal(scrolled.length, 1, "the pin control scrolls the current chat into view");
-  assert.equal(scrolled[0].block, "nearest");
-  const filter = f.$("session-filter");
-  const searchToggle = f.$("session-search-toggle");
-  const searchPanel = f.$("session-search");
-  assert.equal(searchPanel.hidden, true);
-  assert.equal(searchToggle.getAttribute("aria-expanded"), "false");
-  assert.equal(searchToggle.getAttribute("aria-controls"), searchPanel.id);
-  searchToggle.click();
-  assert.equal(searchPanel.hidden, false);
-  assert.equal(searchToggle.getAttribute("aria-expanded"), "true");
-  assert.equal(f.window.document.activeElement, filter);
-  const search = (value) => {
-    filter.value = value;
-    filter.dispatchEvent(new f.window.Event("input"));
-  };
-  search("BETA renovate");
-  assert.equal(list.querySelector("details").open, true, "search reveals matches in a collapsed project");
-  searchToggle.click();
-  assert.equal(searchPanel.hidden, true);
-  assert.equal(searchToggle.getAttribute("aria-expanded"), "false");
-  assert.equal(filter.value, "");
-  assert.equal(list.querySelector('summary[data-tooltip="/work/beta"]').parentElement.open, false);
-  searchToggle.click();
-  search("beta renovate");
-  filter.dispatchEvent(new f.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  assert.equal(f.$("chat-explorer").hidden, false);
-  assert.equal(searchPanel.hidden, true);
-  assert.equal(filter.value, "");
-  assert.equal(f.window.document.activeElement, searchToggle);
-  searchToggle.click();
-  search("beta renovate");
-  assert.equal(list.querySelectorAll(".session-open").length, 1);
-  const saved = list.querySelector(".session-open");
+  const saved = list.querySelector("button.session-open");
   assert.equal(saved.textContent, longTitle);
-  assert.equal(saved.querySelector(".session-indicator"), null, "inactive chats have no status dot");
+  assert.ok(saved.closest(".session-row").querySelector('.session-indicator.saved[aria-label="Saved"]'));
   saved.dispatchEvent(new f.window.MouseEvent("mouseenter"));
-  assert.equal(f.window.document.getElementById("message-preview").textContent, longTitle);
+  assert.equal(f.window.document.getElementById("message-preview").textContent, `Continued in: ${longTitle}`);
   saved.dispatchEvent(new f.window.MouseEvent("mouseleave"));
   const copied = [];
   const clipboard = { writeText: async (text) => copied.push(text) };
   Object.defineProperty(f.window.navigator, "clipboard", { value: clipboard });
   const copy = list.querySelector(".session-copy");
-  assert.ok(copy.querySelector('svg[viewBox="0 0 24 24"] rect[x="8"][y="8"][width="13"][height="13"]'));
-  assert.equal(copy.querySelector("svg path").getAttribute("d"), "M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3");
+  assert.equal(copy.getAttribute("aria-label"), `Copy resume command for ${longTitle}`);
   copy.click();
   await tick();
   assert.deepEqual(copied, ["cd -- '/work/beta' && pi --session '/store/b.jsonl'"]);
@@ -2106,8 +2027,7 @@ test("explorer groups chat branches and filters chats, then opens a saved transc
   assert.equal(f.$("chat-explorer").hidden, true);
   explorerToggle.click();
   assert.equal(f.$("chat-explorer").hidden, false);
-  assert.equal(searchPanel.hidden, true);
-  assert.equal(filter.value, "");
+  assert.equal(f.$("continue-chat").hidden, true, "resume the saved chat before continuing it");
   assert.equal(f.window.document.querySelector("main").classList.contains("chat-tools-collapsed"), true);
   assert.equal(f.$("chat-send").disabled, true);
   await f.poll();
@@ -2132,18 +2052,20 @@ test("explorer groups chat branches and filters chats, then opens a saved transc
 test("saved-chat launch leaves the live composer alone and refresh drops a deleted duplicate", async (t) => {
   const cwd = "/work/pi-chat";
   const name = "Live browser chat feature";
-  const current = { id: "current", cwd, name };
-  const copy = { id: "copy", cwd, name };
-  const peer = { id: "peer", cwd, name: "Other live chat" };
+  const current = { id: "current", cwd, name, status: "ready" };
+  const copy = { id: "copy", cwd, name, status: "saved", canRead: true };
+  const peer = { id: "peer", cwd, name: "Other live chat", status: "working", canRead: true };
   let deleted = false;
   let listFailures = 0;
   const launches = [];
   const f = await fixture(t, { chatFetch: async (path, body) => {
-    if (path === "/api/sessions") {
+    if (path.startsWith("/api/related-chats")) {
       if (listFailures > 0) { listFailures--; throw new TypeError("Load failed"); }
-      return { ok: true, json: async () => ({ current, canOpen: true, sessions: deleted ? [peer] : [copy, peer] }) };
+      if (path.endsWith("?id=copy") && deleted) return { ok: false, status: 404, json: async () => ({ error: "This related chat is no longer available." }) };
+      const viewed = path.endsWith("?id=copy") ? copy : path.endsWith("?id=peer") ? peer : current;
+      return { ok: true, json: async () => ({ liveId: current.id, current: viewed, canOpen: true,
+        continuedFrom: viewed === current ? [] : [current], continuedIn: viewed === current ? [copy, peer] : [] }) };
     }
-    if (path === "/api/activity") return { ok: true, json: async () => ({ sessions: [peer] }) };
     if (path.startsWith("/api/session?")) return { ok: true, json: async () => ({ messages: [] }) };
     if (path === "/api/session/open") {
       launches.push(body);
@@ -2161,7 +2083,9 @@ test("saved-chat launch leaves the live composer alone and refresh drops a delet
   const resume = f.$("open-saved-chat");
   assert.equal(resume.textContent, "Open in another tab");
   assert.equal(resume.disabled, true);
-  sessionButtons().filter((button) => button.textContent === name)[1].click();
+  sessionButtons().find((button) => button.textContent === name).click();
+  await tick();
+  sessionButtons().find((button) => button.matches('button') && button.textContent === name).click();
   await tick();
   assert.equal(resume.textContent, "Resume in browser");
   assert.equal(resume.disabled, false);
@@ -2173,11 +2097,12 @@ test("saved-chat launch leaves the live composer alone and refresh drops a delet
 
   deleted = true;
   listFailures = 1;
-  f.$("refresh-sessions").click();
+  f.$("explorer-toggle").click();
+  f.$("explorer-toggle").click();
   await tick();
-  assert.equal(sessionButtons().filter((button) => button.textContent === name).length, 1);
+  assert.equal(sessionButtons().length, 0);
   assert.match(f.$("saved-status").textContent, /saved chat was removed/);
-  assert.equal(f.$("explorer-status").textContent, "");
+  assert.match(f.$("explorer-status").textContent, /no longer available/);
   assert.equal(resume.hidden, true);
   f.$("back-to-live").click();
   assert.equal(f.$("chat-input").value, "Keep this draft");

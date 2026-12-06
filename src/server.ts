@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { CHAT_BODY_LIMIT } from "./chat-attachments.ts";
 import { createChatCatalog } from "./chat-catalog.ts";
+import { HANDOFF_BODY_LIMIT } from "./chat-continuation.ts";
 import { CHAT_NOTE_LIMIT } from "./chat-notes.ts";
 import { createLiveChat } from "./live-chat.ts";
 import { isLocalRequest, isSameOriginJson, setLocalPageHeaders } from "./loopback-http.ts";
@@ -112,11 +113,59 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
         res.end(data);
         return;
       }
+      const current = () => !expired && isCurrent();
+      // The fresh Pi process has its own launch capability, not either browser token.
+      if (chat.continuation && req.method === "POST" && req.url === "/api/continuation/bridge") {
+        const launchId = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? "")?.[1];
+        if (!launchId || !isSameOriginJson(req.headers, origin)) return reply(403, { error: "Continuation launch unavailable." });
+        try {
+          const body = JSON.parse((await readBody(req, HANDOFF_BODY_LIMIT)).toString("utf8"));
+          if (!checkCurrent()) return;
+          const result = await chat.continuation.bridge(launchId, body, current);
+          if (checkCurrent()) return reply(result ? 200 : 403, result ?? { error: "Continuation launch unavailable." });
+        } catch { return reply(400, { error: "Could not verify the fresh Pi session." }); }
+        return;
+      }
       if (req.headers.authorization !== `Bearer ${token}`) {
         reply(401, { error: "Missing or invalid chat token. Reopen from Pi." });
         return;
       }
       const url = new URL(req.url, origin);
+      if (req.method === "GET" && url.pathname === "/api/related-chats" && explorer) {
+        const data = await explorer.related(url.searchParams.get("id"), live.status, () => chat.team?.dashboardStatus);
+        if (checkCurrent()) reply(data ? 200 : 404, data ?? { error: "This related chat is no longer available." });
+        return;
+      }
+      if (chat.continuation && url.pathname === "/api/continuation") {
+        if (req.method === "GET") {
+          const data = await chat.continuation.context(url.searchParams.get("id"));
+          if (checkCurrent()) reply(200, data);
+          return;
+        }
+        if (req.method === "POST") {
+          if (!isSameOriginJson(req.headers, origin)) return reply(403, { error: "Expected a same-origin JSON request." });
+          let body;
+          try { body = JSON.parse((await readBody(req, HANDOFF_BODY_LIMIT)).toString("utf8")); }
+          catch { return reply(400, { error: "Expected a valid continuation request (text up to 32 KiB)." }); }
+          if (!checkCurrent()) return;
+          const result = await chat.continuation.action(body, origin, current);
+          if (checkCurrent()) reply(200, result);
+          return;
+        }
+      }
+      if (url.pathname === "/api/continuation/draft" && ["GET", "POST"].includes(req.method)) {
+        if (req.method === "POST") {
+          if (!isSameOriginJson(req.headers, origin)) return reply(403, { error: "Expected a same-origin JSON request." });
+          const body = JSON.parse((await readBody(req, 4096)).toString("utf8"));
+          if (!body || Array.isArray(body) || typeof body !== "object" || Object.keys(body).length) return reply(400, { error: "Draft acknowledgement does not accept a target." });
+        }
+        const destination = chat.continuationDestination;
+        if (!checkCurrent()) return;
+        if (!destination || destination.id !== chat.getSessionId?.()) return reply(200, { state: "unavailable" });
+        const result = req.method === "GET" ? await destination.getDraft() : await destination.acknowledge();
+        if (checkCurrent()) reply(200, result);
+        return;
+      }
       if (chat.helpers && url.pathname === "/api/helpers") {
         if (req.method === "GET") {
           reply(200, projectHelperMarkdown(chat.helpers.snapshot()));
@@ -416,6 +465,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
     server.close();
     server.closeAllConnections();
     void presence?.close();
+    chat.continuation?.close();
     if (closeTeamOnClose) chat.team?.close();
     onClose?.();
   };

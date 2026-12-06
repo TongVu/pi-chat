@@ -9,9 +9,10 @@ import { startChatServer } from "./server.ts";
 import { createChatNoteStore } from "./chat-notes.ts";
 import { saveChatAttachments } from "./chat-attachments.ts";
 import { createSubchat, isBranchableReply, listPiSessions, readPiSession } from "./session-explorer.ts";
-import { createChatPresence, createTeamPresence } from "./chat-presence.ts";
-import { AUTO_CHAT_SESSION, NEW_CHAT_TARGET, forkChatInKitty, forkChatInTerminal, kittyDashboardTarget, resumeInKitty, resumeChatInTerminal, shellQuote, startVerifyChat, startNewChatInKitty, startNewChatInTerminal } from "./resume-chat.ts";
-import { registerSessionOwner, requestOwnedChat } from "./session-owner.ts";
+import { createChatPresence, createTeamPresence, listLiveChats, listTeamStatuses } from "./chat-presence.ts";
+import { createContinuationSource, joinContinuation, listContinuationEdges, persistEmptyContinuation, verifyMainCheckout } from "./chat-continuation.ts";
+import { AUTO_CHAT_SESSION, CONTINUATION_TARGET_PREFIX, NEW_CHAT_TARGET, forkChatInKitty, forkChatInTerminal, kittyDashboardTarget, resumeInKitty, resumeChatInTerminal, shellQuote, startVerifyChat, startNewChatInKitty, startNewChatInTerminal } from "./resume-chat.ts";
+import { listOwnedSessions, registerSessionOwner, requestOwnedChat } from "./session-owner.ts";
 import { focusTerminal } from "./focus-terminal.ts";
 import { listDashboardTabs, startDashboard } from "./dashboard.ts";
 import { browserApp, focusBrowserDashboard } from "./focus-browser.ts";
@@ -43,6 +44,7 @@ const ownerRegistry = (agentDir: string) => join(agentDir, "pi-annotate-owners")
 const presenceRegistry = (agentDir: string) => join(agentDir, "pi-annotate-live");
 const dashboardRegistry = (agentDir: string) => join(agentDir, "pi-chat-dashboards");
 const archiveRoot = (agentDir: string) => join(agentDir, "pi-chat", "archive");
+const continuationRoot = (agentDir: string) => join(agentDir, "pi-chat", "continuations");
 const agentDirPath = async () => (await import("@earendil-works/pi-coding-agent")).getAgentDir();
 
 function openPage(url: string, userAgent?: string): Promise<void> {
@@ -66,6 +68,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
 } = {}) {
   pi.registerFlag("dashboard", { type: "boolean", default: false, description: "Open the Pi Chat dashboard at startup" });
   let active: Awaited<ReturnType<typeof startChatServer>> | undefined;
+  let continuationDestination: Awaited<ReturnType<typeof joinContinuation>> | undefined;
   let sessionHelpers: { id: string; cwd: string; branch: number; controller: ReturnType<typeof createHelpers> } | undefined;
   let helperTurn: { id: string; branch: number; chat: NonNullable<typeof sessionHelpers>; accepted: boolean; reviewApproval: boolean; acceptedContent?: string; userEntryId?: string } | undefined;
   let helperReview: { chat: NonNullable<typeof sessionHelpers>; user: string; jobs: HelperJob[]; evidence: ReviewEvidence } | undefined;
@@ -896,6 +899,16 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
       const delegationBranch = teamBranchGeneration;
       const delegationCurrent = () => sessionTeam === chatTeam && ctx.sessionManager.getSessionId() === sessionId && delegationBranch === teamBranchGeneration;
       const kitty = process.platform === "linux" ? kittyDashboardTarget() : undefined;
+      const agentDir = await getAgentDir();
+      if (!isCurrent()) return;
+      const root = continuationRoot(agentDir);
+      const extensionPath = fileURLToPath(import.meta.url);
+      const continuation = createContinuationSource({
+        root, current: () => ({ ...chatIdentity(), sessionDir: ctx.sessionManager.getSessionDir() }),
+        project: () => verifyMainCheckout(ctx.sessionManager.getCwd(), join(agentDir, "pi-chat-teams")),
+        launch: process.platform === "darwin" ? (cwd, id, store) => startNewChatInTerminal(cwd, extensionPath, agentDir, id, store)
+          : kitty ? (cwd, id, store) => startNewChatInKitty(cwd, extensionPath, agentDir, kitty, id, store) : undefined,
+      });
       const opened = await startChatServer({
         isCurrent,
         closeTeamOnClose: false,
@@ -908,6 +921,8 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
         chat: {
           noteStore,
           attachmentDir,
+          continuation,
+          continuationDestination: continuationDestination?.id === sessionId ? continuationDestination : undefined,
           team: Object.assign(chatTeam.team, {
             verificationApproval: chatTeam.approval,
           }),
@@ -936,6 +951,12 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
             current: chatIdentity,
             list: () => listSessions(ctx.sessionManager.getSessionDir()),
             read: readPiSession,
+            related: {
+              edges: (id: string) => listContinuationEdges(root, id),
+              peers: () => listLiveChats(presenceRegistry(agentDir)),
+              owners: () => listOwnedSessions(ownerRegistry(agentDir)),
+              teams: () => listTeamStatuses(presenceRegistry(agentDir)),
+            },
             ...(process.platform === "darwin" ? {
               launch: async (session) => {
                 const agentDir = await agentDirPath();
@@ -1030,6 +1051,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
   };
 
   pi.on("session_start", async (event, ctx) => {
+    if (continuationDestination?.id !== ctx.sessionManager.getSessionId()) continuationDestination = undefined;
     if (sessionHelpers && (sessionHelpers.id !== ctx.sessionManager.getSessionId() || sessionHelpers.cwd !== ctx.sessionManager.getCwd())) {
       sessionHelpers.controller.invalidate("Pi session replaced");
       sessionHelpers = undefined;
@@ -1077,6 +1099,26 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
     const target = process.env[AUTO_CHAT_SESSION];
     if (!target || !["startup", "resume", "fork"].includes(event.reason)) return;
     delete process.env[AUTO_CHAT_SESSION];
+    if (target.startsWith(CONTINUATION_TARGET_PREFIX)) {
+      if (event.reason !== "startup" || ctx.mode !== "tui") return;
+      const manager = ctx.sessionManager;
+      const id = manager.getSessionId();
+      const store = manager.getSessionDir();
+      const sameSession = () => ctx.sessionManager === manager && manager.getSessionId() === id && manager.getSessionDir() === store;
+      try {
+        const destination = await joinContinuation(continuationRoot(await getAgentDir()), target.slice(CONTINUATION_TARGET_PREFIX.length),
+          manager.getCwd(), store, () => {
+            if (!sameSession()) throw new Error("The fresh Pi session changed.");
+            return persistEmptyContinuation(manager);
+          });
+        if (!sameSession()) return;
+        continuationDestination = destination;
+        await runChatPage("", ctx);
+      } catch {
+        ctx.ui.notify("Could not load the handoff in this fresh Pi session. No continuation was confirmed; check the source chat and retry if needed.", "warning");
+      }
+      return;
+    }
     const fresh = target === NEW_CHAT_TARGET && event.reason === "startup";
     if ((fresh || target === ctx.sessionManager.getSessionId() || target === "fork") && ctx.mode === "tui") await runChatPage("", ctx);
   });

@@ -6,6 +6,11 @@ import { isChatTab } from "./focus-browser.ts";
 type Identity = { id: string; cwd: string; name?: string };
 type Activity = { status: "working" | "ready" | "error"; tab: string };
 type LiveChat = Identity & Partial<Activity>;
+
+/** Same peer/owner/saved precedence for Dashboard and the scoped chat explorer. */
+export function dashboardChatStatus(peer?: Partial<Pick<Activity, "status">>, owner?: object, saved = false) {
+  return peer ? peer.status ?? "connected" : owner ? "disconnected" : saved ? "saved" : "unavailable";
+}
 export type TeamStatus = "working" | "blocked" | "review-ready";
 const isTeamStatus = (value: unknown): value is TeamStatus => value === "working" || value === "blocked" || value === "review-ready";
 

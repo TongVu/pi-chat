@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
-import { listLiveChats, listTeamStatuses } from "./chat-presence.ts";
+import { dashboardChatStatus, listLiveChats, listTeamStatuses } from "./chat-presence.ts";
 import { readCodexQuota, type CodexQuota } from "./codex-quota.ts";
 import { canFocusBrowser, focusBrowserChat } from "./focus-browser.ts";
 import { isLocalRequest, isSameOriginJson, setLocalPageHeaders } from "./loopback-http.ts";
@@ -157,7 +157,7 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
             modified: session?.modified.getTime() ?? null,
             bookmarked: bookmarks.size > 0 && bookmarks.has(bookmarkKey(id)),
             canArchive: archiveDir && session && !peer && !owner && (opening.get(id) ?? 0) <= Date.now() ? true : undefined,
-            status: peer ? peer.status ?? "connected" : owner ? "disconnected" : "saved",
+            status: dashboardChatStatus(peer, owner, Boolean(session)),
             ...(teamStatuses.has(id) ? { teamStatus: teamStatuses.get(id) } : {}),
             terminalWorking: !peer && owner?.working ? true : undefined,
             dashboardHost: id === hostSessionId ? true : undefined,

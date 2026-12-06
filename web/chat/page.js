@@ -6,6 +6,64 @@ import { mountAttachmentUi } from "./attachments.js";
 import { mountComposerDraft } from "./composer.js";
 import { mountComposerControls } from "./composer-controls.js";
 
+function initializeContinuationDraft(window, { api, status, hasDraft, onComplete }) {
+  const { document } = window;
+  const input = document.getElementById("chat-input");
+  const form = document.getElementById("chat-form");
+  const listeners = new window.AbortController();
+  const endpoint = "/api/continuation/draft";
+  const deadline = Date.now() + 90_000;
+  let edited = false, installed = false, stopped = false, timer;
+  const onEdit = () => { edited = true; };
+  for (const event of ["beforeinput", "input", "compositionstart", "paste", "drop", "submit", "change"]) {
+    form.addEventListener(event, onEdit, { capture: true, signal: listeners.signal });
+  }
+  document.getElementById("chat-attach").addEventListener("click", onEdit, { signal: listeners.signal });
+  window.addEventListener("pagehide", stop, { once: true, signal: listeners.signal });
+
+  function stop() {
+    stopped = true;
+    listeners.abort();
+    window.clearTimeout(timer);
+  }
+  function retry() {
+    if (Date.now() < deadline) timer = window.setTimeout(readOrAcknowledge, 1000);
+    else {
+      stop();
+      status("The continuation could not be confirmed. Check the source chat before retrying.", true);
+    }
+  }
+  async function readOrAcknowledge() {
+    try {
+      const result = await api(endpoint, installed ? {} : undefined);
+      if (stopped) return;
+      if (result.state === "pending") return retry();
+      if (!installed && result.state === "draft" && typeof result.text === "string" && result.text.trim()) {
+        if (edited || input.value || hasDraft() || input.readOnly) {
+          stop();
+          status("The handoff was not inserted because the composer is already in use. Return to the source to retry.", true);
+          return;
+        }
+        input.value = result.text;
+        input.dispatchEvent(new window.Event("input", { bubbles: true }));
+        installed = true;
+        return void readOrAcknowledge();
+      }
+      stop();
+      if (result.state === "complete") onComplete();
+      else if (result.state !== "unavailable") status(result.error || "The continuation expired or was cancelled. No handoff link was saved.", true);
+    } catch (error) {
+      if (stopped) return;
+      // The destination listener also reports an ambiguous source-bridge failure
+      // as 400. After installation, reconcile the same ACK, never fetch the text again.
+      if (!error.status || error.status >= 500 || (installed && error.status === 400)) return retry();
+      stop();
+      status("Could not confirm the handoff. Check the source chat before retrying.", true);
+    }
+  }
+  void readOrAcknowledge();
+}
+
 function mountPanelResizers(window) {
   const { document } = window;
   const min = 220;
@@ -337,18 +395,21 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     finally { parentButton.disabled = false; }
   });
 
-  const dashboardButton = $("open-dashboard");
-  dashboardButton.addEventListener("click", async () => {
-    hideMessagePreview();
-    dashboardButton.disabled = true;
-    try {
-      await api("/api/dashboard/open", {});
-    } catch (error) {
-      status(error.status === 404 ? "The dashboard button needs the updated Pi extension. Run /reload, then reopen /chat." : error.message, true);
-    } finally {
-      dashboardButton.disabled = false;
-    }
-  });
+  function openDashboardFrom(dashboardButton, report = status) {
+    dashboardButton.addEventListener("click", async () => {
+      hideMessagePreview();
+      dashboardButton.disabled = true;
+      try {
+        await api("/api/dashboard/open", {});
+      } catch (error) {
+        report(error.status === 404 ? "The dashboard button needs the updated Pi extension. Run /reload, then reopen /chat." : error.message, true);
+      } finally {
+        dashboardButton.disabled = false;
+      }
+    });
+  }
+  openDashboardFrom($("open-dashboard"));
+  openDashboardFrom($("explorer-dashboard"), (message) => { $("explorer-status").textContent = message; });
   const isViewingLive = () => !explorer.isSaved() && !team?.viewingTeam();
   const attachmentUi = mountAttachmentUi(window, setTooltip);
   const composer = mountComposerDraft(window, {
@@ -463,6 +524,9 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     }, { once: true });
     updateChat(data);
     status("");
+    if (data.continuationDraft === true) initializeContinuationDraft(window, {
+      api, status, hasDraft: composer.hasDraft, onComplete: explorer.refreshSessions,
+    });
     const hasHelpers = Number.isInteger(data.helpersRevision);
     if (hasHelpers) void import("./helpers.js").then(({ mountHelpers }) => {
       helpers = mountHelpers(window, { api, onAvailable: () => team?.showHelpers() });

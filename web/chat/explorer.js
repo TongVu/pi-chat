@@ -291,12 +291,14 @@ export function mountExplorer(window, { api, status, setTooltip, hideMessagePrev
       }
       return row;
     };
-    const { current, continuedFrom, continuedIn, forkParent } = view;
+    const { current, continuedFrom, continuedIn, forkParent, forkChildren = [] } = view;
     list.append(rowFor(current, null, true));
     for (const row of continuedFrom) list.append(rowFor(row, "Continued from"));
     for (const row of continuedIn) list.append(rowFor(row, "Continued in"));
-    if (forkParent && ![...continuedFrom, ...continuedIn].some(({ id }) => id === forkParent.id)) {
-      list.append(rowFor(forkParent, "Branched from"));
+    const continued = new Set([...continuedFrom, ...continuedIn].map(({ id }) => id));
+    if (forkParent && !continued.has(forkParent.id)) list.append(rowFor(forkParent, "Branched from"));
+    for (const child of forkChildren) {
+      if (!continued.has(child.id) && child.id !== forkParent?.id) list.append(rowFor(child, "Branched into"));
     }
     if (focusKey) ([...list.querySelectorAll("[data-row-action]")].find((node) => node.dataset.rowAction === focusKey) ?? $("explorer-dashboard")).focus({ preventScroll: true });
   }
@@ -410,7 +412,11 @@ export function mountExplorer(window, { api, status, setTooltip, hideMessagePrev
 
   return {
     isSaved: () => savedSessionId !== undefined,
-    refreshSessions: () => !explorer.hidden && refreshRelated(true),
+    async refreshSessions() {
+      // A request started before the fork completed might only see the old list.
+      if (loading) await loading.promise;
+      if (!explorer.hidden) await refreshRelated(true);
+    },
     showResumeCommand,
     async showParent(replyId) {
       await refreshRelated(true);

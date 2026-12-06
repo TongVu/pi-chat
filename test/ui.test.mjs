@@ -1850,9 +1850,21 @@ test("clicking the live chat title opens renaming and updates the browser tab", 
   assert.equal(preview(), null);
 });
 
-test("a reply can start a named subchat without changing the parent draft", async (t) => {
+test("a reply can start a named subchat and show it in the explorer without changing the parent draft", async (t) => {
   const submissions = [];
+  const staleRead = Promise.withResolvers();
+  const parent = { id: "parent", name: "Stage Aura changes", cwd: "/work", status: "ready" };
+  const child = { id: "child", name: "Fix Aura compile error", cwd: "/work", status: "saved", canRead: true };
+  let relatedReads = 0;
   const f = await fixture(t, { chatFetch: async (path, body) => {
+    const json = (data) => ({ ok: true, json: async () => data });
+    if (path === "/api/related-chats") {
+      const forkChildren = submissions.length === 2 ? [child] : [];
+      if (++relatedReads === 2) await staleRead.promise;
+      return json({ liveId: parent.id, current: parent, continuedFrom: [], continuedIn: [], forkChildren });
+    }
+    if (path === "/api/related-chats?id=child") return json({ liveId: parent.id, current: child, continuedFrom: [], continuedIn: [], forkParent: parent });
+    if (path === "/api/session?id=child") return json({ messages: [{ id: "target", role: "assistant", ...renderMarkdown("Fix the missing import.") }] });
     if (path === "/api/session/branch") {
       submissions.push(body);
       if (submissions.length === 1) return { ok: false, status: 409, json: async () => ({ error: "Try again." }) };
@@ -1871,6 +1883,11 @@ test("a reply can start a named subchat without changing the parent draft", asyn
   assert.equal(buttons.length, 1);
   assert.ok(buttons[0].querySelector('svg[aria-hidden="true"]'));
   assert.equal(buttons[0].dataset.tooltip, "Branch from here");
+  f.$("explorer-toggle").click();
+  await tick();
+  f.$("explorer-toggle").click();
+  f.$("explorer-toggle").click(); // The second explorer request is still pending when the fork succeeds.
+  assert.equal(relatedReads, 2);
   buttons[0].click();
   const dialog = f.$("branch-chat-dialog");
   const tryCancel = () => dialog.dispatchEvent(new f.window.Event("cancel", { cancelable: true }));
@@ -1893,6 +1910,16 @@ test("a reply can start a named subchat without changing the parent draft", asyn
   assert.deepEqual(submissions, [{ replyId: "target", name: "Fix Aura compile error" }, { replyId: "target", name: "Fix Aura compile error" }]);
   assert.equal(f.$("session-title-text").textContent, "Stage Aura changes");
   assert.equal(f.$("subchat-origin").hidden, true, "unbranched chats do not show the subtitle");
+  staleRead.resolve();
+  await tick();
+  const link = f.$("session-list").querySelector('button[aria-label="Branched into: Fix Aura compile error (Saved)"]');
+  assert.ok(link, "the newly created child is visible without reopening the explorer");
+  assert.equal(relatedReads, 3);
+  link.click();
+  await tick();
+  assert.equal(f.$("saved-title").textContent, child.name);
+  assert.match(f.$("saved-response").textContent, /Fix the missing import/);
+  f.$("back-to-live").click();
   assert.equal(input.value, "Unsent draft");
 });
 

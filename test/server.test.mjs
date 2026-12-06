@@ -513,6 +513,59 @@ test("chat explorer lists limited metadata and reads only catalogued sessions wi
   assert.equal((await read("/api/session?id=saved")).status, 410);
 });
 
+test("Related chats shows direct forks immediately after branching, even with a warm or in-flight catalog", async (t) => {
+  const session = (id, name, parent) => ({ id, name, cwd: "/work", path: `/store/${id}.jsonl`, parentSessionPath: parent?.path });
+  const root = session("root", "Root");
+  const live = session("live", "Parent", root);
+  const existing = session("existing", "Existing fork", live);
+  const child = session("child", "New fork", live);
+  const sessions = [root, live, existing, session("grandchild", "Grandchild", existing)];
+  const scanStarted = Promise.withResolvers();
+  const releaseScan = Promise.withResolvers();
+  t.after(releaseScan.resolve);
+  let scans = 0;
+  const f = await fixture(t, { chat: {
+    explorer: {
+      current: () => live,
+      list: async () => {
+        const snapshot = [...sessions];
+        if (++scans === 2) {
+          scanStarted.resolve();
+          await releaseScan.promise;
+        }
+        return snapshot;
+      },
+      read: async ({ id }) => [{ id, type: "message", message: { role: "assistant", content: "Saved context" } }],
+    },
+    onBranch: async () => {
+      sessions.push(child);
+      return { launched: true };
+    },
+  } });
+  async function get(path) {
+    const response = await fetch(f.base + path, { headers: f.headers });
+    assert.equal(response.status, 200, path);
+    return response.json();
+  }
+  const before = await get("/api/related-chats");
+  assert.deepEqual(before.forkChildren.map(({ id }) => id), [existing.id]);
+  assert.equal(before.forkParent.id, root.id);
+  const pendingScan = get("/api/sessions");
+  await scanStarted.promise;
+  const created = await fetch(f.base + "/api/session/branch", { method: "POST", headers: f.headers,
+    body: JSON.stringify({ replyId: "message-1", name: child.name }) });
+  assert.equal(created.status, 202);
+  const after = await get("/api/related-chats");
+  assert.deepEqual(after.forkChildren.map(({ id }) => id), [existing.id, child.id]);
+  assert.equal(after.forkChildren[1].canRead, true);
+  assert.deepEqual(after.continuedIn, []);
+  releaseScan.resolve();
+  assert.ok((await pendingScan).sessions.some(({ id }) => id === child.id));
+  assert.equal((await get("/api/related-chats?id=root")).forkChildren[0].id, live.id);
+  assert.equal((await get("/api/related-chats?id=child")).forkParent.id, live.id);
+  assert.equal((await get("/api/session?id=child")).messages[0].text.trim(), "Saved context");
+});
+
 test("opening a saved chat requires the catalogued ID and refuses an active or pending session", async (t) => {
   const live = { id: "live", name: "Live chat", cwd: "/projects/live" };
   const saved = { id: "saved", name: "Saved chat", cwd: "/projects/other", path: "/store/saved.jsonl" };

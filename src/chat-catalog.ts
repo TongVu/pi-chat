@@ -8,7 +8,6 @@ export function createChatCatalog({ current, list, read, launch, clone, related 
   let liveCloneSession;
   let saved;
   let listing;
-  let refreshRelated;
   let metadata;
   let listAgain = 0;
   const opening = new Map();
@@ -26,33 +25,40 @@ export function createChatCatalog({ current, list, read, launch, clone, related 
     return saved.branch;
   };
   const catalogApi = {
-    async list() {
-      listing ??= list().catch(() => { throw new Error("Could not list saved Pi sessions."); })
-        .finally(() => { listing = undefined; });
-      const sessions = await listing;
-      const live = current();
-      const byPath = new Map(sessions.map((session) => [resolve(session.path), session.id]));
-      const parentId = (session) => session?.parentSessionPath && byPath.get(resolve(session.parentSessionPath));
-      const liveRecord = sessions.find(({ id }) => id === live.id) ??
-        sessions.find(({ path }) => live.path && resolve(path) === resolve(live.path));
-      const liveParent = parentId(liveRecord);
-      liveCloneSession = liveRecord;
-      catalog = new Map();
-      saved = undefined;
-      for (const session of sessions) {
-        const { id, cwd, path, name, firstMessage } = session;
-        if (id === live.id || catalog.has(id)) continue;
-        const title = name?.trim() || firstMessage?.replace(/\s+/g, " ").trim().slice(0, 100) || "Untitled session";
-        const parent = parentId(session);
-        catalog.set(id, { id, cwd, path, name: title, ...(parent ? { parentId: parent } : {}) });
-      }
-      metadata = {
-        current: { id: live.id, cwd: live.cwd, name: live.name, ...(liveParent ? { parentId: liveParent } : {}), ...(liveRecord && clone ? { canClone: true } : {}) },
-        sessions: [...catalog.values()].filter(({ id }) => id !== live.id).map(({ id, cwd, name, parentId }) => ({ id, cwd, name, ...(parentId ? { parentId } : {}), ...(clone ? { canClone: true } : {}) })),
-        ...(launch ? { canOpen: true } : {}),
-      };
-      listAgain = Date.now() + 5000;
-      return metadata;
+    list() {
+      if (listing) return listing;
+      const pending = list().catch(() => { throw new Error("Could not list saved Pi sessions."); }).then((sessions) => {
+        // A scan started before a successful fork must not repopulate the cache.
+        if (listing !== pending) return catalogApi.list();
+        const live = current();
+        const byPath = new Map(sessions.map((session) => [resolve(session.path), session.id]));
+        const parentId = (session) => session?.parentSessionPath && byPath.get(resolve(session.parentSessionPath));
+        const liveRecord = sessions.find(({ id }) => id === live.id) ??
+          sessions.find(({ path }) => live.path && resolve(path) === resolve(live.path));
+        const liveParent = parentId(liveRecord);
+        liveCloneSession = liveRecord;
+        catalog = new Map();
+        saved = undefined;
+        for (const session of sessions) {
+          const { id, cwd, path, name, firstMessage } = session;
+          if (id === live.id || catalog.has(id)) continue;
+          const title = name?.trim() || firstMessage?.replace(/\s+/g, " ").trim().slice(0, 100) || "Untitled session";
+          const parent = parentId(session);
+          catalog.set(id, { id, cwd, path, name: title, ...(parent ? { parentId: parent } : {}) });
+        }
+        metadata = {
+          current: { id: live.id, cwd: live.cwd, name: live.name, ...(liveParent ? { parentId: liveParent } : {}), ...(liveRecord && clone ? { canClone: true } : {}) },
+          sessions: [...catalog.values()].filter(({ id }) => id !== live.id).map(({ id, cwd, name, parentId }) => ({ id, cwd, name, ...(parentId ? { parentId } : {}), ...(clone ? { canClone: true } : {}) })),
+          ...(launch ? { canOpen: true } : {}),
+        };
+        listAgain = Date.now() + 5000;
+        return metadata;
+      }).finally(() => { if (listing === pending) listing = undefined; });
+      return (listing = pending);
+    },
+    invalidate() {
+      listing = undefined;
+      listAgain = 0;
     },
     async related(viewedId, liveStatus, ownTeamStatus) {
       const live = current();
@@ -69,7 +75,7 @@ export function createChatCatalog({ current, list, read, launch, clone, related 
       const continuedIn = edges.filter((edge) => edge.sourceId === id).map((edge) => edge.destinationId);
       const required = [id, ...continuedFrom, ...continuedIn];
       if (!metadata || Date.now() >= listAgain || required.some((key) => key !== live.id && !catalog.has(key))) {
-        await (refreshRelated ??= catalogApi.list().finally(() => { refreshRelated = undefined; }));
+        await catalogApi.list();
       }
       catalogApi.noteActive(peers);
       const byPeer = new Map(peers.map((peer) => [peer.id, peer]));
@@ -90,8 +96,10 @@ export function createChatCatalog({ current, list, read, launch, clone, related 
       if (id !== live.id && !catalog.has(id)) return;
       const viewed = row(id);
       const forkParent = viewed.parentId && viewed.parentId !== id ? row(viewed.parentId) : undefined;
+      const forkChildren = [metadata.current, ...metadata.sessions]
+        .filter((session) => session.parentId === id && session.id !== id).map((session) => row(session.id));
       return { liveId: live.id, current: viewed, continuedFrom: [...new Set(continuedFrom)].map(row), continuedIn: [...new Set(continuedIn)].map(row),
-        forkParent, ...(launch ? { canOpen: true } : {}) };
+        forkParent, forkChildren, ...(launch ? { canOpen: true } : {}) };
     },
     noteActive(sessions) {
       for (const { id } of sessions) if (Number.isFinite(opening.get(id))) opening.delete(id);

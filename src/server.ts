@@ -446,7 +446,10 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
           return;
         }
         if (branchSession) {
-          if (checkCurrent()) await live.branch(body, reply, checkCurrent);
+          if (checkCurrent()) await live.branch(body, (status, result) => {
+            if (status === 200 || status === 202) explorer?.invalidate();
+            reply(status, result);
+          }, checkCurrent);
           return;
         }
         if (raw.length > CHAT_BODY_LIMIT) throw new Error("Request is too large.");

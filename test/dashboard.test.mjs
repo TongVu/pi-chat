@@ -648,6 +648,35 @@ test("dashboard shows live Pi status without chat-tab polling and focuses the ex
   assert.equal((await dashboard.action(saved.id, "focus")).status, 409, "stale focus must not resume a now-disconnected chat");
 });
 
+test("dashboard browser presence expires without polls even when Pi status changes", async (t) => {
+  const realNow = Date.now;
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => realNow() + elapsed);
+  const dashboard = await fixture(t);
+  let idle = true;
+  const chat = await startChatServer({ chat: {
+    getBranch: () => [], isIdle: () => idle,
+    presence: createChatPresence(() => dashboard.presenceDir, () => saved),
+  } });
+  t.after(chat.close);
+  const tab = connect(chat.url);
+  const status = async () => (await dashboard.sessions())[0].status;
+  assert.equal((await tab.request("/api/response")).status, 200);
+  assert.equal(await status(), "ready");
+  elapsed = 120_000;
+  idle = false;
+  await waitFor(async () => await status() === "working");
+  elapsed = 181_000;
+  assert.equal(await status(), "saved", "Pi status updates cannot extend the browser lease");
+  assert.equal(chat.hasActiveBrowserLink(), false);
+  assert.equal((await tab.request("/api/response")).status, 200, "the idle listener is still available to a returning tab");
+  assert.equal(await status(), "working");
+  elapsed = 301_000;
+  assert.equal((await tab.request("/api/response")).status, 200);
+  elapsed = 362_000;
+  assert.equal(await status(), "working", "a browser poll renews its presence");
+});
+
 test("dashboard reconnects a disconnected Pi owner before considering a saved-session launch", { skip: process.platform === "win32" }, async (t) => {
   let attachments = 0;
   let launches = 0;
@@ -708,7 +737,7 @@ test("sidebar stops only the confirmed disconnected Pi owner and keeps the saved
   await duplicate.close();
   const presence = createChatPresence(() => dashboard.presenceDir, () => saved);
   t.after(presence.close);
-  await presence.touch(30_000);
+  await presence.touch(Date.now() + 30_000);
   assert.equal((await dashboard.sessions()).find(({ id }) => id === saved.id).stopTarget, undefined);
   assert.equal((await stop(target)).status, 409);
   await presence.close();

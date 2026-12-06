@@ -93,7 +93,16 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
   let origin;
   let activityTimer;
   let expired = false;
-  const publishActivity = (heartbeat) => presence?.touch?.(ttlMs, { status: live.status(), tab: origin + landing }, heartbeat);
+  // Hidden tabs normally poll once a minute. Allow several missed polls without
+  // holding the dashboard connection open for the full listener idle timeout.
+  const presenceTtlMs = Math.min(ttlMs, 3 * 60_000);
+  const presenceRenewalMs = Math.min(10_000, presenceTtlMs / 3);
+  let presenceExpiresAt = 0;
+  const publishActivity = () => {
+    if (Date.now() < presenceExpiresAt) {
+      return presence?.touch?.(presenceExpiresAt, { status: live.status(), tab: origin + landing });
+    }
+  };
   const server = createServer(async (req, res) => {
     setLocalPageHeaders(res, { embeddedImages: true });
     const reply = (status, body) => {
@@ -333,15 +342,19 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
       }
       if (req.method === "GET" && url.pathname === "/api/response") {
         timer.refresh(); // An authenticated poll keeps a chat alive.
+        const now = Date.now();
+        if (!presenceExpiresAt || now >= presenceExpiresAt - presenceTtlMs + presenceRenewalMs) {
+          presenceExpiresAt = now + presenceTtlMs;
+        }
         if (presence?.touch && !activityTimer) {
-          // Background tabs may be throttled. Pi itself publishes status changes.
+          // Publish Pi status changes without renewing browser presence.
           activityTimer = setInterval(() => {
-            if (isCurrent()) void publishActivity(false);
+            if (isCurrent()) void publishActivity();
             else close();
           }, 1000);
           activityTimer.unref();
         }
-        await publishActivity(true);
+        await publishActivity();
         if (checkCurrent()) live.read(url.searchParams.get("after"), reply);
         return;
       }
@@ -487,5 +500,11 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
   };
   const timer = setTimeout(close, ttlMs);
   timer.unref();
-  return { url: `${origin}${landing}#${token}`, close };
+  // Protect a newly issued link briefly while the browser launches and starts polling.
+  const launchDeadline = Date.now() + Math.min(ttlMs, 15_000);
+  return {
+    url: `${origin}${landing}#${token}`,
+    hasActiveBrowserLink: () => !expired && isCurrent() && Date.now() < (presenceExpiresAt || launchDeadline),
+    close,
+  };
 }

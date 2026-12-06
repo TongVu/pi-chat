@@ -1083,10 +1083,10 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
           id, cwd: ctx.sessionManager.getCwd(), name: ctx.sessionManager.getSessionName(),
         }, async () => {
           if (owner !== ownerGeneration || ctx.sessionManager.getSessionId() !== id) return "unavailable";
-          if (active) return "already-open";
+          if (active?.hasActiveBrowserLink()) return "already-open";
           return await runChatPage("", ctx) ? "attached" : "unavailable";
         }, () => {
-          if (owner !== ownerGeneration || ctx.sessionManager.getSessionId() !== id || active) return false;
+          if (owner !== ownerGeneration || ctx.sessionManager.getSessionId() !== id || active?.hasActiveBrowserLink()) return false;
           const busy = !ctx.isIdle();
           ctx.shutdown();
           if (busy) ctx.abort();

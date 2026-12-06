@@ -574,9 +574,28 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
       const registry = join(process.env.PI_CODING_AGENT_DIR, "pi-annotate-owners");
       const request = () => requestOwnedChat(registry, sessionManager.getSessionId());
       assert.equal(await request(), "already-open");
+      const dashboardLaunch = await fetch(`${url.origin}/api/dashboard/open`, { method: "POST", headers, body: "{}" });
+      assert.equal(dashboardLaunch.status, 200);
+      dashboard = new URL(await readFile(openLog, "utf8"));
+      const dashboardHeaders = { Authorization: `Bearer ${dashboard.hash.slice(1)}`, Origin: dashboard.origin, "Content-Type": "application/json" };
       const oldUrl = url.href;
-      assert.equal((await fetch(`${url.origin}/api/close`, { method: "POST", headers, body: "{}" })).status, 200);
-      assert.equal(await request(), "attached", "the original working process must open a fresh browser tab");
+      // Simulate a tab disappearing without delivering /api/close, while Pi is busy.
+      const realNow = Date.now;
+      const clock = t.mock.method(Date, "now", () => realNow() + 181_000);
+      try {
+        const status = await fetch(`${dashboard.origin}/api/dashboard`, { headers: dashboardHeaders });
+        const row = (await status.json()).sessions.find(({ id }) => id === sessionManager.getSessionId());
+        assert.equal(row.status, "disconnected");
+        assert.equal(row.terminalWorking, true);
+        assert.equal(row.action, "reopen");
+        const reopen = await fetch(`${dashboard.origin}/api/open`, { method: "POST", headers: dashboardHeaders,
+          body: JSON.stringify({ id: row.id, intent: "open" }) });
+        assert.equal(reopen.status, 202, await reopen.clone().text());
+        assert.match((await reopen.json()).message, /running Pi session/);
+      } finally {
+        clock.mock.restore();
+      }
+      await assert.rejects(() => state(), "reattaching must close the stale listener");
       url = new URL(link);
       headers = makeHeaders();
       assert.notEqual(url.href, oldUrl);
@@ -691,10 +710,10 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
     assert.equal(commandDashboard.hash, dashboard.hash, "both URLs carry the same dashboard capability");
     assert.equal(commandDashboard.searchParams.has("chatScope"), false, "the generic command URL is project-only");
     assert.ok(dashboard.searchParams.get("chatScope"), "the explorer launch carries its chat scope");
-    const dashboardState = () => fetch(`${dashboard.origin}/api/dashboard`, {
+    const dashboardState = (refresh = false) => fetch(`${dashboard.origin}/api/dashboard${refresh ? "?refresh=1" : ""}`, {
       headers: { Authorization: `Bearer ${dashboard.hash.slice(1)}` }, signal: AbortSignal.timeout(3000),
     });
-    const response = await dashboardState();
+    const response = await dashboardState(true);
     assert.equal(response.status, 200);
     const { sessions, canFocusTerminal } = await response.json();
     assert.equal(canFocusTerminal, true);

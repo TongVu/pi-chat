@@ -117,26 +117,24 @@ export function createChatPresence(directory: () => string | Promise<string>, id
   const getDirectory = () => directoryPromise ??= Promise.resolve().then(directory);
   let marker: string | undefined;
   let write: Promise<void> | undefined;
-  let nextTouch = 0;
   let lastActivity = "";
   let closed = false;
   return {
-    async touch(ttlMs: number, activity?: Activity, heartbeat = true) {
+    async touch(expiresAt: number, activity?: Activity) {
       if (closed) return;
       if (write) return write;
-      const record = { ...identity(), ...activity };
+      const record = { ...identity(), ...activity, pid: process.pid, expiresAt };
       const key = JSON.stringify(record);
-      if (key === lastActivity && (!heartbeat || Date.now() < nextTouch)) return;
-      lastActivity = key;
-      nextTouch = Date.now() + Math.min(10_000, ttlMs / 3);
+      if (key === lastActivity) return;
       write = (async () => {
         const dir = await getDirectory();
         await mkdir(dir, { recursive: true, mode: 0o700 });
         marker = join(dir, filename);
         const tmp = `${marker}.tmp`;
         try {
-          await writeFile(tmp, JSON.stringify({ ...record, pid: process.pid, expiresAt: Date.now() + ttlMs }), { mode: 0o600 });
+          await writeFile(tmp, key, { mode: 0o600 });
           await rename(tmp, marker);
+          lastActivity = key;
         } catch (error) {
           await rm(tmp, { force: true }).catch(() => {});
           throw error;

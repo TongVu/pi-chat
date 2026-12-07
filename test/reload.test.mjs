@@ -26,6 +26,11 @@ async function findLoader() {
 }
 
 const loaderPath = await findLoader();
+function keepStreamOpen(response) {
+  const reader = response.body.getReader();
+  void (async () => { try { while (!(await reader.read()).done) {} } catch {} })();
+  return reader;
+}
 test("Pi reload picks up changed local helper modules in the same process for /chat", {
   skip: loaderPath ? false : "Set PI_EXTENSION_LOADER to the installed Pi dist/core/extensions/loader.js",
 }, async (t) => {
@@ -528,6 +533,14 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
     let url = new URL(link);
     const makeHeaders = () => ({ Authorization: `Bearer ${url.hash.slice(1)}`, Origin: url.origin, "Content-Type": "application/json" });
     let headers = makeHeaders();
+    let connectionController;
+    const connectBrowser = async () => {
+      connectionController = new AbortController();
+      const response = await fetch(`${url.origin}/api/connection`, { headers, signal: connectionController.signal });
+      assert.equal(response.status, 200);
+      keepStreamOpen(response);
+    };
+    await connectBrowser();
     const state = async (suffix = "") => (await fetch(`${url.origin}/api/response${suffix}`, { headers })).json();
     const send = (body) => fetch(`${url.origin}/api/chat`, {
       method: "POST", headers, signal: AbortSignal.timeout(3000), body: JSON.stringify(body),
@@ -579,26 +592,27 @@ test("installed Pi accepts a browser prompt before the model finishes, then expo
       dashboard = new URL(await readFile(openLog, "utf8"));
       const dashboardHeaders = { Authorization: `Bearer ${dashboard.hash.slice(1)}`, Origin: dashboard.origin, "Content-Type": "application/json" };
       const oldUrl = url.href;
-      // Simulate a tab disappearing without delivering /api/close, while Pi is busy.
-      const realNow = Date.now;
-      const clock = t.mock.method(Date, "now", () => realNow() + 181_000);
-      try {
-        const status = await fetch(`${dashboard.origin}/api/dashboard`, { headers: dashboardHeaders });
-        const row = (await status.json()).sessions.find(({ id }) => id === sessionManager.getSessionId());
-        assert.equal(row.status, "disconnected");
-        assert.equal(row.terminalWorking, true);
-        assert.equal(row.action, "reopen");
-        const reopen = await fetch(`${dashboard.origin}/api/open`, { method: "POST", headers: dashboardHeaders,
-          body: JSON.stringify({ id: row.id, intent: "open" }) });
-        assert.equal(reopen.status, 202, await reopen.clone().text());
-        assert.match((await reopen.json()).message, /running Pi session/);
-      } finally {
-        clock.mock.restore();
+      // Closing the browser socket alone must disconnect presence, even if /api/close is lost.
+      connectionController.abort();
+      let row;
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const status = await fetch(`${dashboard.origin}/api/dashboard?refresh=1`, { headers: dashboardHeaders });
+        row = (await status.json()).sessions.find(({ id }) => id === sessionManager.getSessionId());
+        if (row?.status === "disconnected") break;
+        await delay(10);
       }
+      assert.equal(row.status, "disconnected");
+      assert.equal(row.terminalWorking, true);
+      assert.equal(row.action, "reopen");
+      const reopen = await fetch(`${dashboard.origin}/api/open`, { method: "POST", headers: dashboardHeaders,
+        body: JSON.stringify({ id: row.id, intent: "open" }) });
+      assert.equal(reopen.status, 202, await reopen.clone().text());
+      assert.match((await reopen.json()).message, /running Pi session/);
       await assert.rejects(() => state(), "reattaching must close the stale listener");
       url = new URL(link);
       headers = makeHeaders();
       assert.notEqual(url.href, oldUrl);
+      await connectBrowser();
       const reattached = await state();
       assert.equal(reattached.busy, true);
       assert.equal(reattached.sessionName, "Browser-renamed session");

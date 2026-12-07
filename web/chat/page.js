@@ -515,9 +515,35 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     $("conversation-label").hidden = true;
     for (const id of ["chat-rail", "turns", "chat-form", "chat-state"]) $(id).hidden = false;
     annotations.start(data.annotationImages === true, typeof notes?.append === "function" && Boolean(data.sessionId));
+    let connectionStopped = false;
+    let connectionController;
+    let connectionRetry;
+    async function holdBrowserConnection() {
+      while (!connectionStopped) {
+        connectionController = new window.AbortController();
+        try {
+          const response = await window.fetch("/api/connection", {
+            headers: { Authorization: `Bearer ${token}` }, signal: connectionController.signal,
+          });
+          const reader = response.ok && response.body?.getReader?.();
+          if (!reader) return; // Older listeners do not support connection tracking.
+          while (!connectionStopped) {
+            const { done } = await reader.read();
+            if (done) break;
+          }
+        } catch { /* Reconnect while the page remains open; socket close marks it offline. */ }
+        if (!connectionStopped) await new Promise((resolve) => {
+          connectionRetry = window.setTimeout(resolve, 1000);
+        });
+      }
+    }
+    void holdBrowserConnection();
     window.addEventListener("pagehide", () => {
       stopPolling();
-      // A closing tab can't wait for a reply. If the request is dropped, the idle timer reaps it.
+      connectionStopped = true;
+      window.clearTimeout(connectionRetry);
+      connectionController?.abort();
+      // Note persistence is best-effort; the open connection independently signals tab closure.
       const markdown = notes?.markdownForClose();
       const body = markdown === undefined ? {} : { markdown };
       void api("/api/close", body, { keepalive: true }).catch(() => {});

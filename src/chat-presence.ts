@@ -116,17 +116,25 @@ export function createChatPresence(directory: () => string | Promise<string>, id
   let directoryPromise: Promise<string> | undefined;
   const getDirectory = () => directoryPromise ??= Promise.resolve().then(directory);
   let marker: string | undefined;
-  let write: Promise<void> | undefined;
+  let writes = Promise.resolve();
   let lastActivity = "";
   let closed = false;
+  const enqueue = (operation: () => Promise<void>) => {
+    const next = writes.then(operation, operation).catch(() => { /* Presence failures must not interrupt chat. */ });
+    writes = next;
+    return next;
+  };
+  const remove = async () => {
+    if (marker) await rm(marker, { force: true }).catch(() => {});
+    lastActivity = "";
+  };
   return {
     async touch(expiresAt: number, activity?: Activity) {
       if (closed) return;
-      if (write) return write;
       const record = { ...identity(), ...activity, pid: process.pid, expiresAt };
       const key = JSON.stringify(record);
-      if (key === lastActivity) return;
-      write = (async () => {
+      return enqueue(async () => {
+        if (closed || key === lastActivity) return;
         const dir = await getDirectory();
         await mkdir(dir, { recursive: true, mode: 0o700 });
         marker = join(dir, filename);
@@ -139,8 +147,11 @@ export function createChatPresence(directory: () => string | Promise<string>, id
           await rm(tmp, { force: true }).catch(() => {});
           throw error;
         }
-      })().catch(() => { /* Presence failures must not interrupt chat. */ }).finally(() => { write = undefined; });
-      return write;
+      });
+    },
+    disconnect() {
+      if (closed) return;
+      return enqueue(remove);
     },
     async list(): Promise<Identity[]> {
       const ownId = identity().id;
@@ -149,8 +160,7 @@ export function createChatPresence(directory: () => string | Promise<string>, id
     },
     async close() {
       closed = true;
-      await write;
-      if (marker) await rm(marker, { force: true }).catch(() => {});
+      await enqueue(remove);
     },
   };
 }

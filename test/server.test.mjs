@@ -5,9 +5,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { createChatPresence } from "../src/chat-presence.ts";
+import { createChatPresence, listLiveChats } from "../src/chat-presence.ts";
 import { createChatNoteStore } from "../src/chat-notes.ts";
 import { startChatServer } from "../src/server.ts";
+
+function keepStreamOpen(response) {
+  const reader = response.body.getReader();
+  void (async () => { try { while (!(await reader.read()).done) {} } catch {} })();
+  return reader;
+}
 
 async function fixture(t, options = {}) {
   const sent = [];
@@ -26,7 +32,7 @@ async function fixture(t, options = {}) {
   const body = { requestId: "00000000-0000-4000-8000-000000000001", annotations: [{ responseId: "message-1", start: 2, end: 9, quote: "reactor", comment: "What is this?" }] };
   const post = (value = body, extra = {}) => fetch(`${base}/api/chat`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(value) });
   const legacyPost = (value = body, extra = {}) => fetch(`${base}/api/annotations`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(value) });
-  return { base, headers, body, post, legacyPost, sent };
+  return { base, headers, body, post, legacyPost, sent, server };
 }
 
 test("live Teams polling works without desktop notification data or assets", async (t) => {
@@ -633,12 +639,23 @@ test("separate browser chat servers discover active peers and remove them on dis
   assert.deepEqual(await peers(one), [], "an unopened link is not announced");
   assert.equal((await get(one, "/api/response")).status, 200);
   assert.equal((await get(two, "/api/response")).status, 200);
+  const oneConnection = new AbortController();
+  const twoConnection = new AbortController();
+  const oneStream = await fetch(`${one.base}/api/connection`, { headers: one.headers, signal: oneConnection.signal });
+  const twoStream = await fetch(`${two.base}/api/connection`, { headers: two.headers, signal: twoConnection.signal });
+  assert.equal(oneStream.status, 200);
+  assert.equal(twoStream.status, 200);
+  const oneReader = keepStreamOpen(oneStream);
+  const twoReader = keepStreamOpen(twoStream);
+  for (let retry = 0; retry < 50 && ((await peers(one)).length === 0 || (await peers(two)).length === 0); retry++) await delay(10);
   assert.deepEqual(await peers(one), [b]);
   assert.deepEqual(await peers(two), [a]);
   const closed = await fetch(`${two.base}/api/close`, { method: "POST", headers: two.headers, body: "{}" });
   assert.equal(closed.status, 200);
+  twoConnection.abort();
   for (let retry = 0; retry < 20 && (await peers(one)).length; retry++) await delay(10);
   assert.deepEqual(await peers(one), []);
+  oneConnection.abort();
 });
 
 test("authenticated polling keeps chat alive beyond its original deadline, then idle chat expires", async (t) => {
@@ -664,13 +681,48 @@ test("chat allows the local favicon and embedded previews but not external image
   assert.match(page.headers.get("content-security-policy"), /img-src 'self' data: blob:;/);
 });
 
-test("a chat tab can disconnect its listener only with the same-origin token", async (t) => {
+test("browser connection closure removes live presence immediately without stopping the Pi listener", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "pi-chat-browser-connection-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const presence = createChatPresence(() => directory, () => ({ id: "connected", cwd: "/work/project" }));
+  const f = await fixture(t, { chat: { getBranch: () => [], isIdle: () => true, presence } });
+  const controller = new AbortController();
+  const connection = await fetch(`${f.base}/api/connection`, { headers: f.headers, signal: controller.signal });
+  assert.equal(connection.status, 200);
+  assert.match(connection.headers.get("content-type"), /text\/event-stream/);
+  const connectionReader = keepStreamOpen(connection);
+  const secondController = new AbortController();
+  const secondConnection = await fetch(`${f.base}/api/connection`, { headers: f.headers, signal: secondController.signal });
+  assert.equal(secondConnection.status, 200);
+  const secondConnectionReader = keepStreamOpen(secondConnection);
+  for (let retry = 0; retry < 50 && !(await listLiveChats(directory)).length; retry++) await delay(10);
+  assert.equal((await listLiveChats(directory)).length, 1);
+
+  // A failed best-effort note flush must not be the signal that keeps presence alive.
+  const failedNote = await fetch(`${f.base}/api/close`, {
+    method: "POST", headers: f.headers, body: JSON.stringify({ markdown: "x".repeat(32_001) }),
+  });
+  assert.equal(failedNote.status, 400);
+  assert.equal((await listLiveChats(directory)).length, 1);
+
+  controller.abort();
+  await delay(30);
+  assert.equal((await listLiveChats(directory)).length, 1, "another open tab keeps the chat connected");
+  assert.equal(f.server.hasActiveBrowserLink(), true);
+  secondController.abort();
+  for (let retry = 0; retry < 50 && (await listLiveChats(directory)).length; retry++) await delay(10);
+  assert.deepEqual(await listLiveChats(directory), []);
+  assert.equal(f.server.hasActiveBrowserLink(), false);
+  assert.equal((await fetch(`${f.base}/api/response`, { headers: f.headers })).status, 200, "the running Pi listener remains available for reattach");
+});
+
+test("a chat note flush request requires the same-origin token but does not stop its listener", async (t) => {
   const f = await fixture(t, { chat: { getBranch: () => [], isIdle: () => true } });
   const close = (headers) => fetch(`${f.base}/api/close`, { method: "POST", headers, body: "{}" });
   assert.equal((await close({ ...f.headers, Authorization: "Bearer wrong" })).status, 401);
   assert.equal((await close({ ...f.headers, Origin: "" })).status, 403);
   assert.equal((await close(f.headers)).status, 200);
-  await assert.rejects(() => fetch(f.base));
+  assert.equal((await fetch(`${f.base}/api/response`, { headers: f.headers })).status, 200);
 });
 
 test("chat annotation images stay associated with their questions and use separate attachment validation", async (t) => {

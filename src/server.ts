@@ -93,6 +93,8 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
   let origin;
   let activityTimer;
   let expired = false;
+  const browserConnections = new Set();
+  let browserConnectedOnce = false;
   // Hidden tabs normally poll once a minute. Allow several missed polls without
   // holding the dashboard connection open for the full listener idle timeout.
   const presenceTtlMs = Math.min(ttlMs, 3 * 60_000);
@@ -102,6 +104,14 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
     if (Date.now() < presenceExpiresAt) {
       return presence?.touch?.(presenceExpiresAt, { status: live.status(), tab: origin + landing });
     }
+  };
+  const startActivityTimer = () => {
+    if (!presence?.touch || activityTimer) return;
+    activityTimer = setInterval(() => {
+      if (browserConnections.size && isCurrent()) void publishActivity();
+      else if (!isCurrent()) close();
+    }, 1000);
+    activityTimer.unref();
   };
   const server = createServer(async (req, res) => {
     setLocalPageHeaders(res, { embeddedImages: true });
@@ -153,6 +163,35 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
         return;
       }
       const url = new URL(req.url, origin);
+      if (req.method === "GET" && url.pathname === "/api/connection") {
+        timer.refresh();
+        const connection = res;
+        browserConnectedOnce = true;
+        browserConnections.add(connection);
+        const now = Date.now();
+        if (!presenceExpiresAt || now >= presenceExpiresAt - presenceTtlMs + presenceRenewalMs) {
+          presenceExpiresAt = now + presenceTtlMs;
+        }
+        res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", Connection: "keep-alive" });
+        res.write(": connected\n\n");
+        void publishActivity();
+        startActivityTimer();
+        const heartbeat = setInterval(() => {
+          if (!res.destroyed) res.write(": heartbeat\n\n");
+        }, 15_000);
+        heartbeat.unref();
+        res.once("close", () => {
+          clearInterval(heartbeat);
+          browserConnections.delete(connection);
+          if (!browserConnections.size) {
+            clearInterval(activityTimer);
+            activityTimer = undefined;
+            presenceExpiresAt = 0;
+            void presence?.disconnect?.();
+          }
+        });
+        return;
+      }
       if (req.method === "GET" && url.pathname === "/api/related-chats" && explorer) {
         const data = await explorer.related(url.searchParams.get("id"), live.status, () => chat.team?.dashboardStatus);
         if (checkCurrent()) reply(data ? 200 : 404, data ?? { error: "This related chat is no longer available." });
@@ -342,19 +381,15 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
       }
       if (req.method === "GET" && url.pathname === "/api/response") {
         timer.refresh(); // An authenticated poll keeps a chat alive.
-        const now = Date.now();
-        if (!presenceExpiresAt || now >= presenceExpiresAt - presenceTtlMs + presenceRenewalMs) {
-          presenceExpiresAt = now + presenceTtlMs;
-        }
-        if (presence?.touch && !activityTimer) {
+        if (browserConnections.size) {
+          const now = Date.now();
+          if (!presenceExpiresAt || now >= presenceExpiresAt - presenceTtlMs + presenceRenewalMs) {
+            presenceExpiresAt = now + presenceTtlMs;
+          }
           // Publish Pi status changes without renewing browser presence.
-          activityTimer = setInterval(() => {
-            if (isCurrent()) void publishActivity();
-            else close();
-          }, 1000);
-          activityTimer.unref();
+          startActivityTimer();
+          await publishActivity();
         }
-        await publishActivity();
         if (checkCurrent()) live.read(url.searchParams.get("after"), reply);
         return;
       }
@@ -388,7 +423,8 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
             await live.saveNote(body.markdown);
             if (!checkCurrent()) return;
           }
-          res.once("finish", close);
+          // Browser presence is tied to /api/connection's socket, not this
+          // best-effort unload request. Saving a note must not terminate Pi.
           reply(200, { ok: true });
           return;
         }
@@ -504,7 +540,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
   const launchDeadline = Date.now() + Math.min(ttlMs, 15_000);
   return {
     url: `${origin}${landing}#${token}`,
-    hasActiveBrowserLink: () => !expired && isCurrent() && Date.now() < (presenceExpiresAt || launchDeadline),
+    hasActiveBrowserLink: () => !expired && isCurrent() && (browserConnections.size > 0 || (!browserConnectedOnce && Date.now() < launchDeadline)),
     close,
   };
 }

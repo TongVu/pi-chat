@@ -24,6 +24,11 @@ const connect = (value) => {
   const headers = { Authorization: `Bearer ${token}`, Origin: url.origin, "Content-Type": "application/json" };
   return { url, token, request: (path, body) => fetch(url.origin + path, body ? { method: "POST", headers, body: JSON.stringify(body) } : { headers }) };
 };
+function keepStreamOpen(response) {
+  const reader = response.body.getReader();
+  void (async () => { try { while (!(await reader.read()).done) {} } catch {} })();
+  return reader;
+}
 async function waitFor(callback) {
   for (let attempt = 0; attempt < 120; attempt++) {
     const value = await callback();
@@ -628,6 +633,11 @@ test("dashboard shows live Pi status without chat-tab polling and focuses the ex
   assert.equal((await dashboard.sessions())[0].status, "saved", "an unused chat link is not connected");
   assert.equal((await fetch(tab.url)).status, 200);
   assert.equal((await tab.request("/api/response")).status, 200);
+  const connectionController = new AbortController();
+  const connection = await fetch(`${tab.url.origin}/api/connection`, { headers: { Authorization: `Bearer ${tab.token}`, Origin: tab.url.origin }, signal: connectionController.signal });
+  assert.equal(connection.status, 200);
+  const connectionReader = keepStreamOpen(connection);
+  await waitFor(async () => (await dashboard.sessions())[0]?.status === "ready");
   const [ready] = await dashboard.sessions();
   assert.equal(ready.status, "ready");
   assert.equal(ready.action, "focus");
@@ -642,9 +652,17 @@ test("dashboard shows live Pi status without chat-tab polling and focuses the ex
   await waitFor(async () => (await dashboard.sessions())[0].status === "working");
   branch = [{ type: "message", message: { role: "assistant", stopReason: "error" } }];
   idle = true;
-  await waitFor(async () => (await dashboard.sessions())[0].status === "error");
+  let currentStatus;
+  for (let attempt = 0; attempt < 240; attempt++) {
+    currentStatus = (await dashboard.sessions())[0].status;
+    if (currentStatus === "error") break;
+    await delay(25);
+  }
+  assert.equal(currentStatus, "error");
   assert.equal((await tab.request("/api/close", {})).status, 200);
-  await waitFor(async () => (await dashboard.sessions())[0].status === "saved");
+  connectionController.abort();
+  const refreshedStatus = async () => (await (await dashboard.request("/api/dashboard?refresh=1")).json()).sessions[0].status;
+  await waitFor(async () => await refreshedStatus() === "saved");
   assert.equal((await dashboard.action(saved.id, "focus")).status, 409, "stale focus must not resume a now-disconnected chat");
 });
 
@@ -660,6 +678,10 @@ test("dashboard browser presence expires without polls even when Pi status chang
   } });
   t.after(chat.close);
   const tab = connect(chat.url);
+  const connectionController = new AbortController();
+  const connection = await fetch(`${tab.url.origin}/api/connection`, { headers: { Authorization: `Bearer ${tab.token}`, Origin: tab.url.origin }, signal: connectionController.signal });
+  assert.equal(connection.status, 200);
+  const connectionReader = keepStreamOpen(connection);
   const status = async () => (await dashboard.sessions())[0].status;
   assert.equal((await tab.request("/api/response")).status, 200);
   assert.equal(await status(), "ready");
@@ -668,13 +690,14 @@ test("dashboard browser presence expires without polls even when Pi status chang
   await waitFor(async () => await status() === "working");
   elapsed = 181_000;
   assert.equal(await status(), "saved", "Pi status updates cannot extend the browser lease");
-  assert.equal(chat.hasActiveBrowserLink(), false);
+  assert.equal(chat.hasActiveBrowserLink(), true, "the browser socket remains open despite expired fallback presence");
   assert.equal((await tab.request("/api/response")).status, 200, "the idle listener is still available to a returning tab");
   assert.equal(await status(), "working");
   elapsed = 301_000;
   assert.equal((await tab.request("/api/response")).status, 200);
   elapsed = 362_000;
   assert.equal(await status(), "working", "a browser poll renews its presence");
+  connectionController.abort();
 });
 
 test("dashboard reconnects a disconnected Pi owner before considering a saved-session launch", { skip: process.platform === "win32" }, async (t) => {
@@ -820,7 +843,7 @@ test("Linux Edge card click resumes, reattaches, then focuses the exact existing
   const extensionId = createHash("sha256").update(Buffer.from(manifest.key, "base64")).digest("hex").slice(0, 32)
     .replace(/./g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
   let listener, focused, raised, peer, tab;
-  let launches = 0, browserTabs = 0;
+  let launches = 0, browserTabs = 0, connectionController;
   runInNewContext(await readFile(new URL("../browser-extension/switch-tab.js", import.meta.url), "utf8"), { chrome: {
     runtime: { onMessageExternal: { addListener: (fn) => { listener = fn; } } },
     tabs: { query: async ({ url }) => {
@@ -837,6 +860,10 @@ test("Linux Edge card click resumes, reattaches, then focuses the exact existing
     peer = connect(chat.url);
     tab = peer.url.origin + peer.url.pathname + peer.url.search;
     assert.equal((await peer.request("/api/response")).status, 200);
+    connectionController = new AbortController();
+    const connection = await fetch(`${peer.url.origin}/api/connection`, { headers: peer.headers, signal: connectionController.signal });
+    assert.equal(connection.status, 200);
+    keepStreamOpen(connection);
     browserTabs++;
     return "attached";
   };
@@ -863,6 +890,7 @@ test("Linux Edge card click resumes, reattaches, then focuses the exact existing
   await waitFor(() => button()?.textContent === "Go to tab");
   assert.deepEqual([launches, browserTabs], [1, 1]);
   assert.equal((await peer.request("/api/close", {})).status, 200);
+  connectionController.abort();
   await waitFor(async () => (await dashboard.sessions())[0]?.status === "disconnected");
   // Click the stale connected card: the server must recheck and reuse the running Pi.
   window.document.querySelector(".card h3").click();

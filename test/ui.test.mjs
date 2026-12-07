@@ -10,7 +10,7 @@ import { mountAgentTeam } from "../web/chat/team.js";
 const logo = await readFile(new URL("../web/logo.png", import.meta.url));
 // The dashboard still uses the classic shared tooltip script. Test it in the window's realm.
 const tooltipScript = new Script(await readFile(new URL("../web/tooltips.js", import.meta.url), "utf8"), { filename: "web/tooltips.js" });
-async function fixture(t, { chatFetch, loadNotes, setupWindow } = {}) {
+async function fixture(t, { chatFetch, loadNotes, setupWindow, onConnection } = {}) {
   const html = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
   const dom = new JSDOM(html, { url: "http://127.0.0.1:12345/?tab=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa#test-token", runScripts: "outside-only" });
   t.after(() => dom.window.close());
@@ -39,6 +39,10 @@ async function fixture(t, { chatFetch, loadNotes, setupWindow } = {}) {
   window.fetch = async (path, opts) => {
     if (path === "/logo.png") return { ok: true, arrayBuffer: async () => logo };
     assert.equal(opts.headers.Authorization, "Bearer test-token");
+    if (path === "/api/connection") {
+      onConnection?.(opts);
+      return { ok: true }; // Browser-stream behavior is covered by server integration tests.
+    }
     if (!chatFetch) throw new Error(`Unexpected chat request: ${path}`);
     return chatFetch(path, opts.body && JSON.parse(opts.body), opts);
   };
@@ -2692,15 +2696,19 @@ test("sending either draft leaves the other one unsent", async (t) => {
   assert.equal(input.value, "Unsent follow-up");
 });
 
-test("leaving a chat page sends one authenticated disconnect request with keepalive", async (t) => {
+test("leaving a chat page aborts its presence socket and sends one authenticated note flush", async (t) => {
   const calls = [];
-  const f = await fixture(t, { chatFetch: async (path, body, { method, keepalive }) => {
+  let connection;
+  const f = await fixture(t, { onConnection: (request) => { connection = request; }, chatFetch: async (path, body, { method, keepalive }) => {
     calls.push({ path, body, method, keepalive });
     return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: false }) };
   } });
+  assert.ok(connection);
+  assert.equal(connection.signal.aborted, false);
   f.window.dispatchEvent(new f.window.Event("pagehide"));
   f.window.dispatchEvent(new f.window.Event("pagehide"));
   await tick();
+  assert.equal(connection.signal.aborted, true);
   assert.deepEqual(calls.slice(1), [{ path: "/api/close", body: {}, method: "POST", keepalive: true }]);
 });
 

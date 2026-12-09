@@ -15,7 +15,11 @@ import { registerChatExtension } from "../src/index.ts";
 import { AUTO_CHAT_SESSION, CONTINUATION_TARGET_PREFIX, terminalNewArgs } from "../src/resume-chat.ts";
 import { startChatServer } from "../src/server.ts";
 
-const git = (cwd, ...args) => promisify(execFile)("git", ["-C", cwd, ...args]);
+const git = (cwd, ...args) => {
+  // Disposable Main checkouts must not inherit caller Git overrides/configuration.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+  return promisify(execFile)("git", ["-C", cwd, ...args], { env });
+};
 const pause = () => Promise.withResolvers();
 const marker = "  Fictional handoff: inspect the violet compass.\nKeep the launch unsent.\n\n";
 const row = (manager) => ({ id: manager.getSessionId(), cwd: manager.getCwd(), path: manager.getSessionFile(), name: manager.getSessionName(), sessionDir: manager.getSessionDir() });
@@ -105,7 +109,7 @@ async function fixture(t, { launchResult = async () => {}, ...clock } = {}) {
   await mkdir(join(teams, "fictional-task"), { recursive: true });
   t.after(() => rm(dir, { recursive: true, force: true }));
   await git(main, "init", "-q");
-  await git(main, "-c", "user.name=Fictional", "-c", "user.email=fictional@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Fixture Main");
+  await git(main, "-c", "user.name=Fictional", "-c", "user.email=fictional@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "test: seed fixture Main checkout");
   await git(main, "worktree", "add", "-q", "--detach", worktree, "HEAD");
   const source = SessionManager.create(main, sessions);
   source.appendMessage({ role: "user", content: "Existing Main conversation", timestamp: Date.now() });
@@ -222,7 +226,11 @@ test("Acknowledged empty sessions reopen with one durable bidirectional handoff"
   assert.deepEqual((await f.host.json("/api/related-chats")).continuedIn, []);
   assert.deepEqual(await browser.json("/api/continuation/draft", {}), { state: "complete", destinationId: fresh.getSessionId() });
   assert.equal((await f.action(start, "status")).state, "complete");
-  const reopen = (manager) => SessionManager.open(manager.getSessionFile());
+  const reopen = (manager) => {
+    const reopened = SessionManager.open(manager.getSessionFile(), f.sessions);
+    assert.equal(reopened.getSessionDir(), f.sessions, "reopened sessions remain in the original custom store");
+    return reopened;
+  };
   assert.equal(await readFile(f.source.getSessionFile(), "utf8"), initialSource);
   assert.equal(reopen(f.source).getSessionId(), f.id);
   assert.equal(reopen(fresh).getSessionId(), fresh.getSessionId());

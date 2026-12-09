@@ -403,11 +403,15 @@ test("Teams keeps explicit terminal verification fallback without switching a pe
   await h.start("Exercise terminal verification fallback");
   const pending = h.team().snapshot();
   await h.closeListener();
+  await assert.rejects(() => h.probeListener());
+  assert.equal(await readFile(h.marker, "utf8").catch(() => undefined), undefined,
+    "closing the listener does not execute the test before terminal approval");
   let approved;
   h.ctx.ui.custom = (factory) => new Promise(resolve => {
     const component = factory({ terminal: { rows: 40 }, requestRender() {} }, { fg: (_color, text) => text },
       { matches: (input, key) => input === key }, value => { approved = value; resolve(value); });
     component.render(120);
+    assert.equal(existsSync(h.marker), false, "the bound test has not launched before explicit approval");
     component.handleInput("a");
     component.dispose();
   });
@@ -428,11 +432,17 @@ test("Closing the listener cannot turn a staged browser request into terminal au
     verify: { stage: "verify", candidateId: binding.candidateId, tests: [{ id: h.check.id, ...h.check.selection }] } };
   const verify = () => h.tools.get("pi_chat_team").execute("verify", args, undefined, undefined, h.ctx);
   await verify();
+  const beforeClose = await (await fetch(`${h.base}/api/team`, { headers: h.headers })).json();
+  const pendingId = beforeClose.verificationApproval.requestId;
   await h.closeListener();
+  await assert.rejects(() => h.probeListener());
   await assert.rejects(verify(), /authentic current Main verification handoff/);
+  assert.equal(h.terminalCalls, 0);
   assert.equal(h.team().snapshot().verification.status, "awaiting");
   assert.equal(existsSync(h.marker), false);
   const reopened = await h.reopen({ close: false });
   const summary = await (await fetch(`${reopened.base}/api/team`, { headers: reopened.headers })).json();
   assert.equal(summary.verificationApproval.state, "pending");
+  assert.equal(summary.verificationApproval.requestId, pendingId);
+  assert.equal(h.terminalCalls, 0);
 });

@@ -1389,8 +1389,8 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
       assert.match((await verify()).content[0].text, /awaiting the operator/);
       assert.equal((await (await api()).json()).verificationApproval.state, "pending");
     }
-    const closed = await fetch(`${url.origin}/api/close`, { method: "POST", headers, body: "{}" });
-    assert.equal(closed.status, 200);
+    await fixtureApp.commands.get("chat").handler("close", fixtureApp.ctx);
+    await assert.rejects(() => fetch(`${url.origin}/api/team`, { headers }));
     if (mode === "pending-browser") {
       await assert.rejects(() => verify(), /authentic current Main verification handoff/);
       const waiting = team.snapshot();

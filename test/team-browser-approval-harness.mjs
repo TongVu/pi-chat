@@ -106,11 +106,12 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
       },
     }),
   });
+  let terminalCalls = 0;
   const ctx = {
     mode: "tui", isIdle: () => true, getContextUsage: () => undefined, isProjectTrusted: () => true, hasUI: true,
     sessionManager: { getBranch: () => branch, getSessionDir: () => root, getSessionId: () => "browser-session", getSessionName: () => undefined,
       getCwd: () => repo, getSessionFile: () => undefined },
-    ui: { notify: message => notices.push(message), setStatus() {}, custom() { throw new Error("Browser path must not open terminal approval."); } },
+    ui: { notify: message => notices.push(message), setStatus() {}, custom() { terminalCalls++; throw new Error("Browser path must not open terminal approval."); } },
   };
   const teardown = () => handlers.get("session_shutdown")?.({}, ctx);
   t.after(teardown);
@@ -131,8 +132,9 @@ export async function createBrowserTeamHarness(t, { candidateTest, multiplePlans
     const blocker = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
     handlers.get("message_end")({ message: { ...blocker.message, role: "custom" } }, ctx);
   };
-  const closeListener = () => fetch(`${opened.origin}/api/close`, { method: "POST", headers, body: "{}" });
-  return { root, repo, git: gitFixture ? git : undefined, get workspace() { return workspace; }, checkout, marker, siblingMarker: join(root, "sibling-launch.log"), secondMarker: join(root, "second-launch.log"), check, checks, secondCheck, team: () => team, branch, handlers, tools, ctx, headers, base: opened.origin, notices, deliveries, prompts, teardown, start, activateVerification, closeListener, advanceClock,
+  const closeListener = () => commands.get("chat").handler("close", ctx);
+  const probeListener = () => fetch(`${opened.origin}/api/team`, { headers });
+  return { root, repo, git: gitFixture ? git : undefined, get workspace() { return workspace; }, checkout, marker, siblingMarker: join(root, "sibling-launch.log"), secondMarker: join(root, "second-launch.log"), check, checks, secondCheck, team: () => team, branch, handlers, tools, ctx, headers, base: opened.origin, notices, deliveries, prompts, teardown, start, activateVerification, closeListener, probeListener, get terminalCalls() { return terminalCalls; }, advanceClock,
     async reopen({ close = true } = {}) {
       if (close) await closeListener();
       await commands.get("chat").handler("link", ctx);

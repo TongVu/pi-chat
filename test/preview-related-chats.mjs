@@ -18,6 +18,7 @@ const directory = await mkdtemp(join(await realpath(tmpdir()), "pi-related-previ
 const main = join(directory, "Compass Studio");
 await mkdir(main);
 const sessions = join(directory, "sessions");
+await mkdir(sessions, { recursive: true });
 const presenceDir = join(directory, "presence");
 const ownerDir = join(directory, "owners");
 const root = join(directory, "continuations");

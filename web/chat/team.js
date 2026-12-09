@@ -68,6 +68,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, viewShortcut, onVi
 
   function renderTeamMarkdown(target, html, text) {
     target.classList.toggle("team-markdown-plain", typeof html !== "string");
+    target.classList.toggle("markdown-body", typeof html === "string");
     if (typeof html === "string") target.innerHTML = html;
     else target.textContent = text;
   }

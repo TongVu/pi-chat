@@ -830,6 +830,7 @@ test("Teams role views render safe Markdown for Agent responses and paused repor
   for (let i = 0; i < 5; i++) await tick();
   const transcript = window.document.getElementById("team-transcript");
   const agentBody = transcript.querySelector("section .team-markdown");
+  assert.ok(agentBody.matches(".markdown-body"));
   assert.ok(agentBody.querySelector("h2"));
   assert.equal(agentBody.querySelectorAll("a").length, 1);
   assert.equal(agentBody.querySelector("img, [onerror]"), null);
@@ -1422,6 +1423,7 @@ test("copy response uses original Markdown, copy code omits fences, and annotati
   const code = [...content.querySelectorAll('[aria-label="Copy code"]')];
   assert.ok(footer.querySelector(".reply-branch"));
   assert.equal(response.querySelector(".user-turn button"), null);
+  assert.ok(content.matches(".markdown-body"));
   assert.equal(content.textContent, reply.text);
   assert.equal(content.querySelector("pre button"), null);
   assert.ok(content.querySelector(".hljs-keyword"));
@@ -2054,7 +2056,7 @@ test("explorer opens a related saved transcript without losing the live draft", 
   await tick();
   assert.equal(f.window.document.title, longTitle);
   assert.match(f.$("saved-directory").textContent, /Read-only · \/work\/beta/);
-  assert.equal(f.$("saved-response").querySelector("strong").textContent, "Saved reply");
+  assert.equal(f.$("saved-response").querySelector(".markdown-body strong").textContent, "Saved reply");
   assert.equal(f.$("saved-response").querySelector("[data-response-id]"), null);
   clipboard.writeText = async (text) => copied.push(text);
   f.$("saved-response").querySelector('[aria-label="Copy response"]').click();
@@ -2271,6 +2273,7 @@ test("Markdown notes persist per chat, preview safely, and copy their source", a
   f.$("chat-note-preview-toggle").click();
   await tick();
   assert.equal(note.hidden, true);
+  assert.ok(preview.matches(".markdown-body"));
   assert.ok(preview.querySelector("h1"));
   assert.equal(preview.querySelector("script"), null);
   assert.equal(preview.querySelector("pre code").textContent.trimEnd(), longLine);
@@ -2606,8 +2609,9 @@ test("queued annotation questions render Markdown without changing their quote o
   assert.equal(f.$("selected-quote").querySelector("strong").textContent, quote);
   f.add(question);
   await tick();
-  assert.equal(list.querySelector("blockquote strong").textContent, quote);
+  assert.equal(list.querySelector("blockquote.markdown-body strong").textContent, quote);
   assert.equal(list.querySelector("blockquote b"), null);
+  assert.ok(preview().matches(".markdown-body"));
   assert.equal(preview().querySelector("code").textContent, "Downloads");
   assert.equal(preview().querySelector("li strong").textContent, "First");
   assert.match(preview().textContent, /<script>bad\(\)<\/script>/);

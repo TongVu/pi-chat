@@ -185,6 +185,7 @@ export function mountTranscript(window, { fetchImage, isViewingLive, isCommentOp
     if (typeof message.html === "string") content.innerHTML = message.html;
     const rendered = typeof message.html === "string" && content.textContent === message.text;
     if (rendered) {
+      content.classList.add("markdown-body");
       if (assistant && !session) content.dataset.responseId = message.id;
     } else if (assistant) {
       content.textContent = "This reply could not be rendered safely. See Pi in the terminal.";

@@ -111,7 +111,10 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
         }));
       }
       void previews.get(annotation).then((preview) => {
-        if (text.isConnected && typeof preview?.html === "string" && preview.html) text.innerHTML = preview.html;
+        if (text.isConnected && typeof preview?.html === "string" && preview.html) {
+          text.classList.add("markdown-body");
+          text.innerHTML = preview.html;
+        }
       });
       const actions = document.createElement("div");
       actions.className = "annotation-actions";
@@ -152,6 +155,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   function renderQuote(element, annotation) {
     const rich = quotes.get(annotation);
     element.classList.toggle("annotation-quote", Boolean(rich));
+    element.classList.toggle("markdown-body", Boolean(rich));
     element.replaceChildren(rich ? rich.cloneNode(true) : annotation.quote);
   }
 

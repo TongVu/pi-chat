@@ -181,7 +181,7 @@ test("helper finding Markdown is rendered safely while raw finding and controls 
   await ui.refresh(true);
   cardFor(window.document, "Scout").click();
   const details = window.document.getElementById("helper-run-details");
-  const report = details.querySelector(".helper-text");
+  const report = details.querySelector(".helper-text.markdown-body");
   assert.ok(report.querySelector("h2"));
   assert.ok(report.querySelector("ul li"));
   assert.ok(report.querySelector("pre code"));

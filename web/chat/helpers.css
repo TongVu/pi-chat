@@ -29,8 +29,9 @@ button.helper-card:hover { border-color: var(--accent); background: color-mix(in
 #helper-dialog-content { min-height: 0; padding: 16px; overflow: auto; overscroll-behavior: contain; font-size: 13px; overflow-wrap: anywhere; }
 #helper-dialog-content h3 { margin: 0 0 10px; font-size: 14px; }
 #helper-run-details { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
-#helper-run-details h4 { margin: 12px 0 4px; font-size: 12px; }
-.helper-launch, .helper-text { margin: 0; line-height: 1.5; white-space: pre-wrap; }
+#helper-run-details h4:not(.markdown-body h4) { margin: 12px 0 4px; font-size: 12px; }
+.helper-launch, .helper-text { margin: 0; line-height: 1.5; }
+.helper-launch, .helper-text:not(.markdown-body) { white-space: pre-wrap; }
 .helper-launch { color: var(--muted); font-size: 12px; }
 .helper-activity { margin: 0; padding-inline-start: 18px; font: 12px/1.5 ui-monospace, monospace; }
 .helper-error, .helper-unavailable, #helper-profile-status.error, #helpers-status.error { color: var(--helper-error, #ffb4a6); }

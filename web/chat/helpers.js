@@ -227,8 +227,10 @@ export function mountHelpers(window, { api, onAvailable = () => {} }) {
     }
     if (card.finding) {
       const report = el("div", "helper-text team-markdown");
-      if (card.findingMarkdown?.html) report.innerHTML = card.findingMarkdown.html;
-      else { report.classList.add("team-markdown-plain"); report.textContent = card.finding; }
+      if (card.findingMarkdown?.html) {
+        report.classList.add("markdown-body");
+        report.innerHTML = card.findingMarkdown.html;
+      } else { report.classList.add("team-markdown-plain"); report.textContent = card.finding; }
       runDetails.append(el("h4", "", "Worker report (not independently verified)"), report);
     }
     if (card.error) runDetails.append(el("p", "helper-error", card.error));

@@ -50,7 +50,8 @@ The live chat toolbar sits just above the divider between messages and the compo
 Click the title to rename the session, or use the panel icons to show or hide
 notes and annotations on the left or the chat explorer on the right. On narrow
 screens, notes and annotations sit below the chat and the explorer opens from
-the right edge.
+the right edge. Press **Ctrl+Shift+X** to expand the Markdown note or return it
+to the sidebar.
 
 With the chat tab focused, use **Option+Shift** on macOS or **Ctrl+Shift** on Linux
 with **1** to switch to the terminal tab running that chat, **2** to toggle notes

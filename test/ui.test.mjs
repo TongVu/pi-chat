@@ -2256,6 +2256,25 @@ test("Markdown notes persist per chat, preview safely, and copy their source", a
   assert.equal(f.$("chat-note-dialog").open, false);
   assert.equal(f.$("chat-note").parentElement, f.$("chat-tools-content"));
   assert.equal(expandNote.getAttribute("aria-expanded"), "false");
+  assert.equal(expandNote.getAttribute("aria-keyshortcuts"), "Control+Shift+X");
+  assert.equal(expandNote.dataset.tooltip, "Expand Markdown note (Ctrl+Shift+X)");
+  const toggleNoteByKey = (target, options) => target.dispatchEvent(new f.window.KeyboardEvent("keydown", {
+    code: "KeyX", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, ...options,
+  }));
+  panelToggle.click();
+  assert.equal(toggleNoteByKey(f.$("chat-input")), false);
+  assert.equal(f.$("chat-note-dialog").open, true, "shortcut works with the sidebar collapsed");
+  assert.equal(expandNote.dataset.tooltip, "Collapse Markdown note (Ctrl+Shift+X)");
+  assert.equal(toggleNoteByKey(note, { repeat: true }), false);
+  assert.equal(f.$("chat-note-dialog").open, true, "holding the shortcut does not toggle again");
+  f.$("image-preview").showModal();
+  assert.equal(toggleNoteByKey(f.$("close-preview")), true);
+  assert.equal(f.$("chat-note-dialog").open, true, "shortcut leaves the note open under another dialog");
+  f.$("image-preview").close();
+  assert.equal(toggleNoteByKey(note), false);
+  assert.equal(f.$("chat-note-dialog").open, false);
+  assert.equal(panelToggle.getAttribute("aria-expanded"), "false", "shortcut does not reopen the sidebar");
+  panelToggle.click();
   const css = await readFile(new URL("../web/style.css", import.meta.url), "utf8");
   assert.match(css, /main\.chat-tools-collapsed #chat-tools\s*\{\s*display:\s*none;/);
   assert.match(css, /\.chat-page main \{[^}]*grid-template-columns: \[tools\][^;]+\[rail\][^;]+\[transcript\]/);
@@ -2278,11 +2297,11 @@ test("Markdown notes persist per chat, preview safely, and copy their source", a
   assert.equal(preview.querySelector("script"), null);
   assert.equal(preview.querySelector("pre code").textContent.trimEnd(), longLine);
   assert.equal(expandNote.hidden, false);
-  expandNote.click();
+  toggleNoteByKey(f.$("chat-input"));
   assert.equal(f.$("chat-note-dialog").open, true);
   assert.equal(preview.hidden, false, "expansion retains preview mode");
   assert.equal(preview.lastElementChild.textContent, "End of note.");
-  expandNote.click();
+  toggleNoteByKey(preview);
   assert.equal(f.$("chat-note-dialog").open, false);
   assert.equal(preview.hidden, false, "collapsing retains preview mode");
   f.$("chat-note-preview-toggle").click();

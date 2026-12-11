@@ -17,7 +17,8 @@ toMarkdown.addRule("partialTable", {
 const noSession = "Session ID unavailable. Run /reload in Pi, then reopen /chat to save this note.";
 
 export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentUi }) {
-  const $ = (id) => window.document.getElementById(id);
+  const { document } = window;
+  const $ = (id) => document.getElementById(id);
   const note = $("chat-note");
   const dialog = $("chat-note-dialog");
   const input = $("chat-note-input");
@@ -133,10 +134,25 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
     const { parent, nextSibling } = home;
     parent.insertBefore(note, nextSibling?.parentNode === parent ? nextSibling : null);
     home = undefined;
-    expand.setAttribute("aria-expanded", "false");
-    expand.setAttribute("aria-label", "Expand Markdown note");
-    setTooltip(expand, "Expand Markdown note");
+    updateExpandControl(false);
   }
+
+  function updateExpandControl(expanded) {
+    const label = `${expanded ? "Collapse" : "Expand"} Markdown note`;
+    expand.setAttribute("aria-expanded", String(expanded));
+    expand.setAttribute("aria-label", label);
+    setTooltip(expand, `${label} (Ctrl+Shift+X)`);
+  }
+
+  expand.setAttribute("aria-keyshortcuts", "Control+Shift+X");
+  updateExpandControl(false);
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing || event.code !== "KeyX" ||
+        !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
+    if (expand.disabled || expand.closest("[hidden]") || document.querySelector("dialog[open]:not(#chat-note-dialog)")) return;
+    event.preventDefault();
+    if (!event.repeat) expand.click();
+  });
 
   expand.addEventListener("click", () => {
     if (dialog.open) {
@@ -145,9 +161,7 @@ export function mountChatNotes(window, { sessionId, api, setTooltip, attachmentU
     }
     home = { parent: note.parentNode, nextSibling: note.nextSibling };
     dialog.append(note);
-    expand.setAttribute("aria-expanded", "true");
-    expand.setAttribute("aria-label", "Collapse Markdown note");
-    setTooltip(expand, "Collapse Markdown note");
+    updateExpandControl(true);
     try { dialog.showModal(); }
     catch {
       restoreFromDialog();

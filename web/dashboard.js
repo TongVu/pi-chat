@@ -434,12 +434,21 @@ async function api(path, data) {
   return result;
 }
 
+let noticeTimer;
+function dismissNotice() {
+  clearTimeout(noticeTimer);
+  noticeTimer = undefined;
+  $("notice").hidden = true;
+}
+
 function notice(message, error = false, command = "") {
+  clearTimeout(noticeTimer);
   $("notice").hidden = false;
   $("notice").dataset.error = String(error);
   $("message").textContent = message;
   $("manual").hidden = !command;
   $("command").value = command;
+  noticeTimer = error || command ? undefined : setTimeout(dismissNotice, 5000);
 }
 
 function quotaBadge() {
@@ -598,7 +607,7 @@ async function openChat(id) {
       if (result.focusTab) throw new Error("Pi still reports a connected tab. Use the same browser profile, or run /chat close in its terminal and click again.");
     }
     if (result.command) notice(result.message || "Resume this session manually.", false, result.command);
-    else $("notice").hidden = true;
+    else dismissNotice();
   } catch (error) {
     notice(error.message, true);
   } finally {
@@ -688,7 +697,7 @@ focusTerminalButton.addEventListener("click", async () => {
     focusTerminalButton.disabled = false;
   }
 });
-$("dismiss").addEventListener("click", () => { $("notice").hidden = true; });
+$("dismiss").addEventListener("click", dismissNotice);
 $("copy-project-path").addEventListener("click", async () => {
   const path = projectPath.textContent;
   if (!path) return;

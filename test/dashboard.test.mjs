@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as flush, setTimeout as delay } from "node:timers/promises";
 import { JSDOM } from "jsdom";
 import { constants as vmConstants, runInNewContext, Script } from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -87,6 +87,60 @@ test("Dashboard optional modules are served only at their allowlisted GET paths"
     assert.equal((await dashboard.request(path, {})).status, 404, "a POST cannot serve the module even with a token");
     assert.equal((await dashboard.request(`/web${path}`)).status, 404, "the on-disk directory is not a public asset prefix");
   }
+});
+
+test("dashboard dismisses routine notices after five seconds without hiding errors or manual commands", async (t) => {
+  const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
+  const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");
+  const { window } = new JSDOM(html, { url: "http://127.0.0.1:3456/#dashboard-test", runScripts: "outside-only" });
+  t.after(() => window.close());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  window.setTimeout = globalThis.setTimeout;
+  window.clearTimeout = globalThis.clearTimeout;
+  const $ = id => window.document.getElementById(id);
+  let focusError = false;
+  window.fetch = async (path) => {
+    if (path.startsWith("/api/dashboard")) return Response.json({
+      sessions: [{ ...saved, status: "saved", action: "manual-resume" }], canFocusTerminal: true,
+    });
+    if (path === "/api/focus-terminal") return focusError
+      ? Response.json({ error: "Terminal unavailable." }, { status: 409 })
+      : Response.json({ message: "Terminal focused." });
+    assert.equal(path, "/api/open");
+    return Response.json({ command: "pi --session saved.jsonl" });
+  };
+  window.eval(script);
+  await flush();
+  const click = async (id) => { $(id).click(); await flush(); };
+
+  await click("refresh");
+  t.mock.timers.tick(4000);
+  await click("focus-terminal");
+  t.mock.timers.tick(4999);
+  assert.equal($("message").textContent, "Terminal focused.");
+  assert.equal($("notice").hidden, false, "a replacement notice gets its own five seconds");
+  t.mock.timers.tick(1);
+  assert.equal($("notice").hidden, true);
+
+  await click("refresh");
+  $("dismiss").click();
+  assert.equal($("notice").hidden, true, "the close button still hides a notice immediately");
+
+  await click("refresh");
+  focusError = true;
+  await click("focus-terminal");
+  t.mock.timers.tick(5000);
+  assert.equal($("notice").hidden, false);
+  assert.equal($("message").textContent, "Terminal unavailable.");
+
+  await flush();
+  await click("refresh");
+  window.document.querySelector('button.open[data-id="saved"]').click();
+  await flush();
+  t.mock.timers.tick(5000);
+  assert.equal($("notice").hidden, false);
+  assert.equal($("manual").hidden, false);
+  assert.equal($("command").value, "pi --session saved.jsonl");
 });
 
 test("Dashboard Git graph selects detached HEAD, connects pages, copies paths and numbers only hunk lines", async (t) => {

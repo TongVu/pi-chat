@@ -294,6 +294,21 @@ export async function createTeamWorker({ cwd, writable, agentDir, model, thinkin
   return session;
 }
 
+// Pi may embed a full provider response in errorMessage. Report only fixed categories.
+function teamWorkerErrorReport(message: { errorMessage?: string; diagnostics?: { error?: { code?: string | number } }[] }) {
+  const match = /^(?:[A-Za-z0-9_. -]{1,48} \(([45]\d{2})\):|([45]\d{2})(?=[:\s]|$))/.exec(message.errorMessage ?? "");
+  const status = Number(match?.[1] ?? match?.[2]);
+  if (status === 401 || status === 403) return `The model provider denied the worker request (HTTP ${status}).`;
+  if (status === 429) return "The model provider reported a rate or usage limit (HTTP 429).";
+  if (status === 408 || status === 504) return `The model provider reported a timeout (HTTP ${status}).`;
+  if (status >= 500 && status <= 599) return `The model provider reported a server error (HTTP ${status}).`;
+  if (status >= 400 && status <= 499) return `The model provider rejected the worker request (HTTP ${status}).`;
+  if (message.diagnostics?.some(({ error }) => error?.code === "ETIMEDOUT" || error?.code === "UND_ERR_CONNECT_TIMEOUT")) {
+    return "Pi reported a timeout during the worker turn.";
+  }
+  return "Pi reported an error during the worker turn. No supported error category was available.";
+}
+
 const reportFormat = 'Finish with only a JSON object {"status":"done"|"blocked"|"retry","report":"brief, evidence-based report"}. Use done when the assigned step is complete, including if no changes are needed; blocked for a decision or missing prerequisite; retry only when another attempt could help. For blocked, tell Main chat what you tried, what happened, and the smallest decision or prerequisite you need. Stop at a blocker or after two attempts without new evidence. Never claim a test passed without running it.';
 function teamMarkdown(markdown: string) {
   try { return { markdown, html: renderMarkdown(markdown).html }; }
@@ -616,8 +631,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     if (next) void run(next[0], undefined, repair.started.has(next[0]) ? "automatic" : "normal");
   }
   async function promptWorker({ id, worker, role, writable, root, currentTask, text, images, kind, assignment }) {
-    let live = true, failed = false, timerRevision = 0;
-    let response: string | undefined, previousFailure: string | undefined, attemptLastMeaningful: string | undefined;
+    let live = true, timerRevision = 0;
+    let failureReport: string | undefined, response: string | undefined, previousFailure: string | undefined, attemptLastMeaningful: string | undefined;
     let interrupted: EditInterruption | undefined, unresolvedStale: StaleEdit | undefined;
     let aborting: Promise<boolean> | undefined;
     let cancelTimer: (() => void) | undefined, cancelGrace: (() => void) | undefined;
@@ -732,8 +747,10 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
           }
         }
       } else if (event.type === "message_end" && event.message.role === "assistant") {
-        failed = ["aborted", "error"].includes(event.message.stopReason);
-        response = event.message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
+        const { message } = event;
+        failureReport = message.stopReason === "aborted" ? "The Pi worker turn was aborted before it completed."
+          : message.stopReason === "error" ? teamWorkerErrorReport(message) : undefined;
+        response = failureReport ? undefined : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n");
         if (response) append(role, "Agent", resultOf(response)?.report ?? response);
       }
     });
@@ -761,9 +778,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         if (!live || !currentTask()) return;
         if (listening() && clock.now() >= expires) expire();
         attachmentRound.set(worker, round);
-        result = failed ? { status: "blocked", report: "Pi could not complete the turn. Check the selected model or credentials before retrying." } : resultOf(response);
+        result = failureReport ? { status: "blocked", report: failureReport } : resultOf(response);
       } catch {
-        result = { status: "blocked", report: "Pi could not start this turn. Check the selected model or credentials before retrying." };
+        result = { status: "blocked", report: failureReport ?? "The Pi worker did not return a completed turn. The cause is unavailable." };
       }
       if (!live || !currentTask()) return;
       const timedOut = graceDeadline !== undefined;

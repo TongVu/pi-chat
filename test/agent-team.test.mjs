@@ -112,9 +112,9 @@ function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveA
       dispose() { disposed.push(opts); void abort(); },
       abort,
       prompt(text, options) {
-        return new Promise((done) => {
+        return new Promise((done, reject) => {
           resolve = done;
-          calls.push({ ...opts, worker, text, options,
+          calls.push({ ...opts, worker, text, options, settle: done, reject,
             event: (event) => listener(event),
             finish(status, report, acceptanceChecks = status === "done" && text.includes('include "acceptanceChecks"') ? checks : undefined) {
               listener?.({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ status, report, acceptanceChecks }) }] } });
@@ -127,6 +127,43 @@ function mockTeam({ prepare = async ({ workspace }) => workspace ?? paths, saveA
   } });
   return { team, calls, disposed };
 }
+
+test("Teams pauses with a sanitized worker error category", async (t) => {
+  const privateText = "private-provider-payload";
+  const cases = [
+    ["access denied", { errorMessage: `OpenAI (401): ${privateText}` }, /provider denied .*HTTP 401/],
+    ["rate limit", { errorMessage: `429: ${privateText}` }, /rate or usage limit .*HTTP 429/],
+    ["provider timeout", { errorMessage: `OpenAI (504): ${privateText}` }, /provider reported a timeout .*HTTP 504/],
+    ["transport timeout", { diagnostics: [{ error: { code: "ETIMEDOUT", message: privateText } }] }, /Pi reported a timeout/],
+    ["provider server error", { errorMessage: `OpenAI (503): ${privateText}` }, /provider reported a server error .*HTTP 503/],
+    ["provider rejection", { errorMessage: `OpenAI (400): ${privateText}` }, /provider rejected .*HTTP 400/],
+    ["unknown error", { errorMessage: `${privateText} mentions HTTP 429` }, /No supported error category/],
+    ["aborted", { stopReason: "aborted", errorMessage: `401: ${privateText}` }, /turn was aborted/],
+    ["prompt rejected", null, /did not return a completed turn/],
+  ];
+  for (const [name, details, expected] of cases) {
+    await t.test(name, async (subtest) => {
+      const blockers = [];
+      const { team, calls } = mockTeam({ captureBlocker: () => (blocker) => !!blockers.push(blocker) });
+      subtest.after(team.close);
+      team.start("Plan a change");
+      await until(() => calls.length === 1, "worker did not start");
+      if (details) {
+        calls[0].event({ type: "message_end", message: { role: "assistant", stopReason: "error",
+          content: [{ type: "text", text: privateText }], ...details } });
+        calls[0].settle();
+      } else calls[0].reject(new Error(privateText));
+      await until(() => blockers.length === 1, "worker failure did not pause the team");
+      const snapshot = team.snapshot("architect");
+      const architect = snapshot.roles.find(({ id }) => id === "architect");
+      assert.equal(architect.status, "paused");
+      assert.match(architect.report, expected);
+      assert.equal(blockers[0].report, architect.report);
+      assert.doesNotMatch(JSON.stringify([snapshot, blockers]), /private-provider-payload/);
+      assert.equal(calls.length, 1, "a worker error must not advance or automatically retry the stage");
+    });
+  }
+});
 
 const minute = 60_000;
 function replayClock() {

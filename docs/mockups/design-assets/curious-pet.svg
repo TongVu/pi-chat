@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="A 3D-style flame with two oval eyes looking forward">
+<defs>
+<clipPath id="artboard"><rect width="1024" height="1024" rx="224"/></clipPath>
+<radialGradient id="gbg" cx="0.5" cy="0.42" r="0.75"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"></stop><stop offset="1" stop-color="#000000" stop-opacity="0.45"></stop></radialGradient>
+<radialGradient id="gglow"><stop offset="0" stop-color="#FF8A2A" stop-opacity="0.65"></stop><stop offset="1" stop-color="#FF8A2A" stop-opacity="0"></stop></radialGradient>
+<radialGradient id="gfloor"><stop offset="0" stop-color="#000000" stop-opacity="0.55"></stop><stop offset="1" stop-color="#000000" stop-opacity="0"></stop></radialGradient>
+<radialGradient id="gbody" cx="0.4" cy="0.52" r="0.62"><stop offset="0" stop-color="#FFC46B" stop-opacity="0.7"></stop><stop offset="0.55" stop-color="#FF6A2B" stop-opacity="0"></stop><stop offset="1" stop-color="#6E0714" stop-opacity="0.75"></stop></radialGradient>
+<radialGradient id="gcore" cx="0.42" cy="0.45" r="0.62"><stop offset="0" stop-color="#FFF6B8" stop-opacity="0.95"></stop><stop offset="0.6" stop-color="#FFC93D" stop-opacity="0.1"></stop><stop offset="1" stop-color="#D93A0B" stop-opacity="0.6"></stop></radialGradient>
+<radialGradient id="gwhite" cx="0.45" cy="0.38" r="0.65"><stop offset="0.55" stop-color="#FFFFFF"></stop><stop offset="1" stop-color="#C6BEE2"></stop></radialGradient>
+<radialGradient id="gpupil" cx="0.5" cy="0.72" r="0.7"><stop offset="0" stop-color="#483E9E"></stop><stop offset="1" stop-color="#0E0B28"></stop></radialGradient>
+</defs>
+<g clip-path="url(#artboard)">
+<rect width="1024" height="1024" fill="#3F39C6"></rect>
+<rect width="1024" height="1024" fill="url(#gbg)"></rect>
+<ellipse cx="512" cy="560" rx="500" ry="500" fill="url(#gglow)"></ellipse>
+<ellipse cx="512" cy="916" rx="330" ry="52" fill="url(#gfloor)"></ellipse>
+<path d="M512 904C312 904 180 778 180 608C180 488 250 420 262 300C330 340 372 400 380 455C385 320 470 250 560 190C610 155 640 120 645 80C750 160 790 270 750 375C790 360 815 330 818 290C862 370 868 480 868 600C868 778 712 904 512 904Z" fill="#F4512C"></path>
+<path d="M512 904C312 904 180 778 180 608C180 488 250 420 262 300C330 340 372 400 380 455C385 320 470 250 560 190C610 155 640 120 645 80C750 160 790 270 750 375C790 360 815 330 818 290C862 370 868 480 868 600C868 778 712 904 512 904Z" fill="url(#gbody)"></path>
+<path d="M512 862C372 862 266 774 266 650C266 520 400 470 520 330C545 300 562 275 566 245C650 330 645 400 700 450C750 500 780 560 780 650C780 774 660 862 512 862Z" fill="#FF9A1F"></path>
+<path d="M512 862C372 862 266 774 266 650C266 520 400 470 520 330C545 300 562 275 566 245C650 330 645 400 700 450C750 500 780 560 780 650C780 774 660 862 512 862Z" fill="url(#gcore)"></path>
+<path d="M224 640C220 560 240 505 285 450M600 175C628 150 648 128 658 112" fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="22" stroke-linecap="round"></path>
+<ellipse cx="410" cy="652" rx="88" ry="110" fill="#8A2004" opacity="0.3"></ellipse>
+<ellipse cx="630" cy="649" rx="100" ry="126" fill="#8A2004" opacity="0.3"></ellipse>
+<ellipse cx="410" cy="636" rx="84" ry="108" fill="url(#gwhite)"></ellipse>
+<ellipse cx="630" cy="632" rx="96" ry="124" fill="url(#gwhite)"></ellipse>
+<ellipse cx="410" cy="636" rx="50" ry="68" fill="url(#gpupil)"></ellipse>
+<ellipse cx="630" cy="632" rx="58" ry="80" fill="url(#gpupil)"></ellipse>
+<circle cx="428" cy="606" r="19" fill="#FFFFFF"></circle>
+<circle cx="651" cy="598" r="23" fill="#FFFFFF"></circle>
+<circle cx="394" cy="668" r="8" fill="#FFFFFF" opacity="0.8"></circle>
+<circle cx="611" cy="670" r="10" fill="#FFFFFF" opacity="0.8"></circle>
+</g>
+</svg>

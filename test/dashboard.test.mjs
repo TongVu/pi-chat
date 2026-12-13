@@ -380,7 +380,7 @@ test("Teams presence rejects expired, dead-process and unknown summaries", async
   assert.deepEqual([...await listTeamStatuses(dir)], []);
 });
 
-test("dashboard renders a separate Teams badge without changing Main status or Verify agent", async (t) => {
+test("dashboard renders a separate Teams badge without changing Main status or Review changes", async (t) => {
   const html = await readFile(new URL("../web/dashboard.html", import.meta.url), "utf8");
   const script = await readFile(new URL("../web/dashboard.js", import.meta.url), "utf8");
   const dom = new JSDOM(html, { url: "http://127.0.0.1:3456/#team-status", runScripts: "outside-only" });
@@ -426,7 +426,7 @@ test("dashboard renders a separate Teams badge without changing Main status or V
   assert.equal(ready.querySelector(".team-status").textContent, "Teams · Working");
   const readySidebarButton = document.querySelector('.session-link[data-id="working-team"]');
   assert.equal(readySidebarButton.getAttribute("aria-label"), "Go to tab: Ready Main (Ready to chat)", "the existing accessible name remains unchanged");
-  assert.ok(ready.querySelector(".verify-agent"), "Verify agent remains available and unchanged");
+  assert.equal(ready.querySelector(".verify-agent")?.textContent, "Review changes", "the review action keeps its existing card slot");
   assert.equal(document.querySelector('.stat[data-status-filter="ready"] b').textContent, "1", "Teams status does not affect Main counts");
 });
 
@@ -1265,7 +1265,7 @@ test("dashboard forks only catalogued saved sessions into an existing directory 
 test("verify starts an independent reviewer with only the selected worktree and display name", async (t) => {
   const calls = [];
   const dashboard = await fixture(t, { verifyChat: async (...args) => { calls.push(args); } });
-  assert.equal((await dashboard.sessions())[0].canVerify, true);
+  assert.equal((await dashboard.sessions())[0].canVerify, undefined, "unavailable worktrees do not advertise review controls");
   const post = body => dashboard.request('/api/session/verify', body);
   assert.equal((await post({ id: saved.id, prompt: 'history' })).status, 400);
   assert.equal((await post({ id: 'missing' })).status, 404);
@@ -1671,11 +1671,13 @@ test("Create new chat completes known projects by name or path and submits only 
   assert.equal(q("#heading").textContent, "one", "creating a chat does not leave the current dashboard view");
 });
 
-test("Verify agent clicks launch the reviewer, not the card's open action", async (t) => {
+test("Review changes opens Quick first and submitting starts the reviewer, not the card action", async (t) => {
   const html = await readFile(new URL('../web/dashboard.html', import.meta.url), 'utf8');
   const script = await readFile(new URL('../web/dashboard.js', import.meta.url), 'utf8');
   const dom = new JSDOM(html, { url: 'http://127.0.0.1:3456/#dashboard-test', runScripts: 'outside-only' });
   t.after(() => dom.window.close());
+  dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
   const posts = [];
   dom.window.fetch = async (path, init) => {
     if (path === '/api/dashboard') return { ok: true, json: async () => ({ projects: [saved.cwd], sessions: [{ ...saved, modified: +saved.modified, status: 'saved', action: 'resume', canVerify: true }] }) };
@@ -1684,7 +1686,11 @@ test("Verify agent clicks launch the reviewer, not the card's open action", asyn
   };
   dom.window.eval(`${tooltipScript}\n${script}`);
   (await waitFor(() => dom.window.document.querySelector('.card .verify-agent'))).click();
-  await waitFor(() => dom.window.document.querySelector('#message').textContent === 'Starting reviewer');
+  assert.equal(dom.window.document.querySelector('#review-dialog').open, true);
+  assert.equal(dom.window.document.querySelector('[data-review-mode="quick"]').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(posts, [], 'opening the review dialog does not start a request');
+  dom.window.document.querySelector('#review-submit').click();
+  await waitFor(() => dom.window.document.querySelector('#review-status').textContent === 'Starting reviewer');
   assert.deepEqual(posts, [['/api/session/verify', { id: saved.id }]]);
 });
 

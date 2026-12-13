@@ -217,6 +217,20 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .accent:hover:not(:disabled) { background: #9c452c; }
 .accent:disabled { opacity: .55; }
 #new-chat-dialog { width: min(540px, calc(100% - 32px)); padding: 20px; border: 1px solid var(--border); border-radius: 14px; background: var(--page); color: var(--ink); }
+.review-dialog { width: min(620px, calc(100% - 32px)); max-height: min(86dvh, 760px); padding: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--page); color: var(--ink); overflow: auto; }
+.review-dialog::backdrop { background: #14141360; }
+.review-panel { display: grid; gap: 14px; padding: 20px; }
+.review-panel-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; }
+.review-panel-head h2 { margin: 0 0 6px; font: 500 24px Newsreader, Georgia, serif; }
+.review-panel-head button, #review-cancel { padding: 8px 14px; border: 1px solid var(--border); border-radius: 999px; background: white; }
+#review-team-options:not([hidden]) { display: grid; gap: 6px; }
+#review-intent { width: 100%; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 9px; font: inherit; }
+#review-status:empty { display: none; }
+.review-report { display: grid; gap: 10px; max-height: 44dvh; overflow: auto; }
+.review-report-section { border-top: 1px solid var(--border); padding-top: 8px; }
+.review-report-section h3 { margin: 0 0 6px; font-size: 14px; }
+.review-report-section p { margin: 4px 0; }
+.review-disclosure { border-left: 3px solid var(--accent); padding: 8px 10px; background: var(--side); font-size: 13px; }
 #new-chat-dialog::backdrop { background: #14141360; }
 #new-chat-form { display: grid; gap: 12px; }
 #new-chat-form h2 { font: 500 24px Newsreader, Georgia, serif; }

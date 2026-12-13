@@ -164,6 +164,19 @@
       </section>
     </section>
   </dialog>
+  <dialog id="review-dialog" class="review-dialog" aria-labelledby="review-heading">
+    <section class="review-panel">
+      <header class="review-panel-head"><div><h2 id="review-heading">Review changes</h2><p class="meta">Quick opens an independent, read-only reviewer. Team review returns one report from a frozen packet; it does not run tests or make changes.</p></div><button id="review-cancel" type="button">Close</button></header>
+      <div class="layout-switch" role="group" aria-label="Review mode">
+        <button type="button" data-review-mode="quick" aria-pressed="true">Quick review</button>
+        <button type="button" data-review-mode="team" aria-pressed="false">Team review</button>
+      </div>
+      <div id="review-team-options" hidden><label for="review-intent">What should Main focus on?</label><textarea id="review-intent" rows="3" maxlength="1000" placeholder="Briefly describe your review intent"></textarea></div>
+      <p id="review-status" role="status" aria-live="polite"></p>
+      <div id="review-report" class="review-report"></div>
+      <div class="dialog-actions"><button id="review-submit" class="accent" type="button">Quick review</button></div>
+    </section>
+  </dialog>
   <dialog id="new-chat-dialog" aria-labelledby="new-chat-heading" aria-describedby="directory-fork-description">
     <form id="new-chat-form" method="dialog">
       <h2 id="new-chat-heading">Create new chat</h2>

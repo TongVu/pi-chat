@@ -68,6 +68,9 @@ let statusFilter;
 let lastData;
 let refreshInFlight;
 let connected = false;
+let reviewSessionId;
+let reviewMode = "quick";
+let reviewGeneration = 0;
 let directoryPickerModule, openingDirectoryPicker = false;
 const pending = new Set();
 const savingBookmarks = new Set();
@@ -297,12 +300,12 @@ function cards(cwd, items, namesById) {
     }
     row.append(when);
     if (session.canVerify) {
-      const verify = el("button", "verify-agent", "Verify agent");
-      verify.type = "button";
-      verify.dataset.place = "verify";
-      verify.dataset.id = session.id;
-      setTooltip(verify, "Open an independent, read-only Sol review of the current worktree in a new chat");
-      row.append(verify);
+      const review = el("button", "verify-agent", "Review changes");
+      review.type = "button";
+      review.dataset.place = "review";
+      review.dataset.id = session.id;
+      setTooltip(review, "Review changes in this session’s worktree");
+      row.append(review);
     }
     row.append(actionButton(session));
     card.append(row);
@@ -644,6 +647,127 @@ async function openDirectoryDialog(forkSource) {
 
 createChatButton.addEventListener("click", () => void openDirectoryDialog());
 
+const reviewDialog = $("review-dialog");
+const reviewIntent = $("review-intent");
+const reviewStatus = $("review-status");
+const reviewReport = $("review-report");
+const reviewSubmit = $("review-submit");
+function invalidateReviewRequest() {
+  reviewGeneration++;
+  reviewSubmit.disabled = false;
+}
+function selectReviewMode(mode) {
+  invalidateReviewRequest();
+  reviewMode = mode;
+  for (const button of document.querySelectorAll("[data-review-mode]")) button.setAttribute("aria-pressed", String(button.dataset.reviewMode === mode));
+  $("review-team-options").hidden = mode !== "team";
+  reviewSubmit.textContent = mode === "team" ? "Start Team review" : "Quick review";
+  reviewStatus.textContent = "";
+  reviewReport.replaceChildren();
+}
+function openReview(id) {
+  reviewSessionId = id;
+  reviewIntent.value = "";
+  selectReviewMode("quick");
+  reviewDialog.showModal();
+}
+function renderTeamReport(result) {
+  reviewReport.replaceChildren();
+  const report = result.report;
+  if (typeof report === "string") reviewReport.append(el("p", "", report));
+  else if (report && typeof report === "object") {
+    const sections = [["whatChanged", "What changed"], ["readingOrder", "Reading order"], ["findings", "Findings"], ["unreviewedAreas", "Unreviewed areas"], ["remainingChecks", "Remaining checks"]];
+    let rendered = 0;
+    for (const [key, label] of sections) {
+      const value = report[key];
+      if (value === undefined) continue;
+      const section = el("section", "review-report-section");
+      section.append(el("h3", "", label));
+      if (key === "findings" && Array.isArray(value)) {
+        const list = el("ul");
+        for (const item of value) {
+          const li = el("li");
+          if (item && typeof item === "object") {
+            li.append(el("strong", "", item.title || "Finding"));
+            if (item.path) li.append(el("p", "", `File: ${item.path}`));
+            if (item.trigger) li.append(el("p", "", `Trigger: ${item.trigger}`));
+            if (item.consequence) li.append(el("p", "", `Consequence: ${item.consequence}`));
+            if (item.evidence) li.append(el("p", "", `Evidence: ${item.evidence}`));
+            if (item.conflict) li.append(el("p", "", "Reviewers disagreed; read this finding as unresolved."));
+          } else li.textContent = String(item);
+          list.append(li);
+        }
+        section.append(list);
+      } else if (Array.isArray(value)) {
+        const list = el("ul");
+        for (const item of value) list.append(el("li", "", String(item)));
+        section.append(list);
+      } else section.append(el("p", "", String(value)));
+      if (key === "whatChanged" && report.whatChangedEvidence) {
+        const evidencePath = report.whatChangedEvidencePath ? ` (${report.whatChangedEvidencePath})` : "";
+        section.append(el("p", "review-evidence", `Packet evidence${evidencePath}: ${report.whatChangedEvidence}`));
+      }
+      reviewReport.append(section);
+      rendered++;
+    }
+    if (!rendered) reviewReport.append(el("p", "", "Main did not return a readable consolidated report."));
+  } else reviewReport.append(el("p", "", "Main did not return a readable consolidated report."));
+  const disclosures = [];
+  if (result.packetOnly) disclosures.push("Packet-only review; reviewers did not reread files or run checks.");
+  if (result.partialCoverage) disclosures.push("Coverage is partial.");
+  if (result.roleFailures?.length) disclosures.push(`Role failures: ${result.roleFailures.map(item => `${item.role}: ${item.reason}`).join("; ")}.`);
+  else if (result.failedRoles?.length) disclosures.push(`Failed roles: ${result.failedRoles.join(", ")}.`);
+  if (result.unreviewed?.length) disclosures.push(`Unreviewed material: ${result.unreviewed.map(item => `${item.path} (${item.reason})`).join("; ")}.`);
+  if (result.unrunTests) disclosures.push("Tests were not run.");
+  if (disclosures.length) reviewReport.append(el("p", "review-disclosure", disclosures.join(" ")));
+}
+async function submitReview() {
+  if (!reviewDialog.open || !reviewSessionId || reviewSubmit.disabled) return;
+  const id = reviewSessionId;
+  const mode = reviewMode;
+  const generation = reviewGeneration;
+  const isCurrent = () => generation === reviewGeneration && reviewSessionId === id && reviewMode === mode && reviewDialog.open;
+  reviewSubmit.disabled = true;
+  reviewStatus.textContent = mode === "team" ? "Capturing and reviewing the frozen packet…" : "Starting independent Quick review…";
+  reviewReport.replaceChildren();
+  try {
+    if (mode === "quick") {
+      const result = await api("/api/session/verify", { id });
+      if (isCurrent()) reviewStatus.textContent = result.message || "Quick review opened.";
+      return;
+    }
+    const intent = reviewIntent.value.trim();
+    if (!intent) { reviewStatus.textContent = "Enter a short intent for Team review."; return; }
+    const started = await api("/api/session/review-team", { id, intent });
+    if (!isCurrent()) return;
+    let result;
+    do {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      if (!isCurrent()) return;
+      result = await api(`/api/session/review-team?job=${encodeURIComponent(started.job)}`);
+      if (!isCurrent()) return;
+    } while (result.status === "running");
+    renderTeamReport(result);
+    reviewStatus.textContent = result.status === "complete" ? "Main’s consolidated report" : "Main’s report (partial or failed)";
+  } catch (error) { if (isCurrent()) reviewStatus.textContent = error.message; }
+  finally { if (isCurrent()) reviewSubmit.disabled = false; }
+}
+document.querySelectorAll("[data-review-mode]").forEach(button => button.addEventListener("click", () => {
+  if (reviewDialog.open && button.dataset.reviewMode !== reviewMode) selectReviewMode(button.dataset.reviewMode);
+}));
+reviewSubmit.addEventListener("click", submitReview);
+$("review-cancel").addEventListener("click", () => {
+  invalidateReviewRequest();
+  reviewSessionId = undefined;
+  reviewDialog.close();
+});
+reviewDialog.addEventListener("close", () => {
+  if (!reviewDialog.open) {
+    invalidateReviewRequest();
+    reviewSessionId = undefined;
+  }
+});
+
 document.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) {
@@ -655,9 +779,10 @@ document.addEventListener("click", (event) => {
   if (state) {
     statusFilter = statusFilter === state ? undefined : state;
     render();
-  } else if (place === "verify") {
-    button.disabled = true;
-    void api("/api/session/verify", { id }).then(result => notice(result.message), error => notice(error.message, true)).finally(() => { button.disabled = false; });
+  } else if (place === "review") {
+    event.preventDefault();
+    event.stopPropagation();
+    openReview(id);
   } else if (place === "bookmark") void toggleBookmark(id);
   else if (place === "archive") void archiveChat(id);
   else if (place === "stop") void stopChat(id);

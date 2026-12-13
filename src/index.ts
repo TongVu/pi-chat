@@ -11,10 +11,11 @@ import { saveChatAttachments } from "./chat-attachments.ts";
 import { createSubchat, isBranchableReply, listPiSessions, readPiSession } from "./session-explorer.ts";
 import { createChatPresence, createTeamPresence, listLiveChats, listTeamStatuses } from "./chat-presence.ts";
 import { createContinuationSource, joinContinuation, listContinuationEdges, persistEmptyContinuation, verifyMainCheckout } from "./chat-continuation.ts";
-import { AUTO_CHAT_SESSION, CONTINUATION_TARGET_PREFIX, NEW_CHAT_TARGET, forkChatInKitty, forkChatInTerminal, kittyDashboardTarget, resumeInKitty, resumeChatInTerminal, shellQuote, startVerifyChat, startNewChatInKitty, startNewChatInTerminal } from "./resume-chat.ts";
+import { AUTO_CHAT_SESSION, CONTINUATION_TARGET_PREFIX, NEW_CHAT_TARGET, forkChatInKitty, forkChatInTerminal, kittyDashboardTarget, canStartQuickReview, resumeInKitty, resumeChatInTerminal, shellQuote, startVerifyChat, startNewChatInKitty, startNewChatInTerminal } from "./resume-chat.ts";
 import { listOwnedSessions, registerSessionOwner, requestOwnedChat } from "./session-owner.ts";
 import { focusTerminal } from "./focus-terminal.ts";
 import { listDashboardTabs, startDashboard } from "./dashboard.ts";
+import { dashboardMainReportMaxBytes } from "./dashboard-review.ts";
 import { browserApp, focusBrowserDashboard } from "./focus-browser.ts";
 import { canArchiveSessions, trashExpiredArchives } from "./session-archive.ts";
 import { assistTeamStaleEdit, createAgentTeam, createTeamWorker, prepareTeamWorkspace, resolveTeamModel, teamModelChoices, maxTeamRounds, type TeamBlocker } from "./agent-team.ts";
@@ -637,7 +638,25 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
       bookmarkDir: join(agentDir, "pi-chat-bookmarks"),
       archiveDir: canArchiveSessions ? archiveRoot(agentDir) : undefined,
       tabRegistry: registry,
-      verifyChat: process.platform === "darwin" || kitty ? (cwd, name) => startVerifyChat(cwd, name, fileURLToPath(import.meta.url), agentDir, kitty) : undefined,
+      verifyChat: canStartQuickReview(process.platform, kitty) ? (cwd, name) => startVerifyChat(cwd, name, fileURLToPath(import.meta.url), agentDir, kitty) : undefined,
+      teamReview: async ({ packet, digest, lens, signal, role, reports }) => {
+        const model = ctx.model ?? ctx.modelRegistry?.getAvailable()[0];
+        if (!model) throw new Error("No model is available for Team review.");
+        const worker = await openHelperWorker({ cwd: project, agentDir, model,
+          review: role === "main" ? { packet, digest, roleReports: reports } : { packet, digest },
+          ...(role === "main" && { structuredReportMaxBytes: dashboardMainReportMaxBytes }) });
+        let cancellation: Promise<unknown> | undefined;
+        const abort = () => { cancellation ??= Promise.resolve().then(() => worker.abort()).catch(() => {}); };
+        signal.addEventListener("abort", abort, { once: true });
+        // Worker creation can finish after dashboard shutdown has begun.
+        if (signal.aborted) abort();
+        try { return await worker.run(lens, { signal }); }
+        finally {
+          signal.removeEventListener("abort", abort);
+          await cancellation;
+          worker.dispose();
+        }
+      },
       focusTerminal,
       ...(process.platform === "darwin" ? {
         resume: (session) => resumeChatInTerminal(session, fileURLToPath(import.meta.url), agentDir),

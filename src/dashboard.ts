@@ -12,6 +12,8 @@ import { archiveSession, listArchivedSessions, restoreArchivedSession } from "./
 import { listOwnedSessions, requestOwnedChat, requestOwnerStop } from "./session-owner.ts";
 import { readWebAsset } from "./web-assets.ts";
 import { createDashboardGit } from "./dashboard-git.ts";
+import { createDashboardReview, type TeamReviewDispatcher } from "./dashboard-review.ts";
+import { reviewScope } from "./review-repo.ts";
 
 const assets = new Map([
   ["/", ["dashboard.html", "text/html; charset=utf-8"]],
@@ -42,6 +44,7 @@ type Options = {
   focus?: typeof focusBrowserChat;
   focusTerminal?: () => Promise<void>;
   readQuota?: typeof readCodexQuota;
+  teamReview?: TeamReviewDispatcher;
 };
 
 // One marker per ID keeps updates to different sessions independent across dashboards.
@@ -63,12 +66,13 @@ export async function listDashboardTabs(registry: string) {
   return tabs;
 }
 
-export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir, archiveDir, tabRegistry, project, worktreeDescriptions, hostSessionId, resume, forkChat, createChat, verifyChat, canFocus = canFocusBrowser, focus = focusBrowserChat, focusTerminal, readQuota = readCodexQuota }: Options) {
+export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir, archiveDir, tabRegistry, project, worktreeDescriptions, hostSessionId, resume, forkChat, createChat, verifyChat, teamReview, canFocus = canFocusBrowser, focus = focusBrowserChat, focusTerminal, readQuota = readCodexQuota }: Options) {
   const token = randomBytes(32).toString("hex");
   const tabId = randomBytes(16).toString("hex");
   const tabPath = `/?dashboard=${tabId}`;
   let origin: string;
   let closed = false;
+  let closePromise: Promise<void> | undefined;
   let listing: Promise<[SavedChat[], Awaited<ReturnType<typeof listArchivedSessions>> | null | undefined]> | undefined;
   let listAgain = 0;
   const opening = new Map<string, number>();
@@ -109,7 +113,37 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
     };
   }
   const dashboardGit = createDashboardGit(worktreeDescriptions);
+  const teamReviews = createDashboardReview(teamReview);
+  const eligibilityController = new AbortController();
+  const eligibilityProbes = new Map<string, Promise<boolean>>();
+  const eligibilityQueue: (() => void)[] = [];
+  let activeEligibilityProbes = 0;
+  const usableReviewWorktree = (cwd: string | undefined): Promise<boolean> => {
+    if (closed || !verifyChat || !cwd || !isAbsolute(cwd)) return Promise.resolve(false);
+    const pending = eligibilityProbes.get(cwd);
+    if (pending) return pending;
+    // Register queued and active work before yielding to any caller. Concurrent
+    // cards/requests share a probe, but completed results are never cached.
+    const probe = (async () => {
+      if (activeEligibilityProbes < 4) activeEligibilityProbes++;
+      else await new Promise<void>(resume => eligibilityQueue.push(resume));
+      try {
+        if (closed || !(await stat(cwd)).isDirectory() || closed) return false;
+        await reviewScope(cwd, { signal: eligibilityController.signal });
+        return !closed;
+      } catch { return false; }
+      finally {
+        const next = eligibilityQueue.shift();
+        if (next) next(); // Transfer this slot without letting a new arrival jump the queue.
+        else activeEligibilityProbes--;
+      }
+    })();
+    eligibilityProbes.set(cwd, probe);
+    void probe.then(() => eligibilityProbes.delete(cwd));
+    return probe;
+  };
   const server = createServer(async (req, res) => {
+    if (closed) { res.destroy(); return; }
     setLocalPageHeaders(res);
     const reply = (status: number, body: unknown) => {
       if (closed || res.destroyed) return;
@@ -143,13 +177,15 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
         const bookmarks = new Set(markers);
         const ids = new Set([...saved.keys(), ...live.keys(), ...owned.keys()]);
         const idsByPath = new Map([...saved.values()].map(({ path, id }) => [resolve(path), id]));
-        const sessions = [...ids].map((id) => {
+        const sessions = await Promise.all([...ids].map(async (id) => {
           const peer = live.get(id);
           const owner = owned.get(id);
           const session = saved.get(id);
           const parentId = session?.parentSessionPath ? idsByPath.get(resolve(session.parentSessionPath)) : undefined;
           const preview = session?.firstMessage?.replace(/\s+/g, " ").trim().slice(0, 180) || "";
           const name = peer?.name?.trim() || session?.name?.trim() || owner?.name?.trim() || preview.slice(0, 100) || "Untitled session";
+          const reviewCwd = peer?.cwd || owner?.cwd || session?.cwd;
+          const reviewEligible = await usableReviewWorktree(reviewCwd);
           return {
             id, name, cwd: peer?.cwd || owner?.cwd || session?.cwd || "",
             parentId: parentId !== id ? parentId : undefined,
@@ -162,13 +198,21 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
             terminalWorking: !peer && owner?.working ? true : undefined,
             dashboardHost: id === hostSessionId ? true : undefined,
             stopTarget: !peer && owner?.stopTarget && owner.stopTarget.pid !== process.pid ? owner.stopTarget.key : undefined,
-            canVerify: verifyChat && (peer?.cwd || owner?.cwd || session?.cwd) ? true : undefined,
+            canVerify: reviewEligible ? true : undefined,
+            canTeamReview: reviewEligible ? true : undefined,
             canForkDirectory: forkChat && session?.path ? true : undefined,
             action: peer ? (peer.tab && canFocus(agent) ? "focus" : peer.tab && browserSwitcher ? "browser-tab" : "manual-tab")
               : owner ? "reopen" : session?.cwd ? (resume ? "resume" : "manual-resume") : "unavailable",
           };
-        });
+        }));
         return reply(200, { projects: [...projects].sort(), sessions, archived, supportsBookmarks: true, browserSelect: browserSwitcher || undefined, canFocusTerminal: focusTerminal ? true : undefined, codexQuotaLeft: codexQuota?.fiveHour?.left, codexQuotaResetsAt: codexQuota?.fiveHour?.resetsAt, codexWeeklyQuotaLeft: codexQuota?.weekly?.left, codexWeeklyQuotaResetsAt: codexQuota?.weekly?.resetsAt });
+      }
+      const reviewPoll = requestUrl.pathname === "/api/session/review-team" && req.method === "GET";
+      if (reviewPoll) {
+        const id = requestUrl.searchParams.get("job");
+        if (!id || requestUrl.searchParams.size !== 1) return reply(400, { error: "Choose a review job." });
+        const result = await teamReviews.poll(id);
+        return result ? reply(200, result) : reply(404, { error: "This review job has expired or is unavailable." });
       }
       const gitGraph = req.url === "/api/dashboard/git";
       if (req.method === "POST" && gitGraph) {
@@ -212,13 +256,14 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
       }
       const newChat = req.url === "/api/session/new";
       const verify = req.url === "/api/session/verify";
+      const teamReviewStart = req.url === "/api/session/review-team";
       const forkDirectory = req.url === "/api/session/fork-directory";
       const focusHost = req.url === "/api/focus-terminal";
       const bookmark = req.url === "/api/session/bookmark";
       const archive = req.url === "/api/session/archive";
       const restore = req.url === "/api/session/restore";
       const stop = req.url === "/api/session/stop";
-      if (req.method === "POST" && (newChat || verify || forkDirectory || focusHost || bookmark || archive || restore || stop || req.url === "/api/open")) {
+      if (req.method === "POST" && (newChat || verify || teamReviewStart || forkDirectory || focusHost || bookmark || archive || restore || stop || req.url === "/api/open")) {
         if (!isSameOriginJson(req.headers, origin)) {
           return reply(403, { error: "Expected a same-origin JSON request." });
         }
@@ -306,6 +351,17 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
           if (closed) return;
           await focusTerminal();
           return reply(200, { message: "Switched to the terminal hosting this dashboard." });
+        }
+        if (teamReviewStart) {
+          const { id, intent } = body ?? {};
+          if (typeof id !== "string" || !id || typeof intent !== "string" || Object.keys(body).length !== 2) return reply(400, { error: "Choose a session and enter a short review intent." });
+          if (!verifyChat) return reply(501, { error: "Review changes is unavailable for this dashboard." });
+          const { saved, live, owned } = await discover(true);
+          const cwd = live.get(id)?.cwd || owned.get(id)?.cwd || saved.get(id)?.cwd;
+          if (!await usableReviewWorktree(cwd)) return reply(404, { error: "This session’s worktree is unavailable." });
+          if (closed) return;
+          const job = await teamReviews.start(cwd, intent);
+          return reply(202, { job });
         }
         if (verify) {
           const id = body?.id;
@@ -441,13 +497,20 @@ export async function startDashboard({ list, presenceDir, ownerDir, bookmarkDir,
       chatScopes.set(key, { cwd, current, expires: Date.now() + 30 * 60_000 });
       return `${origin}${tabPath}&chatScope=${key}#${token}`;
     },
-    async close() {
-      if (closed) return;
+    close(): Promise<void> {
+      if (closePromise) return closePromise;
       closed = true;
       chatScopes.clear();
-      server.close();
-      server.closeAllConnections();
-      if (marker) await rm(marker, { force: true }).catch(() => {});
+      eligibilityController.abort(new Error("Dashboard is closing."));
+      const probesDrained = Promise.allSettled(eligibilityProbes.values());
+      const listenerClosed = new Promise<void>((resolveClose, rejectClose) => {
+        server.close(error => error ? rejectClose(error) : resolveClose());
+        server.closeAllConnections();
+      });
+      closePromise = Promise.all([listenerClosed, probesDrained, teamReviews.close()]).then(async () => {
+        if (marker) await rm(marker, { force: true }).catch(() => {});
+      });
+      return closePromise;
     },
   };
 }

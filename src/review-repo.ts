@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
@@ -10,12 +10,44 @@ async function git(cwd: string, ...args: string[]) {
   return stdout;
 }
 
-export async function reviewScope(cwd: string) {
-  const root = (await git(cwd, 'rev-parse', '--show-toplevel')).trimEnd();
-  const branch = (await git(root, 'branch', '--show-current')).trim() || 'detached HEAD';
-  const remote = (await git(root, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD').catch(() => '')).trim();
+// Dashboard eligibility is pre-job work: cancellation must drain the actual
+// child, not just reject a promise on AbortSignal notification. Other callers
+// keep the existing Quick query behavior when no signal is supplied.
+function scopeGit(cwd: string, args: string[], signal?: AbortSignal): Promise<string> {
+  if (!signal) return git(cwd, ...args);
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Review scope cancelled.'));
+  return new Promise((resolveOutput, reject) => {
+    const child = spawn('git', ['--no-optional-locks', '--literal-pathspecs', '-c', 'core.fsmonitor=false', ...args], { cwd, stdio: ['ignore', 'pipe', 'ignore'] });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let failure: Error | undefined;
+    const stop = (error: Error) => { failure ??= error; child.kill('SIGKILL'); };
+    const abort = () => stop(new Error('Review scope cancelled.'));
+    signal.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(() => stop(new Error('Review scope timed out.')), 15000);
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > 12 * 1024 * 1024) stop(new Error('Review scope output limit exceeded.'));
+      else if (!failure) chunks.push(chunk);
+    });
+    child.once('error', error => { failure ??= error; });
+    child.once('close', code => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      if (failure || signal.aborted) reject(failure ?? new Error('Review scope cancelled.'));
+      else if (code !== 0) reject(new Error('Git could not inspect review scope.'));
+      else resolveOutput(Buffer.concat(chunks).toString('utf8'));
+    });
+  });
+}
+
+export async function reviewScope(cwd: string, { signal }: { signal?: AbortSignal } = {}) {
+  const read = (cwd: string, ...args: string[]) => scopeGit(cwd, args, signal);
+  const root = (await read(cwd, 'rev-parse', '--show-toplevel')).trimEnd();
+  const branch = (await read(root, 'branch', '--show-current')).trim() || 'detached HEAD';
+  const remote = (await read(root, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD').catch(() => '')).trim();
   for (const ref of [...new Set([remote, 'main', 'master', 'HEAD'].filter(Boolean))]) {
-    const base = (await git(root, 'merge-base', 'HEAD', ref).catch(() => '')).trim();
+    const base = (await read(root, 'merge-base', 'HEAD', ref).catch(() => '')).trim();
     if (base) return { root, branch, ref, base };
   }
   throw new Error('Verify agent needs a Git worktree with at least one commit.');

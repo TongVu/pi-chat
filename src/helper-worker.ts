@@ -8,7 +8,7 @@ function textResult(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }], details: undefined };
 }
 
-export async function createHelperWorker({ cwd, agentDir, model, thinkingLevel, tools, review, sdk: injected }) {
+export async function createHelperWorker({ cwd, agentDir, model, thinkingLevel, tools, review, structuredReportMaxBytes = undefined as number | undefined, sdk: injected }) {
   const sdk = injected ?? await import("@earendil-works/pi-coding-agent");
   const settingsManager = sdk.SettingsManager.inMemory({ retry: { enabled: false } });
   const resourceLoader = {
@@ -80,7 +80,10 @@ export async function createHelperWorker({ cwd, agentDir, model, thinkingLevel, 
       const report = Array.isArray(final.content) ? final.content.filter((block) => block.type === "text").map((block) => block.text).join("\n").trim() : "";
       if (!report) throw new Error("Helper produced no finding.");
       const usage = aggregateHelperUsage(messages.map((entry) => entry.message.usage));
-      return { report: report.slice(0, 6000), ...(usage ? { usage } : {}) };
+      if (structuredReportMaxBytes !== undefined && Buffer.byteLength(report) > structuredReportMaxBytes) {
+        throw new Error("Structured review report exceeded its byte limit.");
+      }
+      return { report: structuredReportMaxBytes === undefined ? report.slice(0, 6000) : report, ...(usage ? { usage } : {}) };
     },
     abort: () => session.abort(),
     dispose: () => {

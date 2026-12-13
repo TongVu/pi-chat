@@ -157,6 +157,16 @@ async function readLiveFile(root: string, path: string, identity: RootIdentity):
     } finally { await handle.close(); }
   } catch { return { state: "metadata-only" }; }
 }
+export async function readDashboardReviewText(root: string, path: string): Promise<{ state: "ready"; text: string } | { state: "metadata-only" | "too-large" | "binary" }> {
+  try {
+    const info = await lstat(root, { bigint: true });
+    if (!info.isDirectory()) return { state: "metadata-only" };
+    const value = await readLiveFile(root, path, { dev: info.dev, ino: info.ino });
+    if (!Buffer.isBuffer(value)) return value;
+    return contentsResult(value);
+  } catch { return { state: "metadata-only" }; }
+}
+
 async function cleanFilterOverrides(root: string): Promise<string[]> {
   // Read the complete local config in a bounded, NUL-delimited form. Any read/parse/limit failure
   // fails closed; silently proceeding could execute a repository-defined clean filter in status.

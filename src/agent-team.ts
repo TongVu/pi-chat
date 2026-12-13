@@ -319,28 +319,46 @@ type CheckObservation = { id: string; status: "pass" | "fail" | "not run"; detai
 export type VerificationBinding = { taskId: string; round: number; stage: "verify"; pause: number; candidateId: string };
 type Verification = { binding: VerificationBinding; status: "awaiting" | "failed" | "not-run" | "verified" | "changed"; results: CheckObservation[] };
 class CandidateChanged extends Error {}
-const checksFormat = ' For a successful report include "acceptanceChecks": 1–12 records with stable id, observe (what assertion is inspected), expected and disposition. Required rows MUST specify either selection:{"file":"exact/relative.test.mjs","name":"Exact top-level Node test name"}, runner:"registered" (only for an exact applicable registry record), or disposition:"unsupported" plus reason. Optional manual rows use disposition:"optional-manual" and reason; they are tracked but never blockers or passes. Registered checks are usable only by an exact registered record. No commands are automatically executed.';
+const checksFormat = ' For a successful report include "acceptanceChecks" with all 1–12 checks. Example JSON envelope with one exact selection: ' +
+  '{"status":"done","report":"Acceptance checks planned","acceptanceChecks":[{"id":"example","observe":"Inspect the status text","expected":"The status appears once","disposition":"required","selection":{"file":"test/example.test.mjs","name":"shows the status once"}}]}. ' +
+  'Each row needs a unique stable id, observe (what assertion is inspected), expected and disposition. Use disposition:"required" with exactly one of selection (exact file and top-level Node test name) or runner:"registered" (only for an exact applicable registry record). If required evidence has no supported runner, use disposition:"unsupported" with reason. Use disposition:"optional-manual" with reason only for optional checks; they are tracked but never blockers or passes. No commands are automatically executed.';
 function boundedText(text: unknown, max: number): text is string {
   return typeof text === "string" && !!text.trim() && text.length <= max;
 }
-function validatedChecks(value: unknown): AcceptanceCheck[] | undefined {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 12) return;
+const checksArrayError = 'Include "acceptanceChecks" as an array of 1–12 records in the report.';
+function validatedChecks(value: unknown): { acceptanceChecks: AcceptanceCheck[]; acceptanceError?: never } | { acceptanceChecks?: never; acceptanceError: string } {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 12) return { acceptanceError: checksArrayError };
   const checks: AcceptanceCheck[] = [];
-  for (const item of value) {
-    if (!item || typeof item.id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(item.id) || checks.some(({ id }) => id === item.id) ||
-        !boundedText(item.observe, 800) || !boundedText(item.expected, 800)) return;
-    if (item.disposition === "required" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,selection" &&
-        item.selection && Object.keys(item.selection).sort().join(",") === "file,name" && boundedText(item.selection.file, 240) && boundedText(item.selection.name, 180)) {
-      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "required", selection: { file: item.selection.file, name: item.selection.name } });
-    } else if (item.disposition === "required" && item.runner === "registered" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,runner") {
-      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "required", runner: "registered" });
-    } else if (item.disposition === "unsupported" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,reason" && boundedText(item.reason, 800)) {
-      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "unsupported", reason: item.reason.trim() });
-    } else if (item.disposition === "optional-manual" && Object.keys(item).sort().join(",") === "disposition,expected,id,observe,reason" && boundedText(item.reason, 800)) {
-      checks.push({ id: item.id, observe: item.observe.trim(), expected: item.expected.trim(), disposition: "optional-manual", reason: item.reason.trim() });
-    } else return;
+  for (const [index, item] of value.entries()) {
+    // Diagnose the schema without echoing arbitrary rejected worker data.
+    const invalid = (message: string) => ({ acceptanceError: `Acceptance check row ${index + 1}: ${message}` });
+    if (!item || typeof item !== "object" || Array.isArray(item)) return invalid("use an object.");
+    if (typeof item.id !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(item.id) || checks.some(({ id }) => id === item.id)) {
+      return invalid('use a unique "id" of up to 40 lowercase letters, digits or hyphens, starting with a letter.');
+    }
+    if (!boundedText(item.observe, 800)) return invalid('"observe" must be nonempty text of at most 800 characters.');
+    if (!boundedText(item.expected, 800)) return invalid('"expected" must be nonempty text of at most 800 characters.');
+    const common = { id: item.id, observe: item.observe.trim(), expected: item.expected.trim() };
+    const keys = Object.keys(item).sort().join(",");
+    if (item.disposition === "required") {
+      if (keys === "disposition,expected,id,observe,selection") {
+        const selection = item.selection;
+        if (!selection || typeof selection !== "object" || Object.keys(selection).sort().join(",") !== "file,name" ||
+            !boundedText(selection.file, 240) || !boundedText(selection.name, 180)) {
+          return invalid('"selection" must contain only the exact relative "file" (up to 240 characters) and top-level test "name" (up to 180 characters).');
+        }
+        checks.push({ ...common, disposition: "required", selection: { file: selection.file, name: selection.name } });
+      } else if (keys === "disposition,expected,id,observe,runner" && item.runner === "registered") {
+        checks.push({ ...common, disposition: "required", runner: "registered" });
+      } else return invalid('with "disposition":"required", include only id, observe, expected, disposition, and either selection or "runner":"registered".');
+    } else if (item.disposition === "unsupported" || item.disposition === "optional-manual") {
+      if (keys !== "disposition,expected,id,observe,reason" || !boundedText(item.reason, 800)) {
+        return invalid('for an unsupported or optional-manual check, include only id, observe, expected, disposition, and a nonempty "reason" of at most 800 characters.');
+      }
+      checks.push({ ...common, disposition: item.disposition, reason: item.reason.trim() });
+    } else return invalid('use "disposition":"required" for an exact test selection or registered runner; other allowed values are "unsupported" and "optional-manual".');
   }
-  return checks;
+  return { acceptanceChecks: checks };
 }
 function checkedObservations(value: unknown, checks: AcceptanceCheck[]): CheckObservation[] {
   const required = checks.filter(({ disposition }) => disposition === "required");
@@ -360,7 +378,8 @@ function resultOf(text) {
   try {
     const result = JSON.parse(text?.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1") ?? "");
     if (["done", "blocked", "retry"].includes(result?.status) && typeof result.report === "string" && result.report.trim()) {
-      return { status: result.status, report: result.report.trim().slice(0, 2400), acceptanceChecks: validatedChecks(result.acceptanceChecks) };
+      return { status: result.status, report: result.report.trim().slice(0, 2400),
+        ...(Object.hasOwn(result, "acceptanceChecks") && validatedChecks(result.acceptanceChecks)) };
     }
   } catch { /* A malformed final response counts as an unsuccessful attempt. */ }
 }
@@ -764,7 +783,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       if (cancelAttempt === cleanup) cancelAttempt = undefined;
     };
     cancelAttempt = cleanup;
-    let result: { status: string; report: string; acceptanceChecks?: AcceptanceCheck[] } | undefined;
+    let result: { status: string; report: string; acceptanceChecks?: AcceptanceCheck[]; acceptanceError?: string } | undefined;
     try {
       if (!currentTask()) return;
       if (kind === "automatic" && stopReason()) return { result: { status: "blocked", report: assignment.text } };
@@ -860,6 +879,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         recovery = undefined;
         result = attemptResult.result;
         const coverage = kind === "user-decision" ? approvedCoverageIds : undefined;
+        if (id === "checks" && result?.status === "blocked" && result.acceptanceError) {
+          result.report += ` The supplied checklist was not accepted: ${result.acceptanceError}`;
+        }
         if (id === "checks" && result?.status === "blocked" && result.acceptanceChecks) {
           const validation = await validateAcceptancePlan(result.acceptanceChecks, runWorkspace.cwd, coverage);
           if (!currentTask()) return;
@@ -880,7 +902,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
               if (validation.unsupported?.length) {
                 result = { status: "blocked", report: `Planning blocked before implementers start. Required criteria have no supported runner: ${validation.unsupported.map(({ id, reason }) => `${id}: ${reason}`).join("; ")}. Main must find directly equivalent supported evidence for each criterion or ask the user for an explicit requirement/coverage trade-off; a narrower check cannot substitute.` };
               } else break;
-            } else result = { status: "retry", report: "A successful Test Lead plan needs 1–12 concrete, uniquely identified checks with an explicit executable or optional/manual disposition." };
+            } else result = { status: "retry", report: result.acceptanceError ?? checksArrayError };
           } else break;
         }
         if (stopReason()) {

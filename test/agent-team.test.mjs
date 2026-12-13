@@ -1020,6 +1020,32 @@ test("approval polling revisions do not invalidate the verified result Apply tok
   team.close();
 });
 
+test("Test Lead can correct an invalid disposition without dropping acceptance checks", async (t) => {
+  const { team, calls } = mockTeam();
+  t.after(team.close);
+  const plan = Array.from({ length: 11 }, (_, index) => ({
+    ...checks[0], id: `check-${index + 1}`,
+    selection: { ...checks[0].selection, name: `observes result ${index + 1}` },
+  }));
+  team.start("Plan every required check");
+  await until(() => calls.length === 1);
+  calls[0].finish("done", "Design ready");
+  await until(() => calls.length === 2);
+  assert.match(calls[1].text, /"status":"done".*"acceptanceChecks":.*"disposition":"required".*"selection":/);
+
+  const malformed = plan.map((row, index) => index === 5 ? { ...row, disposition: "executable" } : row);
+  calls[1].finish("done", "All required checks planned", malformed);
+  await until(() => calls.length === 3);
+  assert.match(calls[2].text, /Previous result: Acceptance check row 6: use "disposition":"required"/);
+  assert.equal(calls.some(({ writable }) => writable), false, "an invalid plan cannot start implementation");
+  assert.deepEqual(team.snapshot().acceptanceChecks, [], "a malformed plan is not frozen as accepted coverage");
+
+  calls[2].finish("done", "Same checks with a corrected disposition", plan);
+  await until(() => calls.length === 4);
+  assert.equal(calls[3].writable, true);
+  assert.deepEqual(team.snapshot().acceptanceChecks, plan);
+});
+
 test("blocked Test Lead reports retain valid checklist rows in the blocker and snapshot", async (t) => {
   const blockers = [];
   const { team, calls } = mockTeam({ captureBlocker: () => (item) => !!blockers.push(item) });

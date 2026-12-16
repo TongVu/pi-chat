@@ -23,6 +23,32 @@ export function mountAttachmentUi(window, setTooltip) {
     imagePreview.showModal();
   }
 
+  function createImageChip(file, remove, rename) {
+    const chip = $("chat-image-chip").content.firstElementChild.cloneNode(true);
+    const preview = chip.querySelector(".chip-preview");
+    const label = preview.querySelector("span");
+    const src = `data:${file.mimeType};base64,${file.data}`;
+    preview.querySelector("img").src = src;
+    preview.setAttribute("aria-label", `Preview ${file.name}`);
+    preview.addEventListener("click", () => showImagePreview(file.name, src));
+    const close = chip.querySelector(".chip-remove");
+    close.setAttribute("aria-label", `Remove ${file.name}`);
+    close.addEventListener("click", remove);
+    const edit = chip.querySelector(".chip-rename");
+    edit.setAttribute("aria-label", `Rename ${file.name}`);
+    edit.addEventListener("click", () => {
+      const name = window.prompt("Image name", label.textContent)?.trim();
+      if (!name || name === label.textContent || !rename(name)) return;
+      label.textContent = name;
+      preview.setAttribute("aria-label", `Preview ${name}`);
+      close.setAttribute("aria-label", `Remove ${name}`);
+      edit.setAttribute("aria-label", `Rename ${name}`);
+    });
+    // Keep the insertion point when using the chip with a pointer.
+    chip.addEventListener("mousedown", (event) => event.preventDefault());
+    return chip;
+  }
+
   function renderAttachmentList(list, files, removeFile, { download = false } = {}) {
     list.hidden = !files.length;
     list.replaceChildren();
@@ -139,7 +165,7 @@ export function mountAttachmentUi(window, setTooltip) {
   }
 
   return {
-    showImagePreview, renderAttachmentList, readAttachments,
+    showImagePreview, createImageChip, renderAttachmentList, readAttachments,
     isImageFile: (file) => previewTypes.has(file.type) || isSvg(file),
   };
 }

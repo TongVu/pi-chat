@@ -104,9 +104,20 @@
             </svg>
           </button>
           <textarea id="chat-input" aria-label="Message" role="combobox" aria-haspopup="listbox" rows="2" maxlength="32000" placeholder="Write a message or paste a screenshot…" aria-autocomplete="list" aria-controls="chat-skill-options" aria-expanded="false"></textarea>
+          <div id="chat-inline" contenteditable="plaintext-only" role="textbox" aria-label="Message" aria-multiline="true" tabindex="0" hidden></div>
+          <template id="chat-image-chip">
+            <span class="chat-image-chip" contenteditable="false">
+              <button type="button" class="chip-remove" aria-label="Remove image">×</button>
+              <button type="button" class="chip-preview"><img alt="" draggable="false"><span>Pasted Image</span></button>
+              <button type="button" class="chip-rename" aria-label="Rename image">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.25" aria-hidden="true"><path d="m2 14 3.6-.8 8-8a1.8 1.8 0 0 0-2.6-2.6l-8 8L2 14Zm7.7-10.1 2.5 2.5"/></svg>
+              </button>
+            </span>
+          </template>
           <ul id="chat-skill-options" class="chat-skill-options" role="listbox" aria-label="Composer suggestions" hidden></ul>
           <input id="chat-file" type="file" multiple hidden>
           <ul id="chat-attachments" class="attachment-list" aria-label="Files in your draft" hidden></ul>
+          <p id="chat-length-error" role="alert" hidden>Limit the message to 32,000 characters.</p>
           <p id="chat-attachment-error" role="alert"></p>
           <div class="actions">
             <div class="chat-context-tools">

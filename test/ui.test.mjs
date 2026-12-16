@@ -2735,6 +2735,103 @@ test("leaving a chat page aborts its presence socket and sends one authenticated
   assert.deepEqual(calls.slice(1), [{ path: "/api/close", body: {}, method: "POST", keepalive: true }]);
 });
 
+async function pasteImage({ window, $ }, image) {
+  const editor = $("chat-inline");
+  const target = editor.hidden ? $("chat-input") : editor;
+  const paste = new window.Event("paste", { cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { files: [image] } });
+  target.dispatchEvent(paste);
+  assert.equal(paste.defaultPrevented, true);
+  for (let i = 0; $("chat-attach").disabled && i < 50; i++) await tick();
+  assert.equal($("chat-attachment-error").textContent, "");
+  assert.equal(editor.hidden, false);
+  assert.equal($("chat-input").hidden, true);
+  return editor;
+}
+
+test("pasted images replace the selection inline and only message text and files are sent", async (t) => {
+  const f = await skillUiFixture(t);
+  const { $, window, posts } = f;
+  const input = $("chat-input");
+  input.value = "Before replace\nafter";
+  input.setSelectionRange(7, 14);
+  const image = (name) => new window.File([name], name, { type: "image/png" });
+  const editor = await pasteImage(f, image("one.png"));
+  const chip = editor.querySelector(".chat-image-chip");
+  assert.equal(chip.previousSibling.data, "Before ");
+  assert.equal(chip.nextSibling.data, "\nafter");
+  assert.equal(chip.getAttribute("contenteditable"), "false");
+  assert.equal(chip.querySelector(".chip-preview").textContent, "Pasted Image");
+  assert.equal($("chat-expand").getAttribute("aria-controls"), editor.id);
+  assert.equal($("chat-attachments").hidden, true);
+  window.prompt = () => "Example.png";
+  chip.querySelector(".chip-rename").click();
+  assert.equal(chip.querySelector(".chip-preview").textContent, "Example.png");
+  await pasteImage(f, image("two.png"));
+  assert.equal(chip.nextSibling.querySelector("img").src, `data:image/png;base64,${Buffer.from("two.png").toString("base64")}`);
+  const key = (key, options) => editor.dispatchEvent(new window.KeyboardEvent("keydown", { key, cancelable: true, ...options }));
+  assert.equal(key("Backspace"), false);
+  assert.equal(editor.querySelectorAll(".chat-image-chip").length, 1);
+  assert.equal(key("Enter", { shiftKey: true }), true);
+  editor.append(" more");
+  editor.dispatchEvent(new window.Event("input"));
+  assert.equal(key("Enter"), false);
+  await tick();
+  assert.equal(posts[0].body.text, "Before \nafter more");
+  assert.deepEqual(posts[0].body.attachments, [{ name: "Example.png", mimeType: "image/png", data: Buffer.from("one.png").toString("base64") }]);
+  assert.equal(input.hidden, false);
+  assert.equal(input.value, "");
+  assert.equal(editor.childNodes.length, 0);
+});
+
+test("stop and edit restores inline chips between lines, including their controls", async (t) => {
+  let requestId;
+  const f = await fixture(t, { chatFetch: async (path, body) => {
+    if (path === "/api/chat") {
+      assert.equal(body.text, "First\nSecond");
+      requestId = body.requestId;
+    }
+    if (path === "/api/chat/stop") requestId = undefined;
+    return { ok: true, json: async () => ({ mode: "chat", protocol: 2, cursor: null, messages: [], busy: !!requestId, stoppableRequestId: requestId }) };
+  } });
+  const { $, window } = f;
+  $("chat-input").value = "First";
+  const editor = await pasteImage(f, new window.File([logo], "image.png", { type: "image/png" }));
+  const line = window.document.createElement("div");
+  line.textContent = "Second";
+  editor.append(line);
+  editor.dispatchEvent(new window.Event("input"));
+  $("chat-send").click();
+  await tick();
+  assert.equal(editor.hidden, true);
+  assert.equal($("chat-send").type, "button");
+  $("chat-send").click();
+  await tick();
+  assert.equal(editor.hidden, false);
+  assert.equal($("chat-attachments").hidden, true);
+  assert.equal(editor.querySelector(".chat-image-chip").previousSibling.data, "First");
+  editor.querySelector(".chip-remove").click();
+  assert.equal($("chat-input").value, "First\nSecond");
+  assert.equal($("chat-input").hidden, false);
+});
+
+test("removing the last pasted image restores the textarea, caret and text-only draft", async (t) => {
+  const f = await skillUiFixture(t);
+  const { $, window } = f;
+  const input = $("chat-input");
+  input.value = "ab";
+  input.setSelectionRange(1, 1);
+  const editor = await pasteImage(f, new window.File([logo], "picture.png", { type: "image/png" }));
+  editor.querySelector(".chip-remove").click();
+  assert.equal(editor.hidden, true);
+  assert.equal(window.document.activeElement, input);
+  assert.equal(input.selectionStart, 1);
+  assert.equal(input.value, "ab");
+  $("chat-send").click();
+  await tick();
+  assert.equal(f.posts[0].body.attachments, undefined);
+});
+
 test("browser chat previews pasted SVGs as PNG and retains mixed attachments on send failure", async (t) => {
   const posts = [];
   const f = await fixture(t, { chatFetch: async (path, body) => {
@@ -2778,14 +2875,10 @@ test("browser chat previews pasted SVGs as PNG and retains mixed attachments on 
     assert.deepEqual([this.width, this.height], [2048, 1024]);
     return src;
   };
-  const pasted = waitForFileCount(1);
-  const event = new w.Event("paste", { cancelable: true });
-  Object.defineProperty(event, "clipboardData", { value: { files: [new w.File([svg], "diagram.SVG")] } });
-  input.dispatchEvent(event);
-  assert.equal(event.defaultPrevented, true);
-  await pasted;
-  assert.deepEqual(filenames(), ["diagram.SVG"]);
-  const preview = list.querySelector('[aria-label="Preview diagram.SVG"]');
+  const editor = await pasteImage(f, new w.File([svg], "diagram.SVG"));
+  assert.equal(list.hidden, true);
+  assert.deepEqual(filenames(), []);
+  const preview = editor.querySelector('[aria-label="Preview diagram.SVG"]');
   assert.equal(preview.querySelector("img").src, src);
   preview.click();
   assert.equal(f.$("image-preview").open, true);
@@ -2798,7 +2891,7 @@ test("browser chat previews pasted SVGs as PNG and retains mixed attachments on 
   closePreview.click();
   assert.equal(f.$("image-preview").open, false);
   assert.equal(f.$("preview-image").hasAttribute("src"), false);
-  const picked = waitForFileCount(4);
+  const picked = waitForFileCount(3);
   Object.defineProperty(file, "files", { value: [
     new w.File(["picked"], "picked.png", { type: "image/png" }),
     new w.File(["draft"], "draft.txt"),
@@ -2806,23 +2899,25 @@ test("browser chat previews pasted SVGs as PNG and retains mixed attachments on 
   ] });
   file.dispatchEvent(new w.Event("change"));
   await picked;
-  assert.deepEqual(filenames(), ["diagram.SVG", "picked.png", "draft.txt", "Example.java"]);
+  assert.deepEqual(filenames(), ["picked.png", "draft.txt", "Example.java"]);
   const removeFile = list.querySelector('.file-attachment [aria-label="Remove draft.txt"]');
   assert.equal(removeFile.textContent, "×");
   removeFile.click();
-  assert.deepEqual(filenames(), ["diagram.SVG", "picked.png", "Example.java"]);
+  assert.deepEqual(filenames(), ["picked.png", "Example.java"]);
   const removeImage = list.querySelector('[aria-label="Remove picked.png"]');
   assert.equal(removeImage.textContent, "×");
   removeImage.click();
   assert.equal(f.$("image-preview").open, false);
-  assert.deepEqual(filenames(), ["diagram.SVG", "Example.java"]);
-  assert.equal(list.querySelectorAll("img").length, 1);
+  assert.deepEqual(filenames(), ["Example.java"]);
+  assert.equal(list.querySelectorAll("img").length, 0);
+  assert.ok(editor.contains(preview));
   assert.equal(posts.length, 0);
   assert.equal(f.$("chat-send").disabled, false);
   f.$("chat-send").click();
   await tick();
   assert.match(f.$("status").textContent, /Pi is busy/);
-  assert.deepEqual(filenames(), ["diagram.SVG", "Example.java"]);
+  assert.deepEqual(filenames(), ["Example.java"]);
+  assert.ok(editor.contains(preview));
   f.$("chat-send").click();
   await tick();
   assert.equal(posts[0].text, "", "attachment-only sends are allowed");
@@ -2832,6 +2927,8 @@ test("browser chat previews pasted SVGs as PNG and retains mixed attachments on 
   ]);
   assert.deepEqual(posts[0], posts[1]);
   assert.equal(list.hidden, true);
+  assert.equal(editor.hidden, true);
+  assert.equal(input.hidden, false);
 });
 
 test("dropping a log on the composer keeps the draft and waits for Send", async (t) => {

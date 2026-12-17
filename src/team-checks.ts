@@ -156,7 +156,9 @@ export async function executeTeamTest(plan: ReturnType<typeof nodeTestPlan>, sig
         ["fail", "cancelled", "todo"].every((field) => [...stdout.matchAll(new RegExp(`^# ${field} (\\d+)\\r?$`, "gm"))].map((row) => row[1]).join() === "0")) {
       return { ...unresolved, cleanNoMatch: true as const };
     }
-    return unresolved;
+    // The approved process completed without a usable named result (e.g. an
+    // import failed). This can be retried, but is never evidence of a defect.
+    return { ...unresolved, inconclusive: true as const };
   } catch { return notRun("The approved runner could not start in this host."); }
   finally { if (temp) await rm(temp, { force: true, recursive: true }).catch(() => {}); }
 }

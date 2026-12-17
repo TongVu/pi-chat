@@ -290,7 +290,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
         question: Type.String({ minLength: 12, maxLength: 500 }),
         choices: Type.Array(Type.String({ minLength: 8, maxLength: 500 }), { minItems: 2, maxItems: 4 }),
       }, { additionalProperties: false, description: "Register a concrete product choice on the current pause before asking the user. At an automatic stop, only the same paused implementer can take that choice. Never register retries or routing as product choices." })),
-      userDecision: Type.Optional(Type.Literal(true, { description: "Relay the user's exact fresh registered choice, or ‘Request fresh Teams verification’ on the current declined/cancelled/timed-out approval receipt or restored trust prerequisite. This never approves execution." })),
+      userDecision: Type.Optional(Type.Literal(true, { description: "Relay the user's exact fresh registered choice, or ‘Request fresh Teams verification’ on the current declined/cancelled/timed-out approval, inconclusive run, or restored trust prerequisite. This never approves execution." })),
       testNameRepair: Type.Optional(Type.Object({
         id: Type.String({ minLength: 1, maxLength: 40 }), candidateId: Type.String({ minLength: 1, maxLength: 128 }),
         line: Type.Integer({ minimum: 1 }), observedName: Type.String({ minLength: 1, maxLength: 180 }),
@@ -415,6 +415,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
           const evidenceScope = approvalUnavailable ? boundTurn : currentTurn;
           const results = [];
           const defectChecks = new Set<string>(), cleanNoMatchIds = new Set<string>(), trustUnavailableIds = new Set<string>();
+          const inconclusiveIds = new Set<string>();
           for (const [index, check] of required.entries()) {
             await team.validateVerificationCandidate(binding, evidenceScope);
             const plan = plans[index];
@@ -435,6 +436,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
               if (result.status === "not run") {
                 if ("cleanNoMatch" in result && result.cleanNoMatch && check.selection) cleanNoMatchIds.add(check.id);
                 if (ctx.isProjectTrusted?.() !== true || !ctx.hasUI) trustUnavailableIds.add(check.id);
+                else if (result.inconclusive) inconclusiveIds.add(check.id);
                 result = { ...result, details: result.details.includes("Execution unavailable") || result.details.includes("Execution interrupted")
                   ? result.details
                   : result.details.includes("could not start")
@@ -447,7 +449,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
             results.push({ id: result.id, status: result.status, details: result.details });
           }
           const trustUnavailable = trustUnavailableIds.size > 0 && results.every(({ status, id }) => status !== "not run" || trustUnavailableIds.has(id));
-          await team.submitEvidence(binding, results, evidenceScope, { defectCheckIds: defectChecks, cleanNoMatchIds, trustUnavailable, approvalUnavailable });
+          await team.submitEvidence(binding, results, evidenceScope, { defectCheckIds: defectChecks, cleanNoMatchIds, inconclusiveIds, trustUnavailable, approvalUnavailable });
           if (verificationTurn === turn) verificationTurn = undefined;
           return { content: [{ type: "text", text: `Teams verification: ${team.snapshot().verification?.status}. No changes applied.` }], details: undefined };
         } finally { if (verifying === turn) verifying = undefined; }
@@ -491,7 +493,8 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
         const branch = teamBranchGeneration;
         const isCurrent = () => sessionTeam === current && origin.blocker === blocker && teamBranchGeneration === branch &&
           ctx.sessionManager.getSessionId() === current.id && !signal?.aborted && (!userDecision && !acceptedCoverage || latestUser(ctx) === user);
-        if (userDecision && !returnTo && !testNameRepair && blocker.approvalNotGranted && blocker.verification && text.trim() === freshVerificationText) {
+        if (userDecision && !returnTo && !testNameRepair && blocker.verification &&
+            (blocker.approvalNotGranted || blocker.verification.inconclusiveRun) && text.trim() === freshVerificationText) {
           await team.requestFreshVerification(blocker.verification.binding, isCurrent, executionAvailable);
           if (user) origin.usedDecisions.add(user);
           return { content: [{ type: "text", text: "Opened a fresh review gate for the same candidate and frozen checks. No workers or tests ran. A separate invocation approval is required; nothing was applied." }], details: undefined };
@@ -801,7 +804,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
                 canRepair || directionAllowed ? "Call pi_chat_team with taskId, round, role, pause and concise text (and returnTo for an implementation repair). The host accounts for all automatic dispatches." : "",
                 blocker.repair.stop ? "The host stopped automatic dispatches for this round. Report the unresolved action and the recorded dispatch budget and progress streak; changing target is not a reset." : "",
                 supportsScopeChoice(blocker.stage, !!blocker.repair.stop) ? "For a concrete product choice, register the question and exact choices with requestDecision before asking the user. Then relay their actual new substantive user decision using the exact text and without returnTo. The decision itself does not change the ledger; only meaningful progress can clear a streak stop, never the spent budget. Do not register retry or retarget choices." : "",
-                blocker.approvalNotGranted ? "A new explicit user reply ‘Request fresh Teams verification’ can open a new review gate for these same frozen checks. Relay that exact reply with userDecision: true; do not approve execution or retry workers." : "",
+                blocker.approvalNotGranted || blocker.verification?.inconclusiveRun ? "A new explicit user reply ‘Request fresh Teams verification’ can open a new review gate for these same frozen checks. Relay that exact reply with userDecision: true; do not approve execution or retry workers." : "",
                 blocker.trustPrerequisite ? "Once trust and the UI are restored, the user may explicitly ask ‘Request fresh Teams verification’. This does not approve an invocation." : "",
               ].filter(Boolean).join(" ");
               const content = "A Teams role is paused. Main chat is the user's only point of contact. Investigate read-only if needed. " + next + " " +
@@ -868,6 +871,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
             const checks = currentTeam.team.snapshot().acceptanceChecks.filter((check: any) => check.disposition === "required");
             const results = [];
             const defectChecks = new Set<string>(), cleanNoMatchIds = new Set<string>(), trustUnavailableIds = new Set<string>();
+            const inconclusiveIds = new Set<string>();
             if (!scope()) throw new Error("The Teams verification scope changed before execution.");
             for (const [index, check] of checks.entries()) {
               if (!canRun()) throw new Error("The single-use approval or verification scope was invalidated before the next launch.");
@@ -888,11 +892,12 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
               if (result.status === "not run") {
                 if ("cleanNoMatch" in result && result.cleanNoMatch && check.selection) cleanNoMatchIds.add(check.id);
                 if (ctx.isProjectTrusted?.() !== true || !ctx.hasUI) trustUnavailableIds.add(check.id);
+                else if ("inconclusive" in result && result.inconclusive) inconclusiveIds.add(check.id);
               }
               results.push({ id: result.id, status: result.status, details: result.details });
             }
             const trustUnavailable = trustUnavailableIds.size > 0 && results.every(({ status, id }) => status !== "not run" || trustUnavailableIds.has(id));
-            await currentTeam.team.submitEvidence(binding, results, canRun, { defectCheckIds: defectChecks, cleanNoMatchIds, trustUnavailable });
+            await currentTeam.team.submitEvidence(binding, results, canRun, { defectCheckIds: defectChecks, cleanNoMatchIds, inconclusiveIds, trustUnavailable });
           },
           decline: async (request: any) => {
             const envelope = request.binding;

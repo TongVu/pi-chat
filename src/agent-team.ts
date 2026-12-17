@@ -317,7 +317,7 @@ function teamMarkdown(markdown: string) {
 type AcceptanceCheck = { id: string; observe: string; expected: string; disposition: "required" | "unsupported" | "optional-manual"; selection?: { file: string; name: string }; runner?: "registered"; reason?: string };
 type CheckObservation = { id: string; status: "pass" | "fail" | "not run"; details: string };
 export type VerificationBinding = { taskId: string; round: number; stage: "verify"; pause: number; candidateId: string };
-type Verification = { binding: VerificationBinding; status: "awaiting" | "failed" | "not-run" | "verified" | "changed"; results: CheckObservation[] };
+type Verification = { binding: VerificationBinding; status: "awaiting" | "failed" | "not-run" | "verified" | "changed"; results: CheckObservation[]; inconclusiveRun?: true };
 class CandidateChanged extends Error {}
 const checksFormat = ' For a successful report include "acceptanceChecks" with all 1–12 checks. Example JSON envelope with one exact selection: ' +
   '{"status":"done","report":"Acceptance checks planned","acceptanceChecks":[{"id":"example","observe":"Inspect the status text","expected":"The status appears once","disposition":"required","selection":{"file":"test/example.test.mjs","name":"shows the status once"}}]}. ' +
@@ -1257,9 +1257,9 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
     async requestFreshVerification(binding: VerificationBinding, isCurrent: () => boolean, executionAvailable: () => boolean) {
       const pending = verification, currentWorkspace = workspace;
       const current = () => phase === "active" && jobs.verify === "paused" && verification === pending && isCurrent();
-      if (!pending || pending.status !== "not-run" || !approvalNotGranted || !reviewedOutcome || !currentWorkspace || evidenceInFlight ||
+      if (!pending || pending.status !== "not-run" || !(approvalNotGranted || pending.inconclusiveRun) || !reviewedOutcome || !currentWorkspace || evidenceInFlight ||
           !current() || Object.keys(pending.binding).some((key) => pending.binding[key] !== binding[key])) {
-        throw new Error("A fresh verification request requires the current declined or cancelled approval receipt.");
+        throw new Error("A fresh verification request requires the current unapproved or inconclusive verification receipt.");
       }
       if (!executionAvailable()) throw new Error("Restore project trust and an approval UI before requesting fresh verification.");
       try { await checkCandidate(currentWorkspace, binding.candidateId); }
@@ -1273,8 +1273,8 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
       pauseVerification(binding.candidateId);
     },
     async submitEvidence(binding: VerificationBinding, results: unknown, isCurrent: () => boolean,
-      { defectCheckIds = new Set<string>(), cleanNoMatchIds = new Set<string>(), trustUnavailable = false, approvalUnavailable = false }: {
-        defectCheckIds?: ReadonlySet<string>; cleanNoMatchIds?: ReadonlySet<string>; trustUnavailable?: boolean; approvalUnavailable?: boolean;
+      { defectCheckIds = new Set<string>(), cleanNoMatchIds = new Set<string>(), inconclusiveIds = new Set<string>(), trustUnavailable = false, approvalUnavailable = false }: {
+        defectCheckIds?: ReadonlySet<string>; cleanNoMatchIds?: ReadonlySet<string>; inconclusiveIds?: ReadonlySet<string>; trustUnavailable?: boolean; approvalUnavailable?: boolean;
       } = {}) {
       const pending = verification, currentWorkspace = workspace;
       const current = () => phase === "active" && jobs.verify === "paused" && verification === pending && isCurrent();
@@ -1298,6 +1298,10 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
         approvalNotGranted = pending.status === "not-run" && !verificationDefect && approvalUnavailable;
         testNameReviewIds = new Set(pending.status === "not-run" && !trustPrerequisite
           ? notRun.filter(({ id }) => cleanNoMatchIds.has(id)).map(({ id }) => id) : []);
+        // Only the host runner can identify an inconclusive invocation. Never
+        // infer retry permission from report text or a generic not-run status.
+        if (pending.status === "not-run" && !trustPrerequisite && !approvalNotGranted && !defectCheckIds.size && !testNameReviewIds.size &&
+            notRun.length && notRun.every(({ id }) => inconclusiveIds.has(id))) pending.inconclusiveRun = true;
         const role = state.testLead;
         if (pending.status === "verified") {
           reports.verify = role.report = "Main recorded observed passes for every required acceptance check on this candidate. Optional/manual rows remain visibly unrun.";
@@ -1308,6 +1312,7 @@ export function createAgentTeam({ prepare, saveAttachments, openWorker, inspectW
           role.report = pending.status === "failed" ? "Main observed a failed acceptance check. Route the defect to the earliest appropriate implementer."
             : declined ? "The operator declined browser verification. Required checks were not run; this is a user decision, not an implementation defect. Do not route routine repair to an implementer."
               : approvalNotGranted ? "Execution approval was not granted. No test was launched. A fresh user request can open another review gate, but cannot approve its invocation."
+                : pending.inconclusiveRun ? "An approved run produced no usable result for one or more required checks. Check host dependencies before requesting fresh verification. A separate approval is required."
                 : verificationDefect ? "The exact frozen test selection needs repair. Route it only to the owner of that test; keep coverage unchanged."
                 : testNameReviewIds.size ? "An approved run did not match the frozen test name. Main must inspect the bound source before deciding whether there is a concrete test defect."
                   : "Required checks were not run. Main must arrange trusted execution and request fresh verification; this is not a code defect.";

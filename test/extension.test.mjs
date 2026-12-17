@@ -1368,7 +1368,8 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
         for (const text of [workspace, team.snapshot().verification.binding.candidateId, process.execPath, join(workspace, selection.file), selection.name, "Arguments:"]) {
           assert.ok(permission.includes(text), `approval must show ${text}`);
         }
-        assert.equal(await readFile(marker, "utf8").catch(() => undefined), mode === "no-match" && uiCalls === 2 ? "module-loaded" : undefined,
+        const priorMarker = mode === "no-match" ? "module-loaded" : mode === "runner-error" ? "runner-error" : undefined;
+        assert.equal(await readFile(marker, "utf8").catch(() => undefined), uiCalls === 2 ? priorMarker : undefined,
           "the bound test has not launched before the operator responds");
         if (mode === "trust-withdrawn") fixtureApp.ctx.isProjectTrusted = () => false;
         if (mode === "mutation") await writeFile(join(workspace, selection.file), `${await readFile(join(workspace, selection.file), "utf8")}\n// changed during approval\n`);
@@ -1456,6 +1457,7 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
     const receipt = deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
     assert.ok(receipt?.message.content.includes(outcome), "Main's not-run handoff reports the same distinct reason as the snapshot");
     if (mode === "missing") assert.match(receipt.message.content, /missing agreed test goes to the implementer responsible/);
+    assert.equal(snapshot.verification.inconclusiveRun, mode === "runner-error" ? true : undefined);
     const finding = { id: check.id, candidateId: pending.verification.binding.candidateId, line: 5, observedName: wrongName };
     if (mode === "no-match") {
       const payload = JSON.parse(receipt.message.content.split("\n\n").at(-1));
@@ -1504,11 +1506,11 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
       assert.equal(assignments.length, originalPrompts);
       assert.equal(team.snapshot().repair.dispatched, 0);
     }
-    if (mode === "declined" || mode === "timeout") {
+    if (mode === "declined" || mode === "timeout" || mode === "runner-error") {
       const text = "Request fresh Teams verification";
       const request = { taskId: pending.taskId, round: pending.round, pause: snapshot.verification.binding.pause,
         role: "testLead", userDecision: true, text };
-      assert.equal(JSON.parse(receipt.message.content.split("\n\n").at(-1)).approvalNotGranted, true);
+      assert.equal(JSON.parse(receipt.message.content.split("\n\n").at(-1)).approvalNotGranted, mode === "runner-error" ? undefined : true);
       await assert.rejects(() => verify(request), /latest user's exact new substantive decision/);
       branch.push(mainUser(text));
       assert.match((await verify(request)).content[0].text, /separate invocation approval/);
@@ -1533,7 +1535,7 @@ test("Teams binds supported evidence to approval and distinguishes no-run reason
       assert.equal(uiCalls, 2, "the new invocation needs its own terminal permission even on identical candidate bytes");
       await assert.rejects(() => verify({ ...request, pause: fresh.verification.binding.pause }), /latest user's exact new substantive decision/);
       assert.equal(assignments.length, originalPrompts);
-      assert.equal(await readFile(marker, "utf8").catch(() => undefined), undefined);
+      assert.equal(await readFile(marker, "utf8").catch(() => undefined), mode === "runner-error" ? "runner-error" : undefined);
     }
     if (mode === "trust-absent") {
       const text = "Request fresh Teams verification";

@@ -183,6 +183,76 @@ test("Browser decline records a receipt and tells Main without execution or repa
   assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
 });
 
+test("A missing dependency can be restored before fresh browser verification of the same candidate", async (t) => {
+  const h = await createBrowserTeamHarness(t, { multiplePlans: true, candidateTest: `
+    import test from "node:test";
+    import assert from "node:assert/strict";
+    import { appendFile } from "node:fs/promises";
+    import { answer } from "../../dependency.mjs";
+    test("browser fixture executes the bound assertion", async () => {
+      await appendFile("__LAUNCH_MARKER__", "launched");
+      assert.equal(answer, 42);
+    });` });
+  await h.start("Recover after restoring a missing dependency outside the candidate");
+  const coordinate = params => h.tools.get("pi_chat_team").execute("call", params, undefined, undefined, h.ctx);
+  const initial = h.team().snapshot();
+  const { taskId, round } = initial;
+  const { candidateId, pause } = initial.verification.binding;
+  const verify = nextPause => coordinate({ taskId, round, pause: nextPause,
+    verify: { stage: "verify", candidateId, tests: h.checks.map(({ id, selection }) => ({ id, ...selection })) } });
+  const approval = async () => (await (await h.probeListener()).json()).verificationApproval;
+  const waitForRun = async () => {
+    for (let i = 0; i < 500 && (await approval()).state === "approved"; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal((await approval()).state, "completed");
+    return h.team().snapshot();
+  };
+  await verify(pause);
+  const firstId = (await approval()).requestId;
+  assert.equal((await postDecision(h, firstId, "approve")).status, 200);
+  const stopped = await waitForRun();
+  assert.equal(stopped.verification.status, "not-run");
+  assert.deepEqual(stopped.verification.results.map(r => r.status), ["not run", "pass"]);
+  assert.equal(stopped.applyToken, undefined);
+  assert.equal(existsSync(h.marker), false);
+  const handoff = h.deliveries.findLast(({ message }) => message.customType === "pi-chat-team-blocker");
+  assert.match(handoff.message.content, /Request fresh Teams verification/);
+  assert.doesNotMatch(handoff.message.content, /approvalNotGranted|testNameReviewIds/);
+
+  const text = "Request fresh Teams verification";
+  const retry = { taskId, round, pause, role: "testLead", userDecision: true, text };
+  await assert.rejects(() => coordinate(retry), /latest user's exact new substantive decision/);
+  await writeFile(join(h.root, "dependency.mjs"), "export const answer = 42;\n");
+  h.branch.push({ id: "retry-after-install", type: "message", message: { role: "user", content: text } });
+  h.ctx.isProjectTrusted = () => false;
+  await assert.rejects(() => coordinate(retry), /Restore project trust/);
+  h.ctx.isProjectTrusted = () => true;
+  await coordinate(retry);
+  const fresh = h.team().snapshot();
+  assert.equal(fresh.verification.status, "awaiting");
+  assert.equal(fresh.verification.binding.candidateId, candidateId);
+  assert.notEqual(fresh.verification.binding.pause, pause);
+  assert.deepEqual(fresh.verification.results, []);
+  assert.deepEqual(fresh.acceptanceChecks, initial.acceptanceChecks);
+  assert.deepEqual(fresh.repair, stopped.repair);
+  assert.equal(fresh.applyToken, undefined);
+  await assert.rejects(() => verify(fresh.verification.binding.pause), /authentic current Main verification handoff/);
+  h.activateVerification();
+  await verify(fresh.verification.binding.pause);
+  const next = await approval();
+  assert.equal(next.state, "pending");
+  assert.notEqual(next.requestId, firstId);
+  assert.notEqual((await postDecision(h, firstId, "approve")).status, 200);
+  assert.equal(existsSync(h.marker), false);
+  assert.equal(await readFile(h.secondMarker, "utf8"), "second\n");
+  assert.equal((await postDecision(h, next.requestId, "approve")).status, 200);
+  const verified = await waitForRun();
+  assert.equal(verified.verification.status, "verified");
+  assert.deepEqual(verified.verification.results.map(r => r.status), ["pass", "pass"]);
+  assert.equal(await readFile(h.marker, "utf8"), "launched");
+  assert.equal(await readFile(h.secondMarker, "utf8"), "second\nsecond\n");
+  assert.equal(await readFile(h.checkout, "utf8"), "original checkout bytes\n");
+});
+
 test("Browser decisions cannot cross a task round pause branch or session boundary", async (t) => {
   const h = await createBrowserTeamHarness(t);
   await h.start("Invalidate browser approval on branch navigation");

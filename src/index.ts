@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { startChatServer } from "./server.ts";
+import { createPiSideCompletion } from "./side-chat.ts";
 import { createChatNoteStore } from "./chat-notes.ts";
 import { saveChatAttachments } from "./chat-attachments.ts";
 import { createSubchat, isBranchableReply, listPiSessions, readPiSession } from "./session-explorer.ts";
@@ -1018,6 +1019,7 @@ export function registerChatExtension(pi: ExtensionAPI, launchPage: (url: string
             };
           }),
           getBranch: () => ctx.sessionManager.getBranch(),
+          completeSideChat: createPiSideCompletion(ctx),
           getSkills: () => projectChatSkills(pi.getCommands?.() ?? [], pi.getSettings().enableSkillCommands !== false),
           getCommands: () => pi.getCommands?.() ?? [],
           isIdle: () => ctx.isIdle(),

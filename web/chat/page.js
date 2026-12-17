@@ -156,6 +156,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   let notes;
   let team;
   let helpers;
+  let sideChat;
   const appTitle = "Pi Chat";
   let liveTitle = appTitle;
   let chatTitleStatus = "⚪";
@@ -221,6 +222,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
     composer.updateControls();
     annotations.updateControls();
     composerControls.updateControls();
+    sideChat?.syncView();
   }
 
   chatToolsToggle.addEventListener("click", () => {
@@ -426,6 +428,8 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   });
   const annotations = mountAnnotationDraft(window, {
     sender, attachmentUi, status, setTooltip, isViewingLive,
+    canAskSide: (anchor) => sideChat?.canAsk(anchor),
+    askSide: (anchor) => sideChat?.ask(anchor),
     renderMarkdown: (markdown) => api("/api/markdown", { markdown }),
     addToNote(fragment) {
       if (chatToolsToggle.getAttribute("aria-expanded") === "false") chatToolsToggle.click();
@@ -435,6 +439,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   const transcript = mountTranscript(window, {
     fetchImage: (query) => window.fetch(`/api/image?${query}`, { headers: { Authorization: `Bearer ${token}` } }),
     isViewingLive, isCommentOpen: () => annotations.isDialogOpen() || branchDialog.open,
+    onLiveReply: (passage) => sideChat?.registerReply(passage),
     showImagePreview: attachmentUi.showImagePreview, onBranchReply: openBranchDialog, setTooltip, status,
   });
   const explorer = mountExplorer(window, {
@@ -558,10 +563,17 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
       helpers = mountHelpers(window, { api, onAvailable: () => team?.showHelpers() });
     }).catch(() => {});
     if (data.team === true || hasHelpers) void import("./team.js").then(({ mountAgentTeam }) => {
-      team = mountAgentTeam(window, { api, hasTeam: data.team === true, viewShortcut: `${shortcutModifier}+Shift+A`, setTooltip, status, focusMain: composer.focus, onViewChange() {
-        annotations.hideSelectionAction();
-        updateControls();
-      } });
+      team = mountAgentTeam(window, {
+        api, hasTeam: data.team === true, viewShortcut: `${shortcutModifier}+Shift+A`, setTooltip, status, focusMain: composer.focus,
+        onViewChange() {
+          annotations.hideSelectionAction();
+          updateControls();
+        },
+        onPanelChange() {
+          annotations.hideSelectionAction();
+          sideChat?.syncView();
+        },
+      });
       team.setSavedView(explorer.isSaved());
       if (!$("helpers-monitor").hidden) team.showHelpers();
       void team.refresh();
@@ -622,7 +634,7 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   }
 
   window.addEventListener("beforeunload", (event) => {
-    if (composer.hasDraft() || annotations.hasDraft() || notes?.hasPendingAttachments()) {
+    if (composer.hasDraft() || annotations.hasDraft() || notes?.hasPendingAttachments() || sideChat?.hasDraft()) {
       event.preventDefault();
       event.returnValue = "";
     }
@@ -630,6 +642,10 @@ export async function mountChatPage(window, { token, tooltipFactory, loadNotes =
   try {
     const [data, notes] = await Promise.all([api("/api/response"), loadNotes().catch(() => undefined), loadFaviconLogo()]);
     if (data.mode !== "chat") throw new Error("Pi's chat server is outdated. Run /reload, then /chat in Pi.");
+    if (data.sideChat === true && data.protocol === 2) {
+      const { mountSideChat } = await import("./side-chat.js");
+      sideChat = mountSideChat(window, { api, isViewingLive: () => isViewingLive() && $("team-panel").hidden });
+    }
     startChat(data, notes?.mountChatNotes);
   } catch (error) {
     status(error.message || "Could not load response.", true);

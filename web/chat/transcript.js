@@ -1,4 +1,17 @@
-export function mountTranscript(window, { fetchImage, isViewingLive, isCommentOpen, showImagePreview, onBranchReply, setTooltip, status }) {
+// Offsets are UTF-16 positions in the server's rendered text projection.
+export function renderedAnchor(passage, range) {
+  if (!passage.contains(range.startContainer) || !passage.contains(range.endContainer)) return;
+  const before = range.cloneRange();
+  before.selectNodeContents(passage);
+  before.setEnd(range.startContainer, range.startOffset);
+  const text = range.toString();
+  const quote = text.trim();
+  if (!quote) return;
+  const start = before.toString().length + text.length - text.trimStart().length;
+  return { responseId: passage.dataset.responseId, start, end: start + quote.length, quote };
+}
+
+export function mountTranscript(window, { fetchImage, isViewingLive, isCommentOpen, showImagePreview, onBranchReply, onLiveReply, setTooltip, status }) {
   const { document, IntersectionObserver, URL, URLSearchParams } = window;
   const response = document.getElementById("response");
   const rail = document.getElementById("chat-rail");
@@ -224,6 +237,7 @@ export function mountTranscript(window, { fetchImage, isViewingLive, isCommentOp
       actions.append(branch);
     }
     if (actions.childElementCount) turn.append(actions);
+    if (content.dataset.responseId) onLiveReply?.(content);
     return turn;
   }
 

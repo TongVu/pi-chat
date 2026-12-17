@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { formatChatAnnotations } from "./annotations.ts";
+import { formatChatAnnotations, visibleChatMessage } from "./annotations.ts";
+import { createSideChat } from "./side-chat.ts";
 import { annotationImagesAt, INLINE_TEXT_LIMIT, inlineAttachmentBlocks, parseAttachments, saveChatAttachments } from "./chat-attachments.ts";
 import { renderChatEntry, readChatImage } from "./chat-transcript.ts";
 import { isBranchableReply, subchatOrigin } from "./session-explorer.ts";
@@ -12,7 +13,7 @@ function validateSessionName(name) {
   return name.trim();
 }
 
-export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSessionName, setSessionName, getBranch, onBranch, isIdle, getContextUsage, getModelSettings, setModelSettings, onCompact, getStoppableRequestId, onStop, onSend, getSkills, getCommands, team, helpers, continuationDestination }) {
+export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSessionName, setSessionName, getBranch, onBranch, isIdle, getContextUsage, getModelSettings, setModelSettings, onCompact, getStoppableRequestId, onStop, onSend, getSkills, getCommands, team, helpers, continuationDestination, completeSideChat, sideChatLimits }) {
   const rendered = new Map();
   const requests = new Map();
   let inFlight = false;
@@ -24,6 +25,16 @@ export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSess
     }
     return rendered.get(entry.id);
   };
+  const sideChat = typeof completeSideChat === "function" ? createSideChat({
+    complete: completeSideChat, limits: sideChatLimits, getBranch, getSessionId,
+    sourceFor(branch, id) {
+      const entry = branch.find((entry) => entry.id === id);
+      if (entry?.type !== "message" || entry.message.role !== "assistant") return;
+      const source = render(entry);
+      // The projection cache serves the UI, but cannot authorize a changed live entry.
+      if (source?.role === "assistant" && source.markdown === visibleChatMessage(entry)?.text) return source;
+    },
+  }) : undefined;
   const isBusy = () => inFlight || !isIdle();
   const status = (branch?) => {
     if (isBusy()) return "working";
@@ -42,6 +53,7 @@ export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSess
   }
   return {
     status,
+    sideChat,
     read(after, reply) {
       const branch = getBranch();
       const index = after === null ? -1 : branch.findIndex((entry) => entry.id === after);
@@ -54,7 +66,7 @@ export function createLiveChat({ noteStore, attachmentDir, getSessionId, getSess
       const sessionId = getSessionId?.();
       const origin = after === null && subchatOrigin(branch, sessionId);
       const continuationDraft = after === null && continuationDestination && continuationDestination.id === sessionId ? true : undefined;
-      reply(200, { ...(origin ? { subchatOrigin: origin } : {}), mode: "chat", protocol: 2, continuationDraft, annotationImages: true, skills: getSkills?.() ?? [], team: team ? true : undefined, teamPolling: team?.pollState, helpersRevision: helpers?.revision, sessionId, sessionName: getSessionName?.(), cursor: branch.at(-1)?.id ?? null, messages, busy: state === "working", failed: state === "error", stoppableRequestId: stoppableRequestId(), contextUsage: getContextUsage?.(), canCompact: typeof onCompact === "function" && branch.some((entry) => entry.type === "message" && entry.message.role === "user") });
+      reply(200, { ...(origin ? { subchatOrigin: origin } : {}), mode: "chat", protocol: 2, continuationDraft, sideChat: sideChat ? true : undefined, annotationImages: true, skills: getSkills?.() ?? [], team: team ? true : undefined, teamPolling: team?.pollState, helpersRevision: helpers?.revision, sessionId, sessionName: getSessionName?.(), cursor: branch.at(-1)?.id ?? null, messages, busy: state === "working", failed: state === "error", stoppableRequestId: stoppableRequestId(), contextUsage: getContextUsage?.(), canCompact: typeof onCompact === "function" && branch.some((entry) => entry.type === "message" && entry.message.role === "user") });
     },
     async modelSettings(reply, checkCurrent, change?) {
       if (!getModelSettings || (change && !setModelSettings)) {

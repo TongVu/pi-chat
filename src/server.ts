@@ -6,6 +6,7 @@ import { createChatCatalog } from "./chat-catalog.ts";
 import { HANDOFF_BODY_LIMIT } from "./chat-continuation.ts";
 import { CHAT_NOTE_LIMIT } from "./chat-notes.ts";
 import { createLiveChat } from "./live-chat.ts";
+import { SIDE_CHAT_BODY_LIMIT } from "./side-chat.ts";
 import { isLocalRequest, isSameOriginJson, setLocalPageHeaders } from "./loopback-http.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { readWebAsset } from "./web-assets.ts";
@@ -20,6 +21,7 @@ const assets = {
   "/chat/composer.js": ["chat/composer.js", "text/javascript; charset=utf-8"],
   "/chat/composer-controls.js": ["chat/composer-controls.js", "text/javascript; charset=utf-8"],
   "/chat/annotations.js": ["chat/annotations.js", "text/javascript; charset=utf-8"],
+  "/chat/side-chat.js": ["chat/side-chat.js", "text/javascript; charset=utf-8"],
   "/chat/attachments.js": ["chat/attachments.js", "text/javascript; charset=utf-8"],
   "/chat/notes.js": ["chat/notes.js", "text/javascript; charset=utf-8"],
   "/chat/team.js": ["chat/team.js", "text/javascript; charset=utf-8"],
@@ -393,6 +395,27 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
         if (checkCurrent()) live.read(url.searchParams.get("after"), reply);
         return;
       }
+      if (req.method === "POST" && req.url === "/api/side-chat") {
+        if (!isSameOriginJson(req.headers, origin)) return reply(403, { error: "Expected a same-origin JSON request." });
+        if (!live.sideChat) return reply(501, { error: "Side chat is unavailable for this chat." });
+        let raw;
+        try { raw = await readBody(req, SIDE_CHAT_BODY_LIMIT); }
+        catch (error) {
+          if (error instanceof Error && error.message === "Request is too large.") return reply(413, { error: "Side chat requests are limited to 80 KiB." });
+          throw error;
+        }
+        let body;
+        try { body = JSON.parse(raw.toString("utf8")); }
+        catch { return reply(400, { error: "Expected a valid side chat JSON request." }); }
+        if (checkCurrent()) {
+          timer.refresh();
+          // A dropped browser connection is ambiguous delivery, not cancellation.
+          await live.sideChat.send(body, (status, result) => {
+            if (!res.destroyed) reply(status, result);
+          }, current);
+        }
+        return;
+      }
       const modelSettings = req.url === "/api/session/model";
       if (req.method === "GET" && modelSettings) {
         await live.modelSettings(reply, checkCurrent);
@@ -527,6 +550,7 @@ export async function startChatServer({ chat, onClose, isCurrent = () => true, t
     expired = true;
     clearTimeout(timer);
     clearInterval(activityTimer);
+    live.sideChat?.close();
     server.close();
     server.closeAllConnections();
     void presence?.close();

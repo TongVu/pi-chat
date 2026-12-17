@@ -112,6 +112,23 @@ to view the Teams Agent transcript. The fixture uses no live provider or project
 file access; protected API responses still require the page token. Stop with
 Ctrl-C. The focused smoke test is `node --test test/combined-preview.test.mjs`.
 
+### Discuss a passage in a side chat
+
+Select text in a live Pi reply and choose **Ask in side chat**, or use **Ask**
+beside a table row. Follow-ups use that topic's passage, source reply, and own
+conversation, not the Main history. Side chat can discuss an action, but cannot
+run tools, delegate, or change Main. Hide and reopen the pane with **Side chats**
+beside the session title. Threads and drafts remain available on that page;
+opening a new `/chat` listener starts fresh.
+
+Run `npm run preview:side-chat` and manually open the printed loopback URL
+(with its token) to review the real UI and server with fictional Moonpost data.
+Ask about **Message mapping**, then **HTTP contract**, then return to the first
+topic and ask a follow-up. Try the row controls and **Show in reply** midway
+through the comparison, and try hiding, reopening, and resizing the pane. This
+preview uses a local simulated provider only, with no network model calls or
+real session data. Ctrl-C stops it.
+
 ### Find an earlier prompt and branch from a reply
 
 Hover over the message dots to preview the prompts you sent. Click a dot or a

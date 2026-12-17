@@ -52,6 +52,7 @@
         <button id="session-title-text" type="button" aria-haspopup="dialog"></button>
         <span id="session-title-status"></span>
         <h2 id="saved-title" hidden></h2>
+        <button id="side-chat-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="side-chat" hidden>Side chats</button>
         <button id="focus-terminal" type="button" class="secondary" aria-label="Switch to Terminal" title="Switch to Terminal">
           <svg viewBox="0 0 240 240" width="22" height="22" aria-hidden="true">
             <rect x="3" y="3" width="234" height="234" rx="50" fill="#1c1f2a" stroke="#3b4255" stroke-width="6"/>
@@ -94,6 +95,7 @@
       <div id="reply-selection-actions" role="group" aria-label="Selected reply text" hidden>
         <button id="annotate-selection" type="button" aria-haspopup="dialog" aria-keyshortcuts="Enter">Add annotation <kbd aria-hidden="true">Enter</kbd></button>
         <button id="note-selection" type="button" class="secondary" hidden>Add to note</button>
+        <button id="side-chat-selection" type="button" class="secondary" hidden>Ask in side chat</button>
       </div>
       <form id="chat-form" hidden>
         <div class="chat-composer">
@@ -198,6 +200,30 @@
         </div>
       </form>
     </article>
+    <section id="side-chat" aria-labelledby="side-chat-title" hidden>
+      <div id="side-chat-resize" class="chat-panel-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Side chat width (percent)" aria-controls="side-chat" aria-valuemin="24" aria-valuemax="50" aria-valuenow="35"></div>
+      <div class="side-chat-heading">
+        <h2 id="side-chat-title">Side chat</h2>
+        <button id="side-chat-hide" type="button" class="secondary" aria-label="Hide side chat">Hide</button>
+      </div>
+      <p id="side-chat-empty">Select text in a Pi reply or use Ask on a table row to start a side chat.</p>
+      <div id="side-chat-topics" role="tablist" aria-label="Side chat topics"></div>
+      <div id="side-chat-topic" role="tabpanel" hidden>
+        <div class="side-chat-context">
+          <blockquote id="side-chat-source" aria-label="Selected source passage"></blockquote>
+          <button id="side-chat-jump" type="button" class="secondary">Show in reply</button>
+        </div>
+        <div id="side-chat-history" role="log" aria-label="Side conversation" tabindex="0"></div>
+        <form id="side-chat-form" autocomplete="off">
+          <label for="side-chat-input">Only in this side chat</label>
+          <div class="side-chat-compose">
+            <textarea id="side-chat-input" rows="2" maxlength="8000" placeholder="Ask about this passage…"></textarea>
+            <button id="side-chat-send" type="submit" disabled>Send</button>
+          </div>
+          <p id="side-chat-status" role="status"></p>
+        </form>
+      </div>
+    </section>
     <section id="saved-conversation" aria-labelledby="saved-title" hidden>
       <div class="saved-heading">
         <p id="saved-directory"></p>

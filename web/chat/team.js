@@ -26,7 +26,7 @@ function repairStatus(repair, paused) {
   ].filter(Boolean).join(" ");
 }
 
-export function mountAgentTeam(window, { api, hasTeam = true, viewShortcut, onViewChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
+export function mountAgentTeam(window, { api, hasTeam = true, viewShortcut, onViewChange, onPanelChange, focusMain = () => {}, status = () => {}, setTooltip = (target, text) => { target.title = text; } }) {
   const { document } = window;
   const $ = (id) => document.getElementById(id);
   const panel = $("team-panel"), viewToggle = $("team-view-toggle"), autoDelegateToggle = $("team-auto-delegate");
@@ -254,6 +254,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, viewShortcut, onVi
   function syncPanel() {
     const available = supported || helpersAvailable;
     viewToggle.hidden = saved || !available;
+    const wasHidden = panel.hidden;
     panel.hidden = !opened || saved || !available;
     teamMonitor.hidden = !supported;
     const visible = !panel.hidden;
@@ -263,6 +264,7 @@ export function mountAgentTeam(window, { api, hasTeam = true, viewShortcut, onVi
       viewToggle.setAttribute("aria-label", label);
       updateViewTooltip();
     }
+    if (panel.hidden !== wasHidden) onPanelChange?.();
   }
 
   function togglePanel(open) {

@@ -1,3 +1,5 @@
+import { renderedAnchor } from "./transcript.js";
+
 function cloneSelection(range, passage) {
   let fragment = range.cloneContents();
   let ancestor = range.commonAncestorContainer;
@@ -15,7 +17,7 @@ function cloneSelection(range, passage) {
   return root;
 }
 
-export function mountAnnotationDraft(window, { sender, attachmentUi, status, setTooltip, isViewingLive, renderMarkdown, addToNote }) {
+export function mountAnnotationDraft(window, { sender, attachmentUi, status, setTooltip, isViewingLive, renderMarkdown, addToNote, canAskSide, askSide }) {
   const { document, Node } = window;
   const $ = (id) => document.getElementById(id);
   const { renderAttachmentList, readAttachments, isImageFile } = attachmentUi;
@@ -24,6 +26,7 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
   const selectionActions = $("reply-selection-actions");
   const selectionAction = $("annotate-selection");
   const noteAction = $("note-selection");
+  const sideAction = $("side-chat-selection");
   const comment = $("comment");
   const form = $("comment-form");
   const save = $("save-annotation");
@@ -183,15 +186,11 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     const startElement = range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement;
     const passage = startElement?.closest("[data-response-id]");
     if (!passage || !responseElement.contains(passage) || !passage.contains(range.endContainer)) return hideSelectionAction();
-    const before = range.cloneRange();
-    before.selectNodeContents(passage);
-    before.setEnd(range.startContainer, range.startOffset);
-    const text = range.toString();
-    const quote = text.trim();
-    if (!quote) return hideSelectionAction();
-    const start = before.toString().length + text.length - text.trimStart().length;
-    selectedPassage = { start, end: start + quote.length, quote, responseId: passage.dataset.responseId };
+    const anchor = renderedAnchor(passage, range);
+    if (!anchor) return hideSelectionAction();
+    selectedPassage = anchor;
     selectedRange = { range: range.cloneRange(), passage };
+    sideAction.hidden = !canAskSide?.(anchor);
     selectionActions.hidden = false;
     const rect = range.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = selectionActions;
@@ -218,7 +217,9 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     else if (event.key === "Escape") hideSelectionAction();
   });
   document.addEventListener("selectionchange", () => {
-    if (!selectionActions.hidden && !selectionActions.contains(document.activeElement)) showSelectionAction();
+    // Native touch selection handles can change a range without a mouseup.
+    const touchSelection = window.matchMedia?.("(pointer: coarse)").matches;
+    if ((!selectionActions.hidden || touchSelection) && !selectionActions.contains(document.activeElement)) showSelectionAction();
   });
   document.addEventListener("pointerdown", (event) => {
     if (event.button === 0 && !selectionActions.contains(event.target)) hideSelectionAction();
@@ -232,6 +233,11 @@ export function mountAnnotationDraft(window, { sender, attachmentUi, status, set
     if (selection && !dialog.open && isViewingLive()) {
       addToNote(cloneSelection(selection.range, selection.passage));
     }
+  });
+  sideAction.addEventListener("click", () => {
+    const anchor = selectedPassage;
+    hideSelectionAction();
+    if (anchor && !dialog.open && isViewingLive()) askSide?.(anchor);
   });
   selectionAction.addEventListener("click", () => {
     const passage = selectedPassage;
